@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,14 @@ func managementPackageQuota(ctx context.Context, repo *storage.TrafficRepository
 				v.State = "over_limit"
 			}
 			continue
+		}
+		if v.Kind == "subscription" {
+			if used, ok := quota.SubscribeUsedByID[v.ID]; ok {
+				v.Used = used
+			}
+			if gb := pkg.SubscribeTrafficLimits[v.ID]; gb > 0 && !math.IsNaN(gb) && !math.IsInf(gb, 0) {
+				v.Limit = int64(math.Round(gb * userTrafficLimitBytesPerGB))
+			}
 		}
 		if _, ok := moduleNames[v.Kind]; !ok {
 			continue

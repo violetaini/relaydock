@@ -1232,6 +1232,12 @@ CREATE TABLE IF NOT EXISTS user_traffic_records (
 	if _, err := r.db.Exec(userTrafficRecordsSchema); err != nil {
 		return fmt.Errorf("migrate user_traffic_records: %w", err)
 	}
+	if _, err := r.db.Exec(`CREATE TABLE IF NOT EXISTS user_billed_traffic_daily (
+		date TEXT PRIMARY KEY,
+		billed_bytes INTEGER NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("migrate user_billed_traffic_daily: %w", err)
+	}
 
 	const userTokenSchema = `
 CREATE TABLE IF NOT EXISTS user_tokens (
@@ -15160,6 +15166,7 @@ func upsertUserEmailTraffic(ctx context.Context, q trafficReadWriter, serverID i
 	billedDelta, newBillableFraction := accrueBillableTraffic(
 		saturatingTrafficAdd(deltaUplink, deltaDownlink), billingMultiplier, newBillableFraction)
 	if math.MaxInt64-newBillable < billedDelta {
+		billedDelta = math.MaxInt64 - newBillable
 		newBillable = math.MaxInt64
 		newBillableFraction = 0
 	} else {
@@ -15172,6 +15179,19 @@ func upsertUserEmailTraffic(ctx context.Context, q trafficReadWriter, serverID i
 	const updateStmt = `UPDATE user_email_traffic SET uplink = uplink + ?, downlink = downlink + ?, total_uplink = ?, total_downlink = ?, last_uplink = ?, last_downlink = ?, billable_bytes = ?, billable_fraction = ?, billable_initialized = 1, billable_username = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
 	if _, err := q.ExecContext(ctx, updateStmt, deltaUplink, deltaDownlink, newTotalUplink, newTotalDownlink, uplink, downlink, newBillable, newBillableFraction, billingUsername, existing.ID); err != nil {
 		return fmt.Errorf("update user email traffic: %w", err)
+	}
+	// The regular collector writes both counters in the same transaction.
+	// Record only newly collected bytes so upgrades and cycle resets do not
+	// create artificial spikes in the daily series.
+	if billedDelta > 0 && billingUsername != "" {
+		if _, err := q.ExecContext(ctx, `
+INSERT INTO user_billed_traffic_daily(date,billed_bytes)
+SELECT ?,? FROM users WHERE username=? AND role=?
+ON CONFLICT(date) DO UPDATE SET billed_bytes = billed_bytes +
+	MIN(excluded.billed_bytes, 9223372036854775807 - billed_bytes)`,
+			time.Now().Format("2006-01-02"), billedDelta, billingUsername, RoleUser); err != nil {
+			return fmt.Errorf("record daily user billing: %w", err)
+		}
 	}
 	return nil
 }

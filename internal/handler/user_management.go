@@ -16,6 +16,9 @@ type managementUser struct {
 	userEntry
 	Resources     []storage.UserManagementResource `json:"resources"`
 	NearestExpiry *time.Time                       `json:"nearest_expiry,omitempty"`
+	Expiry        *managementExpiry                `json:"expiry,omitempty"`
+	QuotaMeter    *managementQuotaItem             `json:"quota_meter,omitempty"`
+	QuotaNotice   *managementQuotaNotice           `json:"quota_notice,omitempty"`
 }
 
 // NewUserManagementListHandler is separate from the legacy directory used by
@@ -56,7 +59,9 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 				v.Source = "server"
 			}
 			index[v.Username] = append(index[v.Username], v)
-			options[v.Kind][v.ID] = v.Name
+			if options[v.Kind] != nil {
+				options[v.Kind][v.ID] = v.Name
+			}
 		}
 		// Fixed package nodes are declared on the package itself; they need not
 		// have a direct-grant row. Read the declared bundle as well as selections.
@@ -106,6 +111,13 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			}
 		}
 		q := r.URL.Query()
+		segment := q.Get("segment")
+		switch segment {
+		case "", "all", "due", "expired", "quota", "exhausted", "unassigned", "new":
+		default:
+			writeBadRequest(w, "用户分组无效")
+			return
+		}
 		query := strings.ToLower(strings.TrimSpace(q.Get("q")))
 		from, to := q.Get("from"), q.Get("to")
 		for _, v := range []string{from, to} {
@@ -122,6 +134,11 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 		}
 		filtered := []managementUser{}
 		activeCount, totalCount := 0, 0
+		now := time.Now()
+		dashboard := managementDashboard{Today: now.Format("2006-01-02")}
+		newSince := now.AddDate(0, 0, -6).Format("2006-01-02")
+		var servers []storage.RemoteServer
+		serversLoaded := false
 		for _, entry := range buildUserEntries(r.Context(), repo, users) {
 			if entry.Role != storage.RoleUser {
 				continue
@@ -133,10 +150,71 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			if entry.PackageID != nil {
 				options["package"][*entry.PackageID] = entry.PackageName
 			}
+			user := byUser[entry.Username]
+			resources := index[entry.Username]
+			if resources == nil {
+				resources = []storage.UserManagementResource{}
+			}
+			var pkg *storage.Package
+			if p, ok := packageMap[user.PackageID]; ok {
+				pkg = &p
+			}
+			item := managementUser{userEntry: entry, Resources: resources}
+			upcoming, expired := managementExpiryDates(user, pkg, resources, now)
+			item.Expiry = upcoming
+			if item.Expiry == nil || segment == "expired" {
+				item.Expiry = expired
+			}
+			if item.Expiry != nil {
+				item.NearestExpiry = &item.Expiry.At
+			}
+			due := upcoming != nil && upcoming.Days <= 7
+			unassigned := pkg == nil && len(resources) == 0
+			isNew := entry.CreatedAt.In(now.Location()).Format("2006-01-02") >= newSince && !entry.CreatedAt.After(now)
+			if managementMayHaveQuota(user, pkg, resources) {
+				if !serversLoaded {
+					servers, err = repo.ListRemoteServers(r.Context())
+					if err != nil {
+						writeError(w, 500, err)
+						return
+					}
+					serversLoaded = true
+				}
+				item.QuotaMeter, item.QuotaNotice, err = loadManagementQuotaSummary(r.Context(), repo, user, pkg, nodes, servers)
+				if err != nil {
+					writeError(w, 500, err)
+					return
+				}
+			}
+			hasQuota := item.QuotaNotice != nil
+			exhausted := hasQuota && item.QuotaNotice.Exhausted
+			if due {
+				dashboard.Due++
+			}
+			if expired != nil {
+				dashboard.Expired++
+			}
+			if hasQuota {
+				dashboard.Quota++
+			}
+			if exhausted {
+				dashboard.Exhausted++
+			}
+			if unassigned {
+				dashboard.Unassigned++
+			}
+			if isNew {
+				dashboard.New++
+			}
+			if segment == "due" && !due || segment == "expired" && expired == nil ||
+				segment == "quota" && !hasQuota || segment == "exhausted" && !exhausted ||
+				segment == "unassigned" && !unassigned || segment == "new" && !isNew {
+				continue
+			}
 			if q.Get("status") == "active" && !entry.IsActive || q.Get("status") == "disabled" && entry.IsActive {
 				continue
 			}
-			if q.Get("view") == "renewal" && entry.PackageID == nil {
+			if q.Get("view") == "renewal" && item.Expiry == nil {
 				continue
 			}
 			if query != "" && !strings.Contains(strings.ToLower(strings.Join([]string{entry.Username, entry.Nickname, entry.Email, entry.Remark, entry.PackageName, entry.UserShortCode}, " ")), query) {
@@ -145,10 +223,6 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			day := entry.CreatedAt.Format("2006-01-02")
 			if from != "" && day < from || to != "" && day > to {
 				continue
-			}
-			resources := index[entry.Username]
-			if resources == nil {
-				resources = []storage.UserManagementResource{}
 			}
 			match := true
 			for _, kind := range []string{"package", "server", "subscription", "node"} {
@@ -174,17 +248,6 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			}
 			if !match {
 				continue
-			}
-			item := managementUser{userEntry: entry, Resources: resources}
-			if entry.PackageEndDate != nil {
-				v, _ := time.ParseInLocation("2006-01-02", *entry.PackageEndDate, time.Local)
-				item.NearestExpiry = &v
-			}
-			for _, v := range resources {
-				if v.ExpiresAt != nil && (item.NearestExpiry == nil || v.ExpiresAt.Before(*item.NearestExpiry)) {
-					copy := *v.ExpiresAt
-					item.NearestExpiry = &copy
-				}
 			}
 			filtered = append(filtered, item)
 		}
@@ -212,11 +275,18 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 					return a.Username > b.Username
 				}
 			case "traffic":
-				if a.TrafficUsed != b.TrafficUsed {
+				aUsed, bUsed := a.TrafficUsed, b.TrafficUsed
+				if a.QuotaMeter != nil {
+					aUsed = a.QuotaMeter.Used
+				}
+				if b.QuotaMeter != nil {
+					bUsed = b.QuotaMeter.Used
+				}
+				if aUsed != bUsed {
 					if sortOrder == "asc" {
-						return a.TrafficUsed < b.TrafficUsed
+						return aUsed < bUsed
 					}
-					return a.TrafficUsed > b.TrafficUsed
+					return aUsed > bUsed
 				}
 			case "expiry":
 				if a.NearestExpiry == nil && b.NearestExpiry != nil {
@@ -279,7 +349,12 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 			filterOptions[kind] = items
 		}
-		writeJSON(w, 200, map[string]any{"users": filtered[start:end], "total": total, "page": page, "pages": pages, "matching_usernames": matching, "counts": map[string]int{"total": totalCount, "active": activeCount}, "filter_options": filterOptions})
+		dashboard.Traffic, err = repo.ListUserManagementTrafficDays(r.Context(), now.AddDate(0, 0, -29).Format("2006-01-02"))
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"users": filtered[start:end], "total": total, "page": page, "pages": pages, "matching_usernames": matching, "counts": map[string]int{"total": totalCount, "active": activeCount}, "filter_options": filterOptions, "dashboard": dashboard})
 	})
 }
 
@@ -368,16 +443,13 @@ func NewUserManagementDetailHandler(repo *storage.TrafficRepository) http.Handle
 }
 
 func userManagementUsage(ctx context.Context, repo *storage.TrafficRepository, user storage.User) ([]managementResourceUsage, error) {
-	result := []managementResourceUsage{}
 	nodes, err := repo.ListAllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	byID := map[int64]storage.Node{}
-	ids := []int64{}
-	for _, n := range nodes {
-		byID[n.ID] = n
-		ids = append(ids, n.ID)
+	servers, err := repo.ListRemoteServers(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var pkg *storage.Package
 	if user.PackageID > 0 {
@@ -386,6 +458,17 @@ func userManagementUsage(ctx context.Context, repo *storage.TrafficRepository, u
 			return nil, e
 		}
 		pkg = p
+	}
+	return userManagementUsageWithInventory(ctx, repo, user, nodes, servers, pkg)
+}
+
+func userManagementUsageWithInventory(ctx context.Context, repo *storage.TrafficRepository, user storage.User, nodes []storage.Node, servers []storage.RemoteServer, pkg *storage.Package) ([]managementResourceUsage, error) {
+	result := []managementResourceUsage{}
+	byID := map[int64]storage.Node{}
+	ids := []int64{}
+	for _, n := range nodes {
+		byID[n.ID] = n
+		ids = append(ids, n.ID)
 	}
 	usage, err := repo.GetUserNodeTraffic(ctx, user.Username, ids, pkg)
 	if err != nil {
@@ -445,10 +528,6 @@ func userManagementUsage(ctx context.Context, repo *storage.TrafficRepository, u
 		nodeUsed[n.ID] = used
 		seen[n.ID] = true
 		result = append(result, managementResourceUsage{Kind: "node", ID: n.ID, Name: n.NodeName, Source: v.Grant.SourceType, Used: used, Limit: int64(limit * userTrafficLimitBytesPerGB), ExpiresAt: v.Source.ExpiresAt, Reset: reset, ServerID: v.Source.ServerID, ProvisionError: managementSourceFailed(v.Source), State: v.Source.ObservedState, UpdatedAt: &v.Source.UpdatedAt})
-	}
-	servers, err := repo.ListRemoteServers(ctx)
-	if err != nil {
-		return nil, err
 	}
 	names := map[int64]string{}
 	serverByName := map[string]storage.RemoteServer{}

@@ -71,6 +71,104 @@ func TestUserManagementExcludesAdminAndFiltersPackageResources(t *testing.T) {
 	}
 }
 
+func TestUserManagementDashboardCountsDistinctUsersBeforeFiltering(t *testing.T) {
+	fixture := newServiceAuthorizationFixture(t)
+	ctx := context.Background()
+	server := fixture.addServer(t)
+	for _, name := range []string{"bob", "charlie"} {
+		if err := fixture.repo.CreateUser(ctx, name, name+"@example.test", name, "hash", storage.RoleUser, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	for name, expiry := range map[string]time.Time{"alice": now.Add(48 * time.Hour), "bob": now.Add(-time.Hour)} {
+		_, err := fixture.repo.CreateUserServerGrant(ctx, storage.UserServerGrant{
+			Username: name, ServerID: server.ID, Enabled: true, StartsAt: now.Add(-72 * time.Hour), ExpiresAt: &expiry,
+			BillingMode: storage.ManagedBillingDownload, ResetPolicy: storage.ManagedResetNone, ResetDay: 1, CreatedBy: "admin",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewUserManagementListHandler(fixture.repo)
+	for segment, wantUser := range map[string]string{"due": "alice", "expired": "bob", "unassigned": "charlie"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/admin/users/management?size=1&segment="+segment, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", segment, w.Code, w.Body.String())
+		}
+		var out struct {
+			Users     []managementUser    `json:"users"`
+			Total     int                 `json:"total"`
+			Dashboard managementDashboard `json:"dashboard"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Total != 1 || len(out.Users) != 1 || out.Users[0].Username != wantUser {
+			t.Fatalf("%s: unexpected list %+v", segment, out)
+		}
+		if out.Dashboard.Due != 1 || out.Dashboard.Expired != 1 || out.Dashboard.Unassigned != 1 {
+			t.Fatalf("%s changed full dashboard counts: %+v", segment, out.Dashboard)
+		}
+		if segment != "unassigned" && (out.Users[0].Expiry == nil || out.Users[0].Expiry.Kind != "server" || out.Users[0].Expiry.Expired != (segment == "expired")) {
+			t.Fatalf("unexpected independent expiry: %+v", out.Users[0].Expiry)
+		}
+	}
+}
+
+func TestUserManagementDashboardCountsExhaustedChildQuotaOnce(t *testing.T) {
+	f := newServiceAuthorizationFixture(t)
+	ctx := context.Background()
+	server := f.addServer(t)
+	node, err := f.repo.CreateNode(ctx, storage.Node{
+		Username: "admin", NodeName: "受限节点", Protocol: "vless", Enabled: true, OriginalServer: server.Name, InboundTag: "limited-node",
+		ClashConfig: `{"name":"limited","type":"vless","server":"203.0.113.20","port":443,"uuid":"11111111-1111-1111-1111-111111111111"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gib = 1024 * 1024 * 1024
+	pkg, err := f.repo.CreatePackage(ctx, storage.Package{
+		Name: "分层额度", CycleDays: 30, ResetDay: 1, Nodes: []int64{node.ID},
+		TrafficLimitBytes: 2 * gib, NodeModuleTrafficLimitBytes: gib, NodeTrafficLimits: map[int64]float64{node.ID: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := f.repo.AssignPackageToUser(ctx, "alice", pkg, now.Add(-time.Hour), now.AddDate(0, 1, 0), false, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []int64{0, gib + 1024} {
+		if err := f.repo.UpsertUserTrafficBatch(ctx, server.ID, []storage.UserTrafficSample{{
+			Email: "alice__limited-node", Username: "alice", Uplink: raw, BillingMultiplier: 1,
+		}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	NewUserManagementListHandler(f.repo).ServeHTTP(w, httptest.NewRequest("GET", "/api/admin/users/management?segment=exhausted", nil))
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var out struct {
+		Users     []managementUser    `json:"users"`
+		Dashboard managementDashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Dashboard.Quota != 1 || out.Dashboard.Exhausted != 1 || len(out.Users) != 1 {
+		t.Fatalf("quota counts must be distinct by user: %+v", out)
+	}
+	user := out.Users[0]
+	if user.QuotaMeter == nil || user.QuotaMeter.Used != gib+1024 || user.QuotaMeter.Limit != 2*gib ||
+		user.QuotaNotice == nil || user.QuotaNotice.Name != "节点模块" || !user.QuotaNotice.Exhausted {
+		t.Fatalf("expected package progress and a separate child quota alert: %+v", user)
+	}
+}
+
 func TestUserManagementPreviewPreservesGrantsAndAppendRevokeTouchesOnlySelected(t *testing.T) {
 	f := newServiceAuthorizationFixture(t)
 	ctx := context.Background()

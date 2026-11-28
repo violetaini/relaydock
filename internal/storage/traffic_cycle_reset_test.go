@@ -19,6 +19,48 @@ func newTrafficCycleResetRepository(t *testing.T) *TrafficRepository {
 	return repo
 }
 
+func TestUserManagementTrafficDaysKeepsBilledDeltasAcrossResets(t *testing.T) {
+	repo := newTrafficCycleResetRepository(t)
+	ctx := context.Background()
+	server := &RemoteServer{Name: "billing-edge", Token: "billing-edge-token"}
+	if err := repo.CreateRemoteServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	for user, role := range map[string]string{"alice": RoleUser, "operator": RoleAdmin} {
+		if err := repo.CreateUser(ctx, user, user+"@example.test", user, "hash", role, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstDay := time.Now().Format("2006-01-02")
+	record := func(raw int64, multiplier float64) {
+		t.Helper()
+		if err := repo.UpsertUserTrafficBatch(ctx, server.ID, []UserTrafficSample{
+			{Email: "alice__edge", Username: "alice", Uplink: raw, BillingMultiplier: multiplier},
+			{Email: "operator__edge", Username: "operator", Uplink: raw, BillingMultiplier: multiplier},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(100, 2)
+	record(150, 2)
+	record(150, 2)
+	if err := repo.ResetUserTrafficCycle(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	record(170, 3)
+	days, err := repo.ListUserManagementTrafficDays(ctx, firstDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, day := range days {
+		total += day.Bytes
+	}
+	if total != 160 {
+		t.Fatalf("recorded total = %d bytes, want 160; days=%+v", total, days)
+	}
+}
+
 func TestConcurrentUserTrafficBatchesDoNotLoseWritersToLockUpgrade(t *testing.T) {
 	repo := newTrafficCycleResetRepository(t)
 	ctx := context.Background()
