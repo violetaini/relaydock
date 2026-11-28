@@ -252,6 +252,11 @@ func (h *RemoteManageHandler) rebuildDatabaseAuthorizedInboundClients(
 		if settings == nil {
 			return fmt.Errorf("database-owned inbound %s has no settings object", config.InboundTag)
 		}
+		if isShadowsocks2022ChaCha(protocol, settings) {
+			// The sole key belongs to the inbound. Legacy allocations cannot be
+			// attached as additional credentials during configuration rebuilds.
+			continue
+		}
 		listKey, keyErr := inboundClientListKey(protocol, settings)
 		if keyErr != nil {
 			return fmt.Errorf("resolve credential list for %s: %w", config.InboundTag, keyErr)
@@ -864,6 +869,9 @@ func (h *RemoteManageHandler) stageDatabaseInboundMutation(ctx context.Context, 
 	switch action {
 	case "add":
 		inbound, _ := request["inbound"].(map[string]interface{})
+		if err := validateShadowsocks2022ChaChaInbound(inbound); err != nil {
+			return nil, err
+		}
 		tag := strings.TrimSpace(wireGuardStringValue(inbound["tag"]))
 		if tag == "" {
 			return nil, errors.New("desired inbound add requires a tag")

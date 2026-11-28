@@ -99,8 +99,24 @@ func (h *AvatarHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Isolate user-uploaded avatars in an opaque-origin CSP sandbox so SVGs or polyglots
+	// cannot execute scripts or access the panel origin.
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 	http.ServeFile(w, r, filePath)
+}
+
+var unsafeSVGPattern = regexp.MustCompile(`(?is)<\s*(script|foreignobject|iframe|object|embed|applet|base)\b|on[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text/html`)
+
+func validateSafeSVG(data []byte) error {
+	if !strings.Contains(strings.ToLower(string(data)), "<svg") {
+		return errors.New("无效的 SVG 文件")
+	}
+	if unsafeSVGPattern.Match(data) {
+		return errors.New("SVG 包含不安全的脚本或活跃内容，已拒绝上传")
+	}
+	return nil
 }
 
 // handlePost 处理头像图片上传
@@ -152,11 +168,32 @@ func (h *AvatarHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 		ext = ".gif"
 	case strings.HasPrefix(detected, "image/webp") || origExt == ".webp":
 		ext = ".webp"
-	case strings.Contains(detected, "xml") && (origExt == ".svg" || strings.Contains(string(sniffed), "<svg")):
+	case (strings.Contains(detected, "xml") || origExt == ".svg") && strings.Contains(strings.ToLower(string(sniffed)), "<svg"):
 		ext = ".svg"
 	default:
 		writeError(w, http.StatusBadRequest, errors.New("仅支持 JPG、PNG、GIF、WEBP 或 SVG 格式的图片"))
 		return
+	}
+
+	var rest []byte
+	if ext == ".svg" {
+		tail, readErr := io.ReadAll(io.LimitReader(file, maxUploadSize-int64(len(sniffed))+1))
+		if readErr != nil {
+			writeError(w, http.StatusBadRequest, errors.New("读取 SVG 数据失败"))
+			return
+		}
+		if int64(len(sniffed)+len(tail)) > maxUploadSize {
+			writeError(w, http.StatusBadRequest, errors.New("SVG 图片超过大小限制"))
+			return
+		}
+		fullSVG := make([]byte, 0, len(sniffed)+len(tail))
+		fullSVG = append(fullSVG, sniffed...)
+		fullSVG = append(fullSVG, tail...)
+		if err := validateSafeSVG(fullSVG); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		rest = tail
 	}
 
 	// 生成安全且唯一的文件名
@@ -177,10 +214,18 @@ func (h *AvatarHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := io.Copy(dst, file); err != nil {
-		_ = os.Remove(targetPath)
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("写入头像失败: %w", err))
-		return
+	if len(rest) > 0 {
+		if _, err := dst.Write(rest); err != nil {
+			_ = os.Remove(targetPath)
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("写入头像失败: %w", err))
+			return
+		}
+	} else if ext != ".svg" {
+		if _, err := io.Copy(dst, file); err != nil {
+			_ = os.Remove(targetPath)
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("写入头像失败: %w", err))
+			return
+		}
 	}
 
 	// 清理该用户旧的上传头像

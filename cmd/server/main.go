@@ -1431,10 +1431,11 @@ func main() {
 	// HTTPS 启用后,应用层拦截非合法 Host 的请求(IP+端口直连等)→ 308 重定向到正确域名。
 	// 跟 bind host 解耦,Docker / 跨机反代 / 裸机都能正确工作。详见 host_enforcement.go。
 	handlerWithHostEnforce := handler.EnforceHTTPSHost(handlerWithCORS, repo)
+	handlerWithSecurity := withSecurityHeaders(handlerWithHostEnforce)
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           withLongLivedRequestDeadlines(handlerWithHostEnforce),
+		Handler:           withLongLivedRequestDeadlines(handlerWithSecurity),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

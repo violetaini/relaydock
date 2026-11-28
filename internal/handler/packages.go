@@ -3177,6 +3177,9 @@ func getOrCreateInboundCredential(ctx context.Context, repo *storage.TrafficRepo
 	lock.Lock()
 	defer lock.Unlock()
 	canonicalProtocol := canonicalManagedProtocol(protocol)
+	if isShadowsocks2022ChaCha(canonicalProtocol, settings) {
+		return nil, "", false, fmt.Errorf("%w: Shadowsocks 2022 ChaCha20 入站每个端口只支持一组密钥", storage.ErrManagedProtocolNotAllowed)
+	}
 
 	// 1) DB 复用
 	existing, existingErr := repo.GetUserInboundConfig(ctx, user.Username, serverID, inboundTag)

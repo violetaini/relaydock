@@ -1398,20 +1398,34 @@ func (h *OAuthHandler) generateUniqueUsername(ctx context.Context, preferred, pr
 	return fmt.Sprintf("%s_%d", base, time.Now().Unix()%10000)
 }
 
+func isHTTPSRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if isTrustedProxy(remoteIP(r.RemoteAddr)) {
+		proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+		return strings.EqualFold(proto, "https")
+	}
+	return false
+}
+
 func getRequestBaseURL(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if isHTTPSRequest(r) {
 		scheme = "https"
 	}
 	host := r.Host
-	if fHost := r.Header.Get("X-Forwarded-Host"); fHost != "" {
-		host = fHost
+	if isTrustedProxy(remoteIP(r.RemoteAddr)) {
+		if fHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fHost != "" &&
+			!strings.ContainsAny(fHost, "/\\ \t\r\n") {
+			host = fHost
+		}
 	}
 	return scheme + "://" + host
 }
 
 func setOAuthCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
-	isHTTPS := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	isHTTPS := isHTTPSRequest(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    value,

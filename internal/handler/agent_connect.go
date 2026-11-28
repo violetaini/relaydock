@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,11 +122,11 @@ func (h *ChildAPIHandler) authenticate(r *http.Request) bool {
 	// 支持“Bearer <token>”格式
 	if strings.HasPrefix(auth, "Bearer ") {
 		token := strings.TrimPrefix(auth, "Bearer ")
-		return token == h.configToken
+		return subtle.ConstantTimeCompare([]byte(token), []byte(h.configToken)) == 1
 	}
 
 	// 还支持普通令牌
-	return auth == h.configToken
+	return subtle.ConstantTimeCompare([]byte(auth), []byte(h.configToken)) == 1
 }
 
 // RemoteHeartbeatRequest代表来自远程服务器的心跳请求

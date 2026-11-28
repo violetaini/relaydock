@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -455,7 +456,7 @@ func RequireToken(store *TokenStore, repo UserRepository, next http.Handler) htt
 
 			// 3) 全局 API token，授予管理员权限。
 			apiToken, err := repo.GetAPIToken(r.Context())
-			if err == nil && token == apiToken && apiToken != "" {
+			if err == nil && apiToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(apiToken)) == 1 {
 				ctx := ContextWithGlobalAPIToken(r.Context())
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return

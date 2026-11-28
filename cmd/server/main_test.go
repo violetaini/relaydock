@@ -1,6 +1,37 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestWithSecurityHeadersDefaultsAndPreservation(t *testing.T) {
+	wrapped := withSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/custom" {
+			w.Header().Set("X-Frame-Options", "DENY")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/login", nil))
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options=%q want nosniff", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("X-Frame-Options=%q want SAMEORIGIN", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("Referrer-Policy=%q want same-origin", got)
+	}
+
+	custom := httptest.NewRecorder()
+	wrapped.ServeHTTP(custom, httptest.NewRequest(http.MethodGet, "/custom", nil))
+	if got := custom.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("handler-set X-Frame-Options=%q want DENY", got)
+	}
+}
 
 func TestLongLivedRequestPaths(t *testing.T) {
 	tests := []struct {

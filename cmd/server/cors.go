@@ -79,3 +79,25 @@ func setCORSHeaders(w http.ResponseWriter, origin string, allowAll bool) {
 	// 跨域下浏览器默认只暴露简单响应头;前端需读这两个头判断「是否加密响应」与「session 过期重握手」
 	w.Header().Set("Access-Control-Expose-Headers", "X-Secure-Channel, X-Secure-Channel-Expired")
 }
+
+// withSecurityHeaders applies conservative browser security headers to all panel
+// responses without wrapping http.ResponseWriter so WebSocket hijacking and SSE
+// flushing remain intact.
+func withSecurityHeaders(next http.Handler) http.Handler {
+	if next == nil {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		if h.Get("X-Content-Type-Options") == "" {
+			h.Set("X-Content-Type-Options", "nosniff")
+		}
+		if h.Get("X-Frame-Options") == "" {
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+		}
+		if h.Get("Referrer-Policy") == "" {
+			h.Set("Referrer-Policy", "same-origin")
+		}
+		next.ServeHTTP(w, r)
+	})
+}

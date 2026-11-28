@@ -2573,6 +2573,11 @@ func (h *RemoteManageHandler) HandleInbounds(w http.ResponseWriter, r *http.Requ
 			applyManagedInboundSniffing(inboundReq)
 			normalizeShadowsocksInboundDefaults(inboundReq)
 			normalizeChitandaInboundDefaults(inboundReq)
+			inbound, _ := inboundReq["inbound"].(map[string]interface{})
+			if err := validateShadowsocks2022ChaChaInbound(inbound); err != nil {
+				remoteWriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 		} else if action == "remove" {
 			tag := strings.TrimSpace(wireGuardStringValue(inboundReq["tag"]))
 			if tag == "" {
@@ -3100,8 +3105,31 @@ func (h *RemoteManageHandler) validateDatabaseManagedForwardNode(ctx context.Con
 	return nil
 }
 
-// applyManagedInboundSniffing enforces the server-side product default for
-// every newly managed proxy inbound. Frontend presets are not a security or
+func isShadowsocks2022ChaCha(protocol string, settings map[string]interface{}) bool {
+	return canonicalManagedProtocol(protocol) == "shadowsocks" &&
+		strings.EqualFold(strings.TrimSpace(wireGuardStringValue(settings["method"])), "2022-blake3-chacha20-poly1305")
+}
+
+func validateShadowsocks2022ChaChaInbound(inbound map[string]interface{}) error {
+	settings, _ := inbound["settings"].(map[string]interface{})
+	if !isShadowsocks2022ChaCha(wireGuardStringValue(inbound["protocol"]), settings) {
+		return nil
+	}
+	for _, key := range []string{"clients", "users"} {
+		if value := settings[key]; value != nil {
+			users, ok := value.([]interface{})
+			if !ok || len(users) > 0 {
+				return errors.New("Shadowsocks 2022 ChaCha20 需要独立入站，每个端口只使用一组密钥")
+			}
+		}
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(wireGuardStringValue(settings["password"]))
+	if err != nil || len(key) != 32 {
+		return errors.New("Shadowsocks 2022 ChaCha20 密钥必须是 32 字节的 Base64 字符串")
+	}
+	return nil
+}
+
 // normalizeShadowsocksInboundDefaults ensures newly created classic AES-GCM
 // Shadowsocks inbounds default to multi-user clients[] mode instead of legacy
 // single-password top-level settings, so all supported SS nodes support per-user
@@ -5591,7 +5619,7 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 			(method == "aes-128-gcm" || method == "aes-256-gcm") {
 			proxy[storage.ManagedShadowsocksMultiUserMarker] = true
 		}
-		// SS2022(method 以 "2022-" 开头)需要 `master:userPass` 双段密码。
+		// SS2022 的 AES 多用户入站使用 `master:userPass` 双段密码。
 		// 节点 clash_config 是 admin 视角(也用作直接订阅 / routed 出站模板):
 		//   - 有 client → 拼 `master:firstClient.password`(jimlee 等 admin 自用此节点能直接订阅)
 		//   - 无 client → 只放 master(空 inbound,后续 user override 时再拼)
@@ -5599,7 +5627,7 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		// 经典 AES 多用户的 method/password 都在选中的 client 上，直接下发该 client 密码。
 		// 老式顶层共享密码格式仍可转换供管理员使用，但不会通过自助发布资格检查。
 		nodePass, _ := settings["password"].(string)
-		if strings.HasPrefix(method, "2022-") {
+		if strings.HasPrefix(method, "2022-") && !isShadowsocks2022ChaCha(protocol, settings) {
 			if clientPass, ok := client["password"].(string); ok && clientPass != "" {
 				nodePass = nodePass + ":" + clientPass
 			}

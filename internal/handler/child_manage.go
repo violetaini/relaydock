@@ -2265,6 +2265,9 @@ func mutateInboundClient(inbound, requested map[string]interface{}, add bool) (b
 	if settings == nil {
 		return false, fmt.Errorf("inbound has no settings")
 	}
+	if add && isShadowsocks2022ChaCha(protocol, settings) {
+		return false, errors.New("Shadowsocks 2022 ChaCha20 requires a dedicated inbound with one key")
+	}
 	requestedForConfig := requested
 	if canonicalManagedProtocol(protocol) == "wireguard" {
 		publicKey := nonEmptyCredentialValue(requested, "publicKey")
