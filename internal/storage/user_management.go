@@ -2,8 +2,62 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
+
+type managementPackageContextKey int
+
+const (
+	expiringManagementPackage managementPackageContextKey = iota
+	renewingManagementPackage
+)
+
+func WithManagementPackageExpiry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, expiringManagementPackage, true)
+}
+
+func WithManagementPackageRenewal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, renewingManagementPackage, true)
+}
+
+const ManagementPackageHistory = "user_package_history"
+
+type ExpiredManagementPackage struct {
+	ID       int64
+	At       time.Time
+	IsReset  bool
+	ResetDay int
+}
+
+func (r *TrafficRepository) ListExpiredManagementPackages(ctx context.Context) (map[string]ExpiredManagementPackage, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT a.username, a.entity_id, a.details_json
+FROM managed_access_audit a JOIN users u ON u.username=a.username
+JOIN packages p ON p.id=a.entity_id
+WHERE a.entity_type=? AND a.action='expired' AND COALESCE(u.package_id,0)=0
+  AND a.created_at >= u.created_at
+  AND a.id=(SELECT MAX(b.id) FROM managed_access_audit b WHERE b.username=a.username AND b.entity_type=a.entity_type)`, ManagementPackageHistory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]ExpiredManagementPackage{}
+	for rows.Next() {
+		var name, raw string
+		var item ExpiredManagementPackage
+		if err := rows.Scan(&name, &item.ID, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &item); err != nil {
+			return nil, err
+		}
+		if !item.At.IsZero() {
+			result[name] = item
+		}
+	}
+	return result, rows.Err()
+}
 
 // UserManagementResource contains labels and authorization state only. It must
 // never expose node configurations, subscription URLs or user credentials.
@@ -25,7 +79,9 @@ func (r *TrafficRepository) ListUserManagementResources(ctx context.Context) ([]
 	rows, err := r.db.QueryContext(ctx, `
  SELECT s.username,'node',s.node_id,n.node_name,
  CASE WHEN s.source_type='package' THEN 'package' WHEN s.source_type='selection' THEN 'server' ELSE 'manual' END,
- COALESCE(g.source_package_id,sg.source_package_id,0),s.expires_at,s.observed_state,0
+ COALESCE(g.source_package_id,sg.source_package_id,0),s.expires_at,
+ CASE WHEN s.last_error<>'' AND s.generation<>s.applied_generation THEN 'provision_failed'
+ WHEN s.generation<>s.applied_generation THEN 'pending' ELSE s.observed_state END,0
  FROM user_inbound_access_sources s JOIN nodes n ON n.id=s.node_id
  LEFT JOIN user_node_grants g ON g.access_source_id=s.id
  LEFT JOIN user_node_selections sel ON sel.access_source_id=s.id

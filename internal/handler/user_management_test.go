@@ -163,9 +163,62 @@ func TestUserManagementDashboardCountsExhaustedChildQuotaOnce(t *testing.T) {
 		t.Fatalf("quota counts must be distinct by user: %+v", out)
 	}
 	user := out.Users[0]
-	if user.QuotaMeter == nil || user.QuotaMeter.Used != gib+1024 || user.QuotaMeter.Limit != 2*gib ||
-		user.QuotaNotice == nil || user.QuotaNotice.Name != "节点模块" || !user.QuotaNotice.Exhausted {
-		t.Fatalf("expected package progress and a separate child quota alert: %+v", user)
+	if user.QuotaMeter == nil || user.QuotaMeter.Used != gib+1024 || user.QuotaMeter.Limit != gib ||
+		user.QuotaNotice == nil || user.QuotaNotice.Name != "节点模块" || !user.QuotaNotice.Exhausted || user.ServiceState != "exhausted" {
+		t.Fatalf("expected the limiting module and a matching service status: %+v", user)
+	}
+}
+
+func TestUserManagementRenewalReopensOnlyThePreviewedExpiredPackage(t *testing.T) {
+	f := newServiceAuthorizationFixture(t)
+	ctx := context.Background()
+	id, err := f.repo.CreatePackage(ctx, storage.Package{Name: "旧套餐", CycleDays: 30, ResetDay: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	end := now.Add(-time.Hour)
+	if err := f.repo.AssignPackageToUser(ctx, "alice", id, now.Add(-24*time.Hour), end, false, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.RemovePackageFromUser(storage.WithManagementPackageExpiry(ctx), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	call := func(req managementRenewalRequest) *httptest.ResponseRecorder {
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		f.handler.HandleManagementRenewal(w, httptest.NewRequest("POST", "/api/admin/users/management/renewal", bytes.NewReader(body)))
+		return w
+	}
+	preview := call(managementRenewalRequest{Days: 30, Preview: true, Usernames: []string{"alice"}})
+	var projected struct {
+		AsOf    time.Time                 `json:"as_of"`
+		Targets []managementRenewalTarget `json:"targets"`
+	}
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &projected) != nil || len(projected.Targets) != 1 ||
+		!projected.Targets[0].Reopen || projected.Targets[0].ID != id {
+		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+	}
+	if user, _ := f.repo.GetUser(ctx, "alice"); user.PackageID != 0 {
+		t.Fatal("preview modified the account")
+	}
+	apply := managementRenewalRequest{Days: 30, AsOf: projected.AsOf, Target: projected.Targets[0]}
+	if w := call(apply); w.Code != 200 {
+		t.Fatalf("apply: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(apply); w.Code != 409 {
+		t.Fatalf("stale preview reapplied: %d %s", w.Code, w.Body.String())
+	}
+	user, err := f.repo.GetUser(ctx, "alice")
+	if err != nil || user.PackageID != id || user.PackageEndDate == nil || !user.PackageEndDate.Equal(apply.Target.After) {
+		t.Fatalf("renewed user: %+v %v", user, err)
+	}
+	records, err := f.repo.ListManagedAccessAudit(ctx, "alice", userOperationEntity, 0, 10)
+	if err != nil || len(records) != 2 || records[1].Details["outcome"] != "completed" || records[0].Details["outcome"] != "failed" {
+		t.Fatalf("operation history: %+v %v", records, err)
 	}
 }
 

@@ -733,6 +733,9 @@ func main() {
 	mux.Handle("/api/admin/packages/assign", auth.RequireAdmin(tokenStore, userRepo, packageAssignHandler))
 	serviceAuthorizationHandler := handler.NewServiceAuthorizationHandler(repo, packageAssignHandler, managedNodesHandler, forwardingHandler)
 	mux.Handle("/api/admin/users/management/batch", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(serviceAuthorizationHandler.HandleManagementBatch)))
+	mux.Handle("/api/admin/users/management/renewal", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(serviceAuthorizationHandler.HandleManagementRenewal)))
+	mux.Handle("/api/admin/users/management/operations", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserManagementOperationsHandler(repo)))
+	mux.Handle("/api/admin/users/{username}/subscription-delivery", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserManagementDeliveryHandler(repo)))
 	mux.Handle("/api/admin/users/service-authorization/batch", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(serviceAuthorizationHandler.HandleBatch)))
 	mux.Handle("/api/admin/users/{username}/service-authorization", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(serviceAuthorizationHandler.HandleUser)))
 	// 快捷续期:复用 packageAssignHandler 的 AssignAndProvision(samePackage 快路径),只延长 package_end_date

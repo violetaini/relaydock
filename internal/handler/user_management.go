@@ -14,11 +14,14 @@ import (
 
 type managementUser struct {
 	userEntry
-	Resources     []storage.UserManagementResource `json:"resources"`
-	NearestExpiry *time.Time                       `json:"nearest_expiry,omitempty"`
-	Expiry        *managementExpiry                `json:"expiry,omitempty"`
-	QuotaMeter    *managementQuotaItem             `json:"quota_meter,omitempty"`
-	QuotaNotice   *managementQuotaNotice           `json:"quota_notice,omitempty"`
+	Resources      []storage.UserManagementResource `json:"resources"`
+	NearestExpiry  *time.Time                       `json:"nearest_expiry,omitempty"`
+	Expiry         *managementExpiry                `json:"expiry,omitempty"`
+	QuotaMeter     *managementQuotaItem             `json:"quota_meter,omitempty"`
+	QuotaNotice    *managementQuotaNotice           `json:"quota_notice,omitempty"`
+	ServiceState   string                           `json:"service_state"`
+	ServiceReason  string                           `json:"service_reason,omitempty"`
+	ExpiredPackage *managementExpiry                `json:"expired_package,omitempty"`
 }
 
 // NewUserManagementListHandler is separate from the legacy directory used by
@@ -70,6 +73,11 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			writeError(w, 500, err)
 			return
 		}
+		expiredPackages, err := repo.ListExpiredManagementPackages(r.Context())
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
 		nodes, err := repo.ListAllNodes(r.Context())
 		if err != nil {
 			writeError(w, 500, err)
@@ -113,7 +121,7 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 		q := r.URL.Query()
 		segment := q.Get("segment")
 		switch segment {
-		case "", "all", "due", "expired", "quota", "exhausted", "unassigned", "new":
+		case "", "all", "due", "expired", "quota", "exhausted", "unassigned", "new", "renewal", "restricted", "sync_issues":
 		default:
 			writeBadRequest(w, "用户分组无效")
 			return
@@ -161,15 +169,22 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			}
 			item := managementUser{userEntry: entry, Resources: resources}
 			upcoming, expired := managementExpiryDates(user, pkg, resources, now)
+			if history, ok := expiredPackages[entry.Username]; ok {
+				name := packageMap[history.ID].Name
+				item.ExpiredPackage = &managementExpiry{Kind: "package", ID: history.ID, Name: name, At: history.At, Days: int(now.Sub(history.At).Hours() / 24), Expired: true}
+				if expired == nil || history.At.After(expired.At) {
+					expired = item.ExpiredPackage
+				}
+			}
 			item.Expiry = upcoming
-			if item.Expiry == nil || segment == "expired" {
+			if item.Expiry == nil || segment == "expired" && expired != nil {
 				item.Expiry = expired
 			}
 			if item.Expiry != nil {
 				item.NearestExpiry = &item.Expiry.At
 			}
 			due := upcoming != nil && upcoming.Days <= 7
-			unassigned := pkg == nil && len(resources) == 0
+			unassigned := pkg == nil && len(resources) == 0 && item.ExpiredPackage == nil
 			isNew := entry.CreatedAt.In(now.Location()).Format("2006-01-02") >= newSince && !entry.CreatedAt.After(now)
 			if managementMayHaveQuota(user, pkg, resources) {
 				if !serversLoaded {
@@ -188,6 +203,47 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			}
 			hasQuota := item.QuotaNotice != nil
 			exhausted := hasQuota && item.QuotaNotice.Exhausted
+			syncIssue, pending := "", ""
+			if entry.IsActive {
+				for _, resource := range resources {
+					if resource.ExpiresAt != nil && !resource.ExpiresAt.After(now) {
+						continue
+					}
+					if resource.State == "provision_failed" {
+						syncIssue = resource.Name
+					}
+					if resource.State == "pending" {
+						pending = resource.Name
+					}
+				}
+			}
+			switch {
+			case !entry.IsActive:
+				item.ServiceState = "paused"
+			case exhausted:
+				item.ServiceState, item.ServiceReason = "exhausted", item.QuotaNotice.Name
+			case syncIssue != "":
+				item.ServiceState, item.ServiceReason = "sync_issue", syncIssue
+			case pending != "":
+				item.ServiceState, item.ServiceReason = "pending", pending
+			case expired != nil:
+				item.ServiceState, item.ServiceReason = "expired", expired.Name
+			case unassigned:
+				item.ServiceState = "unassigned"
+			default:
+				item.ServiceState = "authorized"
+			}
+			renewal := due || expired != nil
+			restricted := exhausted || syncIssue != ""
+			if renewal {
+				dashboard.Renewal++
+			}
+			if restricted {
+				dashboard.Restricted++
+			}
+			if syncIssue != "" {
+				dashboard.SyncIssues++
+			}
 			if due {
 				dashboard.Due++
 			}
@@ -208,7 +264,9 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			}
 			if segment == "due" && !due || segment == "expired" && expired == nil ||
 				segment == "quota" && !hasQuota || segment == "exhausted" && !exhausted ||
-				segment == "unassigned" && !unassigned || segment == "new" && !isNew {
+				segment == "unassigned" && !unassigned || segment == "new" && !isNew ||
+				segment == "renewal" && !renewal || segment == "restricted" && !restricted ||
+				segment == "sync_issues" && syncIssue == "" {
 				continue
 			}
 			if q.Get("status") == "active" && !entry.IsActive || q.Get("status") == "disabled" && entry.IsActive {

@@ -239,7 +239,7 @@ func (e *TrafficLimitEnforcer) CheckAll(ctx context.Context) {
 				if err := suspendUserPrivateRouted(leasedCtx, e.remoteManage, e.repo, e.pusher, latest.Username); err != nil {
 					return fmt.Errorf("suspend private routed access: %w", err)
 				}
-				if err := unbindUserPackageLocked(leasedCtx, e.repo, e.remoteManage, e.pusher, latest.Username, true); err != nil {
+				if err := unbindUserPackageLocked(storage.WithManagementPackageExpiry(leasedCtx), e.repo, e.remoteManage, e.pusher, latest.Username, true); err != nil {
 					return err
 				}
 				return nil

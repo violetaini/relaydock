@@ -10,6 +10,9 @@ import (
 
 type managementDashboard struct {
 	Due        int                                `json:"due"`
+	Renewal    int                                `json:"renewal"`
+	Restricted int                                `json:"restricted"`
+	SyncIssues int                                `json:"sync_issues"`
 	Expired    int                                `json:"expired"`
 	Quota      int                                `json:"quota"`
 	Exhausted  int                                `json:"exhausted"`
@@ -87,35 +90,33 @@ func loadManagementQuotaSummary(ctx context.Context, repo *storage.TrafficReposi
 	if err != nil {
 		return nil, nil, err
 	}
-	var total *managementQuotaItem
+	var tightest *managementQuotaItem
 	var notice *managementQuotaNotice
 	var highest float64
-	consider := func(name string, used, limit int64) {
-		if limit <= 0 {
+	consider := func(item managementQuotaItem) {
+		if item.Limit <= 0 {
 			return
 		}
-		ratio := float64(used) / float64(limit)
-		if ratio < 0.8 || ratio <= highest {
+		ratio := float64(item.Used) / float64(item.Limit)
+		if tightest != nil && ratio <= highest {
 			return
 		}
 		highest = ratio
-		notice = &managementQuotaNotice{Name: name, Exhausted: trafficLimitExceeded(used, limit)}
+		copy := item
+		tightest = &copy
+		if ratio >= 0.8 {
+			notice = &managementQuotaNotice{Name: item.Name, Exhausted: trafficLimitExceeded(item.Used, item.Limit)}
+		}
 	}
 	for _, layer := range layers {
 		for _, item := range layer.Items {
-			switch layer.Key {
-			case "package":
-				if item.Limit > 0 {
-					copy := item
-					total = &copy
-				}
-			case "module":
-				consider(item.Name, item.Used, item.Limit)
+			if layer.Key != "resource" {
+				consider(item)
 			}
 		}
 	}
 	for _, item := range resources {
-		consider(item.Name, item.Used, item.Limit)
+		consider(managementQuotaItem{Kind: item.Kind, ID: item.ID, Name: item.Name, Used: item.Used, Limit: item.Limit})
 	}
-	return total, notice, nil
+	return tightest, notice, nil
 }

@@ -9500,7 +9500,7 @@ func (r *TrafficRepository) AssignPackageBundleToUser(ctx context.Context, usern
 	}
 	windowChanged := oldPackageID != packageID || !oldStartDate.Valid || !oldEndDate.Valid ||
 		!oldStartDate.Time.Equal(startDate) || !oldEndDate.Time.Equal(endDate)
-	if hasNodeTrafficQuota && windowChanged && (oldPackageID != packageID || !isReset) {
+	if ctx.Value(renewingManagementPackage) != true && hasNodeTrafficQuota && windowChanged && (oldPackageID != packageID || !isReset) {
 		var cycleResetAt *time.Time
 		if isReset {
 			resetAt := startDate.UTC()
@@ -9513,6 +9513,13 @@ func (r *TrafficRepository) AssignPackageBundleToUser(ctx context.Context, usern
 	warnings, err := r.syncPackageBundleGrantsTx(ctx, tx, username, oldPackageID, pkg, startDate, endDate)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO managed_access_audit
+ (actor, action, entity_type, entity_id, username, server_id, details_json, created_at)
+ SELECT 'system','assigned',?, ?, ?,0,'{}',?
+ WHERE (SELECT action FROM managed_access_audit WHERE username=? AND entity_type=? ORDER BY id DESC LIMIT 1)='expired'`,
+		ManagementPackageHistory, packageID, username, time.Now().UTC(), username, ManagementPackageHistory); err != nil {
+		return nil, fmt.Errorf("record package assignment: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -9546,6 +9553,20 @@ func (r *TrafficRepository) RemovePackageFromUser(ctx context.Context, username 
 		return err
 	}
 	defer tx.Rollback()
+	if ctx.Value(expiringManagementPackage) == true && packageID > 0 {
+		var end sql.NullTime
+		var isReset bool
+		var resetDay int
+		if err := tx.QueryRowContext(ctx, `SELECT package_end_date, is_reset, reset_day FROM users WHERE username=?`, username).Scan(&end, &isReset, &resetDay); err != nil {
+			return err
+		}
+		if end.Valid && !end.Time.After(time.Now()) {
+			if err := appendManagedAccessAuditTx(ctx, tx, ManagedAccessAudit{Actor: "system", Action: "expired", EntityType: ManagementPackageHistory, EntityID: packageID, Username: username,
+				Details: map[string]any{"At": end.Time.UTC(), "IsReset": isReset, "ResetDay": resetDay}}); err != nil {
+				return err
+			}
+		}
+	}
 	const query = `
 		UPDATE users
 		SET package_id = NULL, authorization_mode = 'custom', package_start_date = NULL, package_end_date = NULL, is_reset = 0, reset_day = 1, node_traffic_reset_period = 'monthly',

@@ -308,6 +308,15 @@ func (h *ServiceAuthorizationHandler) HandleManagementBatch(w http.ResponseWrite
 			res.Status = "failed"
 			res.Error = err.Error()
 		}
+		if !req.Preview {
+			outcome := "completed"
+			if err != nil {
+				outcome = "failed"
+			} else if len(warnings) > 0 {
+				outcome = "pending"
+			}
+			recordUserManagementOperation(r, h.repo, name, req.Operation, outcome, req.Kind, 0)
+		}
 		results = append(results, res)
 	}
 	code := 200

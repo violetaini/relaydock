@@ -250,6 +250,11 @@ func NewUserStatusHandler(repo *storage.TrafficRepository, remoteManage *RemoteM
 			writeError(w, http.StatusBadRequest, errors.New("不能修改管理员状态"))
 			return
 		}
+		operation, outcome := "disable", "failed"
+		if payload.IsActive {
+			operation = "enable"
+		}
+		defer func() { recordUserManagementOperation(r, repo, username, operation, outcome, "", 0) }()
 		if payload.IsActive {
 			pending, pendingErr := repo.IsUserDeletionPending(ctx, username)
 			if pendingErr != nil {
@@ -331,6 +336,7 @@ func NewUserStatusHandler(repo *storage.TrafficRepository, remoteManage *RemoteM
 				if pusher != nil {
 					go pusher.PushToAllServersForUser(context.Background(), username)
 				}
+				outcome = "pending"
 				writeJSON(w, http.StatusAccepted, map[string]interface{}{
 					"status": "disable_pending", "message": "remote access revocation is pending",
 				})
@@ -342,6 +348,7 @@ func NewUserStatusHandler(repo *storage.TrafficRepository, remoteManage *RemoteM
 			if forwardingHandler != nil {
 				_ = forwardingHandler.ReconcileUserForwards(ctx, username)
 			}
+			outcome = "completed"
 			writeJSON(w, http.StatusOK, map[string]interface{}{"status": "disabled"})
 			return
 		}
@@ -394,6 +401,7 @@ func NewUserStatusHandler(repo *storage.TrafficRepository, remoteManage *RemoteM
 			if forwardingHandler != nil {
 				_ = forwardingHandler.ReconcileUserForwards(ctx, username)
 			}
+			outcome = "pending"
 			writeJSON(w, http.StatusAccepted, map[string]interface{}{
 				"status": "enable_pending", "message": "remote access activation is pending",
 			})
@@ -404,6 +412,7 @@ func NewUserStatusHandler(repo *storage.TrafficRepository, remoteManage *RemoteM
 			_ = forwardingHandler.ReconcileUserForwards(ctx, username)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		outcome = "completed"
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
 	})
 }
