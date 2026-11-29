@@ -3391,7 +3391,7 @@ CREATE TABLE IF NOT EXISTS announcement_bot_deliveries (
 		  AND EXISTS (SELECT 1 FROM user_email_traffic uet WHERE uet.server_id = user_traffic.server_id AND uet.billable_username = user_traffic.username AND (uet.uplink > 0 OR uet.downlink > 0))
 	`)
 
-	return nil
+	return r.migrateIntradayTraffic()
 }
 
 // mergeOrphanEmailTrafficRows 一次性数据修复(幂等):
@@ -15205,13 +15205,17 @@ func upsertUserEmailTraffic(ctx context.Context, q trafficReadWriter, serverID i
 	// Record only newly collected bytes so upgrades and cycle resets do not
 	// create artificial spikes in the daily series.
 	if billedDelta > 0 && billingUsername != "" {
+		now := time.Now()
 		if _, err := q.ExecContext(ctx, `
 INSERT INTO user_billed_traffic_daily(date,billed_bytes)
 SELECT ?,? FROM users WHERE username=? AND role=?
 ON CONFLICT(date) DO UPDATE SET billed_bytes = billed_bytes +
 	MIN(excluded.billed_bytes, 9223372036854775807 - billed_bytes)`,
-			time.Now().Format("2006-01-02"), billedDelta, billingUsername, RoleUser); err != nil {
+			now.Format("2006-01-02"), billedDelta, billingUsername, RoleUser); err != nil {
 			return fmt.Errorf("record daily user billing: %w", err)
+		}
+		if err := recordUserIntradayTraffic(ctx, q, billingUsername, now, billedDelta); err != nil {
+			return fmt.Errorf("record intraday user billing: %w", err)
 		}
 	}
 	return nil

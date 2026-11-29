@@ -37,16 +37,22 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			writeError(w, 500, err)
 			return
 		}
+		byUser := make(map[string]storage.User, len(users))
+		for _, user := range users {
+			byUser[user.Username] = user
+		}
+		if r.URL.Query().Get("home") == "activity" {
+			online, reporting := homeUserActivity(byUser, time.Now())
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]any{"online": online, "reporting_servers": reporting})
+			return
+		}
 		all, err := repo.ListUserManagementResources(r.Context())
 		if err != nil {
 			writeError(w, 500, err)
 			return
 		}
 		index := map[string][]storage.UserManagementResource{}
-		byUser := map[string]storage.User{}
-		for _, u := range users {
-			byUser[u.Username] = u
-		}
 		options := map[string]map[int64]string{"node": {}, "server": {}, "subscription": {}, "package": {}}
 		for _, v := range all {
 			u, ok := byUser[v.Username]
@@ -144,6 +150,10 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 		activeCount, totalCount := 0, 0
 		now := time.Now()
 		dashboard := managementDashboard{Today: now.Format("2006-01-02")}
+		var home *adminHomeUsers
+		if q.Get("home") == "1" {
+			home = &adminHomeUsers{Attention: make(map[string][]homeUserEntry), TopUsage: []homeUserEntry{}}
+		}
 		newSince := now.AddDate(0, 0, -6).Format("2006-01-02")
 		var servers []storage.RemoteServer
 		serversLoaded := false
@@ -262,6 +272,10 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			if isNew {
 				dashboard.New++
 			}
+			if home != nil {
+				home.collect(item, upcoming, expired, due, exhausted, syncIssue)
+				continue
+			}
 			if segment == "due" && !due || segment == "expired" && expired == nil ||
 				segment == "quota" && !hasQuota || segment == "exhausted" && !exhausted ||
 				segment == "unassigned" && !unassigned || segment == "new" && !isNew ||
@@ -318,6 +332,12 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			default:
 				sortOrder = "desc"
 			}
+		}
+		if home != nil {
+			home.finish(byUser, now)
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]any{"counts": map[string]int{"total": totalCount, "active": activeCount}, "dashboard": dashboard, "home": home})
+			return
 		}
 		sort.SliceStable(filtered, func(i, j int) bool {
 			a, b := filtered[i], filtered[j]

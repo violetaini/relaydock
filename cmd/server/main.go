@@ -481,6 +481,7 @@ func main() {
 	mux.Handle("/api/user/avatar", auth.RequireToken(tokenStore, userRepo, avatarHandler))
 	mux.Handle("/api/user/avatar/", avatarHandler)
 	mux.Handle("/api/user/portal-summary", auth.RequireToken(tokenStore, userRepo, handler.NewPortalSummaryHandler(repo)))
+	mux.Handle("/api/user/portal-overview", auth.RequireToken(tokenStore, userRepo, handler.NewPortalOverviewHandler(repo)))
 	mux.Handle("/api/user/config", auth.RequireToken(tokenStore, userRepo, handler.NewUserConfigHandler(repo)))
 	mux.Handle("/api/user/token", auth.RequireToken(tokenStore, userRepo, handler.NewUserTokenHandler(repo)))
 	// 代理集合(Clash proxy-provider)配置 — 用户自己 CRUD;handler 内做 username 隔离
@@ -498,6 +499,7 @@ func main() {
 	mux.Handle("/api/user/debug/", auth.RequireAdmin(tokenStore, userRepo, handler.NewDebugHandler(repo)))
 
 	mux.Handle("/api/traffic/summary", auth.RequireToken(tokenStore, userRepo, trafficHandler))
+	mux.Handle("/api/traffic/intraday", auth.RequireToken(tokenStore, userRepo, http.HandlerFunc(trafficHandler.ServeIntraday)))
 	mux.Handle("/api/traffic/summary/aggregated", auth.RequireToken(tokenStore, userRepo, trafficHandler))
 	mux.Handle("/api/subscriptions", auth.RequireToken(tokenStore, userRepo, handler.NewSubscriptionListHandler(repo)))
 	packageSubWrapper := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1455,7 +1457,7 @@ func main() {
 	// 启动拉模式服务器的速度收集（每 3 秒）
 	go trafficCollector.StartSpeedCollection(collectorCtx)
 	// 启动每日快照和清理任务
-	go startDailySnapshotTask(collectorCtx, trafficHandler, trafficCollector)
+	go startDailySnapshotTask(collectorCtx, repo, trafficHandler, trafficCollector)
 	// WAL 巡检:每 5 分钟 wal_checkpoint(TRUNCATE),把 -wal 抽干并截断,防止长跑容器里 arcway.db-wal 无界膨胀。
 	go startWALCheckpointTask(collectorCtx, repo)
 	// 一次性补:上一轮已切到 traffic_source='system' 但 daily snapshot baseline 缺失的 server。
@@ -1728,7 +1730,7 @@ func startWALCheckpointTask(ctx context.Context, repo *storage.TrafficRepository
 	}
 }
 
-func startDailySnapshotTask(ctx context.Context, trafficHandler *handler.TrafficSummaryHandler, trafficCollector *traffic.Collector) {
+func startDailySnapshotTask(ctx context.Context, repo *storage.TrafficRepository, trafficHandler *handler.TrafficSummaryHandler, trafficCollector *traffic.Collector) {
 	if trafficHandler == nil {
 		return
 	}
@@ -1736,6 +1738,11 @@ func startDailySnapshotTask(ctx context.Context, trafficHandler *handler.Traffic
 	// 带重试的流量收集函数
 	runWithRetry := func() {
 		logger.Info("[流量收集器] 开始每日流量收集", "start_time", time.Now().Format("2006-01-02 15:04:05"))
+		pruneCtx, cancelPrune := context.WithTimeout(ctx, 10*time.Second)
+		if err := repo.PruneIntradayTraffic(pruneCtx, time.Now()); err != nil {
+			logger.Warn("[流量记录] 清理日内记录失败", "error", err)
+		}
+		cancelPrune()
 
 		maxRetries := 3
 		retryDelay := 30 * time.Second
