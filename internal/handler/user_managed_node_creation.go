@@ -1099,8 +1099,8 @@ func (h *ManagedNodesHandler) createUserManagedNode(w http.ResponseWriter, r *ht
 	}
 	if grant.SourceType == storage.GrantSourcePackage && grant.SourcePackageID != nil && *grant.SourcePackageID > 0 {
 		if pkg, perr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID); perr == nil && pkg != nil {
-			if policy := pkg.EffectiveOutboundPolicy(); policy != nil && pkg.OutboundAppliesToServer(server.ID) {
-				_ = SyncPackageSelfCreatedNodeOutboundPolicyHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, policy)
+			if policies := pkg.EffectiveOutboundPolicies(); len(policies) > 0 {
+				_ = SyncPackageSelfCreatedNodeOutboundPoliciesHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, policies)
 			}
 		}
 	}

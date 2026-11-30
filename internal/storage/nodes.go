@@ -1695,7 +1695,7 @@ func decodeOutboundPolicy(raw string) *OutboundPolicy {
 	return &policy
 }
 
-func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON string) {
+func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON, policiesJSON string) {
 	if pkg == nil {
 		return
 	}
@@ -1716,9 +1716,23 @@ func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, s
 	if strings.TrimSpace(serverIDsJSON) != "" {
 		_ = json.Unmarshal([]byte(serverIDsJSON), &pkg.OutboundServerIDs)
 	}
+	if strings.TrimSpace(policiesJSON) != "" && strings.TrimSpace(policiesJSON) != "[]" && strings.TrimSpace(policiesJSON) != "null" {
+		_ = json.Unmarshal([]byte(policiesJSON), &pkg.OutboundPolicies)
+	}
 }
 
-func encodePackageOutbound(pkg Package) (policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON string, blockCNIP int) {
+func encodePackageOutbound(pkg Package) (policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON, policiesJSON string, blockCNIP int) {
+	if len(pkg.OutboundPolicies) > 0 {
+		if raw, err := json.Marshal(pkg.OutboundPolicies); err == nil {
+			policiesJSON = string(raw)
+		}
+		for _, r := range pkg.OutboundPolicies {
+			if r.Policy.BlockCNIP {
+				blockCNIP = 1
+				break
+			}
+		}
+	}
 	eff := pkg.EffectiveOutboundPolicy()
 	if eff != nil {
 		policyJSON = encodeOutboundPolicy(eff)

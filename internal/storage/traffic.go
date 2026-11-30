@@ -357,6 +357,7 @@ type Package struct {
 	OutboundScopeMode string                   `json:"outbound_scope_mode,omitempty"` // "all" (默认) | "selected"
 	OutboundNodeIDs   []int64                  `json:"outbound_node_ids,omitempty"`
 	OutboundServerIDs []int64                  `json:"outbound_server_ids,omitempty"`
+	OutboundPolicies  []PackageOutboundRule    `json:"outbound_policies,omitempty"`
 	CreatedAt         time.Time                `json:"created_at"`
 	UpdatedAt        time.Time                `json:"updated_at"`
 }
@@ -622,6 +623,67 @@ type OutboundPolicy struct {
 	BlockAds      bool                 `json:"block_ads,omitempty"`
 	BlockBT       bool                 `json:"block_bt,omitempty"`
 	CustomRules   []OutboundCustomRule `json:"custom_rules,omitempty"`
+}
+
+// PackageOutboundRule binds an OutboundPolicy to a specific subset (or all) of a package's nodes and servers.
+type PackageOutboundRule struct {
+	ID        string         `json:"id,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Policy    OutboundPolicy `json:"policy"`
+	ScopeMode string         `json:"scope_mode,omitempty"` // "all" | "selected"
+	NodeIDs   []int64        `json:"node_ids,omitempty"`
+	ServerIDs []int64        `json:"server_ids,omitempty"`
+}
+
+func (r PackageOutboundRule) AppliesToNode(nodeID int64) bool {
+	if r.ScopeMode != "selected" {
+		return true
+	}
+	for _, id := range r.NodeIDs {
+		if id == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (r PackageOutboundRule) AppliesToServer(serverID int64) bool {
+	if r.ScopeMode != "selected" {
+		return true
+	}
+	for _, id := range r.ServerIDs {
+		if id == serverID {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveOutboundPolicies returns the package's normalized list of scoped outbound rules,
+// falling back to legacy single OutboundPolicy / BlockCNIP when OutboundPolicies is empty.
+func (p *Package) EffectiveOutboundPolicies() []PackageOutboundRule {
+	if p == nil {
+		return nil
+	}
+	if len(p.OutboundPolicies) > 0 {
+		out := make([]PackageOutboundRule, len(p.OutboundPolicies))
+		copy(out, p.OutboundPolicies)
+		return out
+	}
+	if legacy := p.EffectiveOutboundPolicy(); legacy != nil {
+		scopeMode := p.OutboundScopeMode
+		if scopeMode != "selected" {
+			scopeMode = "all"
+		}
+		return []PackageOutboundRule{{
+			ID:        "default",
+			Policy:    *legacy,
+			ScopeMode: scopeMode,
+			NodeIDs:   p.OutboundNodeIDs,
+			ServerIDs: p.OutboundServerIDs,
+		}}
+	}
+	return nil
 }
 
 // EffectiveOutboundPolicy returns the package's normalized outbound policy,
@@ -2690,6 +2752,9 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	}
 	if err := r.ensureTableColumn("packages", "outbound_server_ids", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("migrate packages.outbound_server_ids: %w", err)
+	}
+	if err := r.ensureTableColumn("packages", "outbound_policies_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate packages.outbound_policies_json: %w", err)
 	}
 	_, _ = r.db.Exec("ALTER TABLE users ADD COLUMN node_speed_limit_overrides TEXT DEFAULT '{}'")
 	_, _ = r.db.Exec("ALTER TABLE users ADD COLUMN node_device_limit_overrides TEXT DEFAULT '{}'")
@@ -8974,7 +9039,7 @@ func (r *TrafficRepository) ListPackages(ctx context.Context) ([]Package, error)
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), COALESCE(outbound_policies_json, ''), created_at, updated_at
 		FROM packages
 		ORDER BY created_at DESC
 	`
@@ -8990,18 +9055,18 @@ func (r *TrafficRepository) ListPackages(ctx context.Context) ([]Package, error)
 		var pkg Package
 		var isReset, blockCNIP int
 		var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
-		var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON string
+		var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON string
 		err := rows.Scan(&pkg.ID, &pkg.Name, &pkg.Description, &pkg.TrafficLimitBytes,
 			&pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
 			&pkg.CycleDays, &isReset, &pkg.ResetDay, &pkg.NodeTrafficResetPeriod, &nodesJSON, &subscribeFileIDsJSON, &pkg.SpeedLimitMbps, &pkg.DeviceLimit,
 			&autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode, &pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 			&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-			&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+			&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &outboundPoliciesJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("scan package: %w", err)
 		}
 		pkg.BlockCNIP = blockCNIP != 0
-		populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON)
+		populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON)
 		if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 			return nil, fmt.Errorf("package %d: %w", pkg.ID, err)
 		}
@@ -9056,7 +9121,7 @@ func (r *TrafficRepository) GetPackage(ctx context.Context, id int64) (*Package,
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), COALESCE(outbound_policies_json, ''), created_at, updated_at
 		FROM packages
 		WHERE id = ?
 	`
@@ -9064,14 +9129,14 @@ func (r *TrafficRepository) GetPackage(ctx context.Context, id int64) (*Package,
 	var pkg Package
 	var isReset, blockCNIP int
 	var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
-	var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON string
+	var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON string
 	err := r.db.QueryRowContext(ctx, query, id).Scan(&pkg.ID, &pkg.Name, &pkg.Description,
 		&pkg.TrafficLimitBytes, &pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
 		&pkg.CycleDays, &isReset, &pkg.ResetDay, &pkg.NodeTrafficResetPeriod, &nodesJSON, &subscribeFileIDsJSON,
 		&pkg.SpeedLimitMbps, &pkg.DeviceLimit, &autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode,
 		&pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 		&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &outboundPoliciesJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrPackageNotFound
@@ -9079,7 +9144,7 @@ func (r *TrafficRepository) GetPackage(ctx context.Context, id int64) (*Package,
 		return nil, fmt.Errorf("get package: %w", err)
 	}
 	pkg.BlockCNIP = blockCNIP != 0
-	populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON)
+	populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON)
 
 	if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 		return nil, err
@@ -9107,7 +9172,7 @@ func (r *TrafficRepository) GetPackageByName(ctx context.Context, name string) (
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), COALESCE(outbound_policy_json, ''), COALESCE(outbound_scope_mode, 'all'), COALESCE(outbound_node_ids, '[]'), COALESCE(outbound_server_ids, '[]'), COALESCE(outbound_policies_json, ''), created_at, updated_at
 		FROM packages
 		WHERE name = ?
 	`
@@ -9115,14 +9180,14 @@ func (r *TrafficRepository) GetPackageByName(ctx context.Context, name string) (
 	var pkg Package
 	var isReset, blockCNIP int
 	var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
-	var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON string
+	var outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON string
 	err := r.db.QueryRowContext(ctx, query, name).Scan(&pkg.ID, &pkg.Name, &pkg.Description,
 		&pkg.TrafficLimitBytes, &pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
 		&pkg.CycleDays, &isReset, &pkg.ResetDay, &pkg.NodeTrafficResetPeriod, &nodesJSON, &subscribeFileIDsJSON,
 		&pkg.SpeedLimitMbps, &pkg.DeviceLimit, &autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode,
 		&pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 		&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &outboundPolicyJSON, &outboundScopeMode, &outboundNodeIDsJSON, &outboundServerIDsJSON, &outboundPoliciesJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrPackageNotFound
@@ -9130,7 +9195,7 @@ func (r *TrafficRepository) GetPackageByName(ctx context.Context, name string) (
 		return nil, fmt.Errorf("get package by name: %w", err)
 	}
 	pkg.BlockCNIP = blockCNIP != 0
-	populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON)
+	populatePackageOutbound(&pkg, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON)
 
 	if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 		return nil, err
@@ -9245,15 +9310,15 @@ func (r *TrafficRepository) CreatePackage(ctx context.Context, pkg Package) (int
 	}
 
 	const query = `
-		INSERT INTO packages (name, description, traffic_limit_bytes, node_module_traffic_limit_bytes, server_module_traffic_limit_bytes, forwarding_module_traffic_limit_bytes, subscribe_module_traffic_limit_bytes, cycle_days, is_reset, reset_day, node_traffic_reset_period, nodes, subscribe_file_ids, speed_limit_mbps, device_limit, auto_speed_limit_json, short_code, traffic_mode, template_filename, node_multipliers, node_speed_limits, node_traffic_limits, node_device_limits, subscribe_multipliers, subscribe_speed_limits, subscribe_traffic_limits, subscribe_device_limits, server_grants, forwarding_grants, block_cn_ip, outbound_policy_json, outbound_scope_mode, outbound_node_ids, outbound_server_ids)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO packages (name, description, traffic_limit_bytes, node_module_traffic_limit_bytes, server_module_traffic_limit_bytes, forwarding_module_traffic_limit_bytes, subscribe_module_traffic_limit_bytes, cycle_days, is_reset, reset_day, node_traffic_reset_period, nodes, subscribe_file_ids, speed_limit_mbps, device_limit, auto_speed_limit_json, short_code, traffic_mode, template_filename, node_multipliers, node_speed_limits, node_traffic_limits, node_device_limits, subscribe_multipliers, subscribe_speed_limits, subscribe_traffic_limits, subscribe_device_limits, server_grants, forwarding_grants, block_cn_ip, outbound_policy_json, outbound_scope_mode, outbound_node_ids, outbound_server_ids, outbound_policies_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	isReset := 0
 	if pkg.IsReset {
 		isReset = 1
 	}
-	outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, blockCNIPVal := encodePackageOutbound(pkg)
+	outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON, blockCNIPVal := encodePackageOutbound(pkg)
 
 	trafficMode := pkg.TrafficMode
 	if trafficMode == "" {
@@ -9262,7 +9327,7 @@ func (r *TrafficRepository) CreatePackage(ctx context.Context, pkg Package) (int
 
 	result, err := r.db.ExecContext(ctx, query, name, pkg.Description, pkg.TrafficLimitBytes,
 		pkg.NodeModuleTrafficLimitBytes, pkg.ServerModuleTrafficLimitBytes, pkg.ForwardingModuleTrafficLimitBytes, pkg.SubscribeModuleTrafficLimitBytes,
-		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, shortCode, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIPVal, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON)
+		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, shortCode, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIPVal, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON)
 	if err != nil {
 		return 0, fmt.Errorf("create package: %w", err)
 	}
@@ -9342,7 +9407,7 @@ func (r *TrafficRepository) UpdatePackageBundle(ctx context.Context, pkg Package
 		    auto_speed_limit_json = ?, traffic_mode = ?, template_filename = ?, node_multipliers = ?,
 		    node_speed_limits = ?, node_traffic_limits = ?, node_device_limits = ?,
 		    subscribe_multipliers = ?, subscribe_speed_limits = ?, subscribe_traffic_limits = ?, subscribe_device_limits = ?,
-		    server_grants = ?, forwarding_grants = ?, block_cn_ip = ?, outbound_policy_json = ?, outbound_scope_mode = ?, outbound_node_ids = ?, outbound_server_ids = ?, updated_at = CURRENT_TIMESTAMP
+		    server_grants = ?, forwarding_grants = ?, block_cn_ip = ?, outbound_policy_json = ?, outbound_scope_mode = ?, outbound_node_ids = ?, outbound_server_ids = ?, outbound_policies_json = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`
 
@@ -9350,7 +9415,7 @@ func (r *TrafficRepository) UpdatePackageBundle(ctx context.Context, pkg Package
 	if pkg.IsReset {
 		isReset = 1
 	}
-	outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, blockCNIPVal := encodePackageOutbound(pkg)
+	outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON, blockCNIPVal := encodePackageOutbound(pkg)
 
 	trafficMode := pkg.TrafficMode
 	if trafficMode == "" {
@@ -9364,7 +9429,7 @@ func (r *TrafficRepository) UpdatePackageBundle(ctx context.Context, pkg Package
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, query, name, pkg.Description, pkg.TrafficLimitBytes,
 		pkg.NodeModuleTrafficLimitBytes, pkg.ServerModuleTrafficLimitBytes, pkg.ForwardingModuleTrafficLimitBytes, pkg.SubscribeModuleTrafficLimitBytes,
-		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIPVal, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, pkg.ID)
+		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIPVal, outboundPolicyJSON, outboundScopeMode, outboundNodeIDsJSON, outboundServerIDsJSON, outboundPoliciesJSON, pkg.ID)
 	if err != nil {
 		return nil, fmt.Errorf("update package: %w", err)
 	}

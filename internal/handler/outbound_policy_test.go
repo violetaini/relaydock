@@ -89,6 +89,22 @@ func TestOutboundPolicyAndPackageBlockCNIPPersistence(t *testing.T) {
 		OutboundScopeMode: "selected",
 		OutboundNodeIDs:   []int64{10, 20},
 		OutboundServerIDs: []int64{3},
+		OutboundPolicies: []storage.PackageOutboundRule{
+			{
+				ID:        "rule-cn",
+				Policy:    storage.OutboundPolicy{BlockCNIP: true},
+				ScopeMode: "selected",
+				NodeIDs:   []int64{10},
+				ServerIDs: []int64{3},
+			},
+			{
+				ID:        "rule-bt",
+				Policy:    storage.OutboundPolicy{BlockBT: true},
+				ScopeMode: "selected",
+				NodeIDs:   []int64{20},
+				ServerIDs: []int64{4},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreatePackage: %v", err)
@@ -100,12 +116,16 @@ func TestOutboundPolicyAndPackageBlockCNIPPersistence(t *testing.T) {
 	if !pkg.BlockCNIP || pkg.OutboundPolicy == nil || !pkg.OutboundPolicy.GoogleWarp {
 		t.Fatalf("expected package OutboundPolicy with GoogleWarp & BlockCNIP, got %+v", pkg.OutboundPolicy)
 	}
+	if len(pkg.OutboundPolicies) != 2 || !pkg.OutboundPolicies[0].AppliesToNode(10) || pkg.OutboundPolicies[0].AppliesToNode(20) || !pkg.OutboundPolicies[1].AppliesToNode(20) || !pkg.OutboundPolicies[1].AppliesToServer(4) {
+		t.Fatalf("expected 2 scoped OutboundPolicies, got %+v", pkg.OutboundPolicies)
+	}
 	if pkg.OutboundScopeMode != "selected" || !pkg.OutboundAppliesToNode(10) || pkg.OutboundAppliesToNode(99) || !pkg.OutboundAppliesToServer(3) || pkg.OutboundAppliesToServer(4) {
 		t.Fatalf("unexpected package outbound scope behavior: mode=%s nodes=%v servers=%v", pkg.OutboundScopeMode, pkg.OutboundNodeIDs, pkg.OutboundServerIDs)
 	}
 
 	pkg.BlockCNIP = false
 	pkg.OutboundPolicy.BlockCNIP = false
+	pkg.OutboundPolicies[0].Policy.BlockCNIP = false
 	if err := repo.UpdatePackage(ctx, *pkg); err != nil {
 		t.Fatalf("UpdatePackage: %v", err)
 	}

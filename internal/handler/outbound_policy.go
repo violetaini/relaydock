@@ -215,20 +215,17 @@ func buildNodePolicyRules(inboundTag, blockTag string, policy *storage.OutboundP
 	return buildPolicyRulesWithMarkPrefix(nodePolicyPrefix(tag), []string{tag}, nil, blockTag, policy)
 }
 
-func replaceMarkedRulesHot(
+func replaceMarkedRulesBatchHot(
 	ctx context.Context,
 	rm *RemoteManageHandler,
 	serverID int64,
-	inboundTags []string,
-	userEmails []string,
-	primaryPrefix string,
 	stripMatcher func(marktag string) bool,
-	policy *storage.OutboundPolicy,
+	desiredRules []map[string]interface{},
+	needed []string,
 ) error {
 	if rm == nil || serverID <= 0 {
 		return nil
 	}
-	_, needed := buildPolicyRulesWithMarkPrefix(primaryPrefix, inboundTags, userEmails, "blocked", policy)
 	blockTag := "blocked"
 	if len(needed) > 0 {
 		var err error
@@ -236,8 +233,12 @@ func replaceMarkedRulesHot(
 		if err != nil {
 			return err
 		}
+		for _, r := range desiredRules {
+			if ot, _ := r["outboundTag"].(string); ot == "blocked" {
+				r["outboundTag"] = blockTag
+			}
+		}
 	}
-	desiredRules, _ := buildPolicyRulesWithMarkPrefix(primaryPrefix, inboundTags, userEmails, blockTag, policy)
 
 	routing, err := fetchRoutedRoutingSnapshot(ctx, rm, serverID)
 	if err != nil {
@@ -270,6 +271,23 @@ func replaceMarkedRulesHot(
 	nextRules = append(nextRules, kept...)
 	routing["rules"] = nextRules
 	return setRoutedRoutingHot(ctx, rm, serverID, routing)
+}
+
+func replaceMarkedRulesHot(
+	ctx context.Context,
+	rm *RemoteManageHandler,
+	serverID int64,
+	inboundTags []string,
+	userEmails []string,
+	primaryPrefix string,
+	stripMatcher func(marktag string) bool,
+	policy *storage.OutboundPolicy,
+) error {
+	if rm == nil || serverID <= 0 {
+		return nil
+	}
+	desiredRules, needed := buildPolicyRulesWithMarkPrefix(primaryPrefix, inboundTags, userEmails, "blocked", policy)
+	return replaceMarkedRulesBatchHot(ctx, rm, serverID, stripMatcher, desiredRules, needed)
 }
 
 // SyncNodeOutboundPolicyHot synchronizes the Xray routing rules for a single node's inboundTag.
@@ -337,33 +355,20 @@ func SyncPackageOutboundPolicyHot(ctx context.Context, rm *RemoteManageHandler, 
 		}
 	}
 
-	policy := pkg.EffectiveOutboundPolicy()
+	policies := pkg.EffectiveOutboundPolicies()
 	usernames, err := repo.ListActiveUsernamesByPackageID(ctx, pkg.ID)
 	if err != nil {
 		return err
 	}
 
-	// Group scoped package bound nodes by serverID -> inboundTags
-	serverInboundTags := make(map[int64][]string)
-	seenTag := make(map[string]bool)
+	// Preload package nodes once
+	nodesByID := make(map[int64]storage.Node, len(pkg.Nodes))
 	for _, nodeID := range pkg.Nodes {
-		if !pkg.OutboundAppliesToNode(nodeID) {
-			continue
-		}
 		node, nerr := repo.GetNodeByID(ctx, nodeID)
 		if nerr != nil || node.InboundTag == "" || node.OriginalServer == "" || node.NodeType == "routed" {
 			continue
 		}
-		sid := serverByName[node.OriginalServer]
-		if sid <= 0 {
-			continue
-		}
-		key := fmt.Sprintf("%d|%s", sid, node.InboundTag)
-		if seenTag[key] {
-			continue
-		}
-		seenTag[key] = true
-		serverInboundTags[sid] = append(serverInboundTags[sid], node.InboundTag)
+		nodesByID[nodeID] = node
 	}
 
 	pkgMarkPrefix := packagePolicyPrefix(pkg.ID)
@@ -376,37 +381,70 @@ func SyncPackageOutboundPolicyHot(ctx context.Context, rm *RemoteManageHandler, 
 		if srv.Status != "online" && srv.Status != "connected" {
 			continue
 		}
-		tags := serverInboundTags[srv.ID]
-		var emails []string
-		if policy != nil && len(tags) > 0 && len(usernames) > 0 {
-			emailSet := make(map[string]bool)
-			for _, u := range usernames {
-				for _, tag := range tags {
-					cfg, cerr := repo.GetUserInboundConfig(ctx, u, srv.ID, tag)
-					if cerr != nil {
+		// Collect all rules across every PackageOutboundRule that apply to nodes on this server
+		var desiredRules []map[string]interface{}
+		neededSet := make(map[string]bool)
+
+		if len(policies) > 0 && len(usernames) > 0 {
+			for ruleIdx, ruleItem := range policies {
+				var tags []string
+				seenTag := make(map[string]bool)
+				for _, nodeID := range pkg.Nodes {
+					if !ruleItem.AppliesToNode(nodeID) {
 						continue
 					}
-					var cred map[string]interface{}
-					if json.Unmarshal([]byte(cfg.CredentialJSON), &cred) == nil {
-						email, _ := cred["email"].(string)
-						if email == "" {
-							email, _ = cred["user"].(string)
+					node, ok := nodesByID[nodeID]
+					if !ok || serverByName[node.OriginalServer] != srv.ID {
+						continue
+					}
+					if !seenTag[node.InboundTag] {
+						seenTag[node.InboundTag] = true
+						tags = append(tags, node.InboundTag)
+					}
+				}
+				if len(tags) == 0 {
+					continue
+				}
+				emailSet := make(map[string]bool)
+				var emails []string
+				for _, u := range usernames {
+					for _, tag := range tags {
+						cfg, cerr := repo.GetUserInboundConfig(ctx, u, srv.ID, tag)
+						if cerr != nil {
+							continue
 						}
-						if email != "" && !emailSet[email] {
-							emailSet[email] = true
-							emails = append(emails, email)
+						var cred map[string]interface{}
+						if json.Unmarshal([]byte(cfg.CredentialJSON), &cred) == nil {
+							email, _ := cred["email"].(string)
+							if email == "" {
+								email, _ = cred["user"].(string)
+							}
+							if email != "" && !emailSet[email] {
+								emailSet[email] = true
+								emails = append(emails, email)
+							}
 						}
 					}
 				}
+				sort.Strings(emails)
+				if len(emails) == 0 {
+					continue
+				}
+				rulePrefix := fmt.Sprintf("%s%d:", pkgMarkPrefix, ruleIdx)
+				built, needed := buildPolicyRulesWithMarkPrefix(rulePrefix, tags, emails, "blocked", &ruleItem.Policy)
+				desiredRules = append(desiredRules, built...)
+				for _, n := range needed {
+					neededSet[n] = true
+				}
 			}
-			sort.Strings(emails)
 		}
 
-		activePolicy := policy
-		if len(tags) == 0 || len(emails) == 0 {
-			activePolicy = nil
+		neededList := make([]string, 0, len(neededSet))
+		for n := range neededSet {
+			neededList = append(neededList, n)
 		}
-		if err := replaceMarkedRulesHot(ctx, rm, srv.ID, tags, emails, pkgMarkPrefix, stripPkgMatcher, activePolicy); err != nil {
+		sort.Strings(neededList)
+		if err := replaceMarkedRulesBatchHot(ctx, rm, srv.ID, stripPkgMatcher, desiredRules, neededList); err != nil {
 			log.Printf("[PackageOutboundPolicy] sync pkg=%d server=%s failed: %v", pkg.ID, srv.Name, err)
 		}
 	}
@@ -417,29 +455,43 @@ func SyncPackageOutboundPolicyHot(ctx context.Context, rm *RemoteManageHandler, 
 		return err
 	}
 	for _, item := range selfNodes {
-		nodePolicy := policy
-		if !pkg.OutboundAppliesToServer(item.ServerID) {
-			nodePolicy = nil
-		}
-		if err := SyncPackageSelfCreatedNodeOutboundPolicyHot(ctx, rm, item.ServerID, item.InboundTag, pkg.ID, nodePolicy); err != nil {
+		if err := SyncPackageSelfCreatedNodeOutboundPoliciesHot(ctx, rm, item.ServerID, item.InboundTag, pkg.ID, policies); err != nil {
 			log.Printf("[PackageOutboundPolicy] sync self-created node pkg=%d server=%d tag=%s failed: %v", pkg.ID, item.ServerID, item.InboundTag, err)
 		}
 	}
 	return nil
 }
 
-// SyncPackageSelfCreatedNodeOutboundPolicyHot applies or removes package-mandated outbound rules
+// SyncPackageSelfCreatedNodeOutboundPoliciesHot applies or removes all matching package-mandated outbound rules
 // for a user's self-created managed node on a granted server.
-func SyncPackageSelfCreatedNodeOutboundPolicyHot(ctx context.Context, rm *RemoteManageHandler, serverID int64, inboundTag string, packageID int64, policy *storage.OutboundPolicy) error {
+func SyncPackageSelfCreatedNodeOutboundPoliciesHot(ctx context.Context, rm *RemoteManageHandler, serverID int64, inboundTag string, packageID int64, policies []storage.PackageOutboundRule) error {
 	tag := strings.TrimSpace(inboundTag)
 	if rm == nil || serverID <= 0 || tag == "" || packageID <= 0 {
 		return nil
 	}
 	prefix := packageSelfPolicyPrefixForNode(packageID, tag)
 	legacyCNMark := packageSelfCNBlockMarktag(packageID, tag)
-	return replaceMarkedRulesHot(
-		ctx, rm, serverID, []string{tag}, nil, prefix,
+	var desiredRules []map[string]interface{}
+	neededSet := make(map[string]bool)
+	for ruleIdx, ruleItem := range policies {
+		if !ruleItem.AppliesToServer(serverID) {
+			continue
+		}
+		rulePrefix := fmt.Sprintf("%s%d:", prefix, ruleIdx)
+		built, needed := buildPolicyRulesWithMarkPrefix(rulePrefix, []string{tag}, nil, "blocked", &ruleItem.Policy)
+		desiredRules = append(desiredRules, built...)
+		for _, n := range needed {
+			neededSet[n] = true
+		}
+	}
+	neededList := make([]string, 0, len(neededSet))
+	for n := range neededSet {
+		neededList = append(neededList, n)
+	}
+	sort.Strings(neededList)
+	return replaceMarkedRulesBatchHot(
+		ctx, rm, serverID,
 		func(mt string) bool { return mt == legacyCNMark || strings.HasPrefix(mt, prefix) },
-		policy,
+		desiredRules, neededList,
 	)
 }

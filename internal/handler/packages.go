@@ -187,6 +187,7 @@ type createPackageRequest struct {
 	OutboundScopeMode              string                           `json:"outbound_scope_mode,omitempty"`
 	OutboundNodeIDs                []int64                          `json:"outbound_node_ids,omitempty"`
 	OutboundServerIDs              []int64                          `json:"outbound_server_ids,omitempty"`
+	OutboundPolicies               []storage.PackageOutboundRule    `json:"outbound_policies,omitempty"`
 }
 
 // validatePackageTemplateFilename 非空时校验 rule_templates 下文件存在。空字符串直接通过(表示用系统默认)。
@@ -414,6 +415,7 @@ func (h *PackageCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		OutboundScopeMode:              req.OutboundScopeMode,
 		OutboundNodeIDs:                req.OutboundNodeIDs,
 		OutboundServerIDs:              req.OutboundServerIDs,
+		OutboundPolicies:               req.OutboundPolicies,
 	}
 	if err := requirePackageForwardingSpeedCapabilities(r.Context(), h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -613,6 +615,7 @@ type updatePackageRequest struct {
 	OutboundScopeMode              *string                          `json:"outbound_scope_mode,omitempty"`
 	OutboundNodeIDs                *[]int64                         `json:"outbound_node_ids,omitempty"`
 	OutboundServerIDs              *[]int64                         `json:"outbound_server_ids,omitempty"`
+	OutboundPolicies               *[]storage.PackageOutboundRule   `json:"outbound_policies,omitempty"`
 }
 
 func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -758,6 +761,7 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		OutboundScopeMode:              func() string { if req.OutboundScopeMode != nil { return *req.OutboundScopeMode }; return oldPkg.OutboundScopeMode }(),
 		OutboundNodeIDs:                func() []int64 { if req.OutboundNodeIDs != nil { return *req.OutboundNodeIDs }; return oldPkg.OutboundNodeIDs }(),
 		OutboundServerIDs:              func() []int64 { if req.OutboundServerIDs != nil { return *req.OutboundServerIDs }; return oldPkg.OutboundServerIDs }(),
+		OutboundPolicies:               func() []storage.PackageOutboundRule { if req.OutboundPolicies != nil { return *req.OutboundPolicies }; return oldPkg.OutboundPolicies }(),
 	}
 	if err := requirePackageForwardingSpeedCapabilities(packageCtx, h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -1918,7 +1922,7 @@ func (h *PackageUnassignHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	if oldPkgID > 0 && h.remoteManage != nil {
-		if oldPkg, perr := h.repo.GetPackage(ctx, oldPkgID); perr == nil && oldPkg != nil && oldPkg.EffectiveOutboundPolicy() != nil {
+		if oldPkg, perr := h.repo.GetPackage(ctx, oldPkgID); perr == nil && oldPkg != nil && len(oldPkg.EffectiveOutboundPolicies()) > 0 {
 			go func(p *storage.Package) {
 				_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, p)
 			}(oldPkg)
@@ -2834,7 +2838,7 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 	if h.pusher != nil {
 		go h.pusher.PushToAllServersForUser(context.Background(), username)
 	}
-	if pkg.EffectiveOutboundPolicy() != nil && h.remoteManage != nil {
+	if len(pkg.EffectiveOutboundPolicies()) > 0 && h.remoteManage != nil {
 		go func(p storage.Package) {
 			_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, &p)
 		}(*pkg)
