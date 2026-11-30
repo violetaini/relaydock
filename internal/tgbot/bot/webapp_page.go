@@ -233,11 +233,12 @@ function chart(hist){
 function renderRegister(){
  var h='<div class="card"><div class="title">注册并绑定账号</div>';
  h+='<div class="muted" style="margin-bottom:10px">输入兑换码、设置用户名和密码,注册成功后自动绑定当前 Telegram。</div>';
+ h+='<select id="r-mode" class="inp" onchange="__registerMode()"><option value="register">注册新账号</option><option value="bind">绑定已有账号</option></select>';
  h+='<input id="r-code" class="inp" placeholder="兑换码" autocapitalize="characters">';
  h+='<input id="r-user" class="inp" placeholder="用户名(3-20 位,字母、数字或短横线)">';
  h+='<input id="r-pwd" class="inp" type="password" placeholder="密码(6-64 位)">';
  h+='<div id="r-msg" class="warn" style="font-size:13px;min-height:18px;margin:4px 0"></div>';
- h+='<button class="btn" style="width:100%;padding:11px" onclick="__register(this)">注册并绑定</button>';
+ h+='<button id="r-submit" class="btn" style="width:100%;padding:11px" onclick="__register(this)">注册并绑定</button>';
  h+='</div>';
  return h;
 }
@@ -264,24 +265,34 @@ function __redeem(btn){
   .catch(function(){btn.disabled=false;btn.textContent="兑换";msg.style.color="var(--warn)";msg.textContent="网络错误";});
 }
 window.__redeem=__redeem;
+function __registerMode(){
+ var bind=document.getElementById("r-mode").value==="bind";
+ ["r-user","r-pwd"].forEach(function(id){document.getElementById(id).style.display=bind?"none":"";});
+ document.getElementById("r-msg").textContent="";
+ document.getElementById("r-submit").textContent=bind?"绑定 Telegram":"注册并绑定";
+}
+window.__registerMode=__registerMode;
 function __register(btn){
+ var bind=document.getElementById("r-mode").value==="bind";
+ var action=bind?"绑定 Telegram":"注册并绑定";
  var code=(document.getElementById("r-code").value||"").trim();
  var user=(document.getElementById("r-user").value||"").trim();
  var pwd=(document.getElementById("r-pwd").value||"");
  var msg=document.getElementById("r-msg");
- if(!code||!user||!pwd){msg.textContent="请填写邀请码、用户名和密码";return;}
- if(!/^[a-zA-Z0-9-]{3,20}$/.test(user)){msg.textContent="用户名格式不对(3-20 位,仅字母、数字或短横线,不含下划线)";return;}
- if(pwd.length<6){msg.textContent="密码至少 6 位";return;}
+ if(!code){msg.textContent="请输入邀请码";return;}
+ if(!bind&&(!user||!pwd)){msg.textContent="请填写邀请码、用户名和密码";return;}
+ if(!bind&&!/^[a-zA-Z0-9-]{3,20}$/.test(user)){msg.textContent="用户名格式不对(3-20 位,仅字母、数字或短横线,不含下划线)";return;}
+ if(!bind&&pwd.length<6){msg.textContent="密码至少 6 位";return;}
  msg.textContent="";btn.disabled=true;btn.textContent="提交中...";
  fetch("/api/tg-webapp/register",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":window.__init},
-  body:JSON.stringify({code:code,username:user,password:pwd})})
+  body:JSON.stringify({code:code,username:bind?"":user,password:bind?"":pwd,bind_only:bind})})
   .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});})
   .then(function(res){
-   if(!res.ok){msg.textContent=res.j.error||"注册失败";btn.disabled=false;btn.textContent="注册并绑定";return;}
+   if(!res.ok){msg.textContent=res.j.error||"注册失败";btn.disabled=false;btn.textContent=action;return;}
    hap("notif","success");
    load();
   })
-  .catch(function(){msg.textContent="网络错误,请重试";btn.disabled=false;btn.textContent="注册并绑定";});
+  .catch(function(){msg.textContent="网络错误,请重试";btn.disabled=false;btn.textContent=action;});
 }
 window.__register=__register;
 function renderAnnouncements(list){
@@ -401,21 +412,23 @@ function invStatus(ic){if(ic.revoked)return["✗ 已撤销","var(--warn)"];if(!i
 function renderInvites(){
  var inv=window.__inv||{},pkgs=inv.packages||[],list=inv.invites||[];
  var h='<div class="card"><div class="title">发布公告</div>';
- h+='<input id="an-title" class="inp" placeholder="标题(可空,默认「公告」)">';
- h+='<textarea id="an-body" class="inp" rows="3" placeholder="公告内容 — 广播给所有绑定用户 + 显示在 Mini App"></textarea>';
+ h+='<input id="an-title" maxlength="100" class="inp" placeholder="标题(可空,默认「公告」)">';
+ h+='<textarea id="an-body" class="inp" rows="3" placeholder="公告内容 — 发给有生效套餐的 TG 用户" maxlength="1800"></textarea>';
  h+='<div id="an-msg" class="warn" style="font-size:13px;min-height:18px;margin:4px 0"></div>';
  h+='<button class="btn" style="width:100%;padding:11px" onclick="__postAnnounce(this)">发布公告</button>';
  h+='</div>';
  h+='<div class="card"><div class="title">当前生效公告</div><div id="announce-list"><div class="muted">加载中…</div></div></div>';
  h+='<div class="card"><div class="title">生成兑换码</div>';
- h+='<div class="muted" style="margin-bottom:4px">套餐</div>';
+ h+='<select id="i-purpose" class="inp" aria-label="用途" onchange="__invitePurpose()"><option value="register">注册账号</option><option value="bind">绑定 Telegram</option><option value="renew">套餐续期</option></select>';
+ h+='<input id="i-target" class="inp" placeholder="指定账号" style="display:none">';
+ h+='<div id="i-package-fields"><div class="muted" style="margin-bottom:4px">套餐</div>';
  h+='<select id="i-pkg" class="inp" style="margin-top:0">';
  h+='<option value="0">不绑套餐</option>';
  pkgs.forEach(function(p){h+='<option value="'+p.id+'">'+esc(p.name)+' ('+(p.cycle_days)+'天)</option>';});
  h+='</select>';
  h+='<div class="muted" style="margin:10px 0 4px">有效期</div><div class="seg" id="i-dur">';
- [1,3,6,12].forEach(function(m,i){h+='<button class="'+(i==0?"active":"")+'" onclick="__durpick(this,'+m+')">'+(m==12?"1年":m+"月")+'</button>';});
- h+='</div>';
+ [0,1,3,6,12].forEach(function(m,i){h+='<button class="'+(i==0?"active":"")+'" onclick="__durpick(this,'+m+')">'+(m===0?"套餐周期":m==12?"1年":m+"月")+'</button>';});
+ h+='</div><label id="i-switch-row" class="muted" style="display:none;margin:10px 0"><input type="checkbox" id="i-switch"> 允许更换套餐</label></div>';
  h+='<div class="muted" style="margin:10px 0 4px">使用次数(>1 可多用户共用一个码)</div>';
  h+='<input id="i-max" class="inp" type="number" min="1" value="1" placeholder="使用次数">';
  h+='<div id="i-msg" class="warn" style="font-size:13px;min-height:18px;margin:4px 0"></div>';
@@ -426,14 +439,14 @@ function renderInvites(){
  if(!list.length)h+='<div class="muted">暂无兑换码。</div>';
  list.forEach(function(ic){var st=invStatus(ic);
   h+='<div class="st"><div style="flex:1"><div style="font-family:monospace">'+esc(ic.code)+'</div>';
-  h+='<div class="muted" style="font-size:12px">'+esc(st[0])+' · '+ic.used_count+'/'+ic.max_uses+'</div></div>';
+  h+='<div class="muted" style="font-size:12px">'+esc(st[0])+' · '+esc(({register:'注册',bind:'绑定',renew:'续期'})[ic.purpose]||'旧版')+' · '+ic.used_count+'/'+ic.max_uses+'</div></div>';
 	 h+='<button class="btn" onclick="__copyInv('+jsa(ic.code)+')">复制文案</button>';
 	 if(!ic.revoked)h+='<button class="btn" style="background:var(--warn)" onclick="__revokeInv('+jsa(ic.code)+',this)">撤销</button>';
 	 else h+='<button class="btn" style="background:var(--unknown)" onclick="__deleteInv('+jsa(ic.code)+',this)">删除</button>';
   h+='</div>';});
  h+='</div>';
  document.getElementById("view-invites").innerHTML=h;
- window.__dur=1;
+ window.__dur=0;
  loadAnnouncements();
 }
 // 加载当前生效公告 → 渲染到 #announce-list(带删除按钮)
@@ -449,18 +462,19 @@ function loadAnnouncements(){
     h+='<div class="st"><div style="flex:1;min-width:0">';
     h+='<div style="font-weight:600">'+esc(a.title||"公告")+' <span class="muted" style="font-size:11px">'+esc(a.type||"")+'</span></div>';
     h+='<div class="muted" style="font-size:12px;white-space:pre-wrap;word-break:break-all">'+esc(a.body||"")+'</div></div>';
-    h+='<button class="btn" style="background:var(--warn)" onclick="__delAnnounce('+a.id+',this)">删除</button></div>';
+    h+='<button class="btn" style="background:var(--warn)" onclick="__delAnnounce('+a.id+',this)">从 Mini App 删除</button></div>';
    });
    box.innerHTML=h;
   })
   .catch(function(){box.innerHTML='<div class="muted">加载失败。</div>';});
 }
 function __delAnnounce(id,btn){
+ if(!window.confirm("从 Mini App 删除这条公告？"))return;
  btn.disabled=true;btn.textContent="…";
  fetch("/api/tg-webapp/admin/announce-delete",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":window.__init},body:JSON.stringify({id:id})})
   .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});})
-  .then(function(res){if(!res.ok){btn.disabled=false;btn.textContent="删除";toast(res.j.error||"删除失败");return;}hap("notif","success");loadAnnouncements();})
-  .catch(function(){btn.disabled=false;btn.textContent="删除";toast("网络错误");});
+  .then(function(res){if(!res.ok){btn.disabled=false;btn.textContent="从 Mini App 删除";toast(res.j.error||"删除失败");return;}hap("notif","success");loadAnnouncements();})
+  .catch(function(){btn.disabled=false;btn.textContent="从 Mini App 删除";toast("网络错误");});
 }
 window.__delAnnounce=__delAnnounce;
 function __durpick(btn,m){window.__dur=m;document.querySelectorAll("#i-dur button").forEach(function(b){b.classList.remove("active");});btn.classList.add("active");}
@@ -468,9 +482,11 @@ window.__durpick=__durpick;
 // __copyInv:复制主控配置的注册文案(替换 {兑换码}/{主控域名}/{机器人地址});模板为空则只复制码。
 // 用 split/join 兼容老 webview(无 replaceAll)。
 function __copyInv(code){
- var inv=window.__inv||{},tpl=(inv.redeem_template||"").trim();
- var text=tpl?tpl.split("{兑换码}").join(code).split("{主控域名}").join(inv.master_url||"").split("{机器人地址}").join(inv.bot_url||""):code;
- hap("impact","light");copyText(text);toast(tpl?"文案已复制":"兑换码已复制");
+ var inv=window.__inv||{}, item=(inv.invites||[]).find(function(row){return row.code===code;});
+ var tpl=item&&item.purpose==="register"?(inv.redeem_template||"").trim():"";
+ var link=inv.bot_url?inv.bot_url+"?start="+encodeURIComponent(code):"";
+ var text=tpl?tpl.split("{兑换码}").join(code).split("{主控域名}").join(inv.master_url||"").split("{机器人地址}").join(link):link||"/start "+code;
+ hap("impact","light");copyText(text);toast("分享文案已复制");
 }
 window.__copyInv=__copyInv;
 function __postAnnounce(btn){
@@ -494,11 +510,24 @@ function loadInvites(){
   .then(function(j){window.__inv=j;window.__invLoaded=true;renderInvites();})
   .catch(function(){document.getElementById("view-invites").innerHTML='<div class="card">加载失败。</div>';});
 }
+function __invitePurpose(){
+ var purpose=document.getElementById("i-purpose").value;
+ var target=document.getElementById("i-target");
+ target.style.display=purpose==="register"?"none":"";
+ target.placeholder=purpose==="bind"?"指定账号（必填）":"指定账号（可选）";
+ document.getElementById("i-package-fields").style.display=purpose==="bind"?"none":"";
+ document.getElementById("i-switch-row").style.display=purpose==="renew"?"block":"none";
+}
+window.__invitePurpose=__invitePurpose;
 function __createInv(btn){
  var msg=document.getElementById("i-msg");msg.textContent="";
  var pkg=parseInt(document.getElementById("i-pkg").value,10)||0;
  var mu=parseInt(document.getElementById("i-max").value,10)||1;if(mu<1)mu=1;
- var body={package_id:pkg?pkg:null,duration_months:window.__dur||1,max_uses:mu};
+ var purpose=document.getElementById("i-purpose").value;
+ var target=purpose==="register"?"":document.getElementById("i-target").value.trim();
+ if(purpose==="bind"&&!target){msg.textContent="请输入要绑定的用户名";return;}
+ if(purpose==="renew"&&!pkg){msg.textContent="请选择续期套餐";return;}
+ var body={purpose:purpose,bind_username:target,package_id:purpose!=="bind"&&pkg?pkg:null,duration_months:window.__dur||0,max_uses:target?1:mu,allow_package_change:purpose==="renew"&&document.getElementById("i-switch").checked};
  btn.disabled=true;btn.textContent="生成中...";
  fetch("/api/tg-webapp/admin/invite-create",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":window.__init},body:JSON.stringify(body)})
   .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j};});})

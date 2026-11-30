@@ -1432,6 +1432,12 @@ CREATE INDEX IF NOT EXISTS idx_invite_codes_kind ON invite_codes(kind);
 	}
 	// 老库补列(已存在则忽略错误):kind=new 注册时账号有效期 = now + N 月。
 	_, _ = r.db.Exec("ALTER TABLE invite_codes ADD COLUMN duration_months INTEGER NOT NULL DEFAULT 0")
+	if err := r.ensureTableColumn("invite_codes", "purpose", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := r.ensureTableColumn("invite_codes", "allow_package_change", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 
 	// invite_code_uses:邀请码使用记录(单次邀请码 max_uses=1 时唯一,但多次邀请码允许多行)。
 	// 主键 (code, username) 防止同一用户重复消耗同一码。
@@ -1447,6 +1453,9 @@ CREATE INDEX IF NOT EXISTS idx_invite_code_uses_username ON invite_code_uses(use
 `
 	if _, err := r.db.Exec(inviteCodeUsesSchema); err != nil {
 		return fmt.Errorf("migrate invite_code_uses: %w", err)
+	}
+	if _, err := r.db.Exec(tgInviteAttemptsSchema); err != nil {
+		return fmt.Errorf("migrate TG invite attempts: %w", err)
 	}
 
 	// tg_audit:所有 TG 操作审计(注册/绑定/解绑/admin 命令)。
@@ -3274,6 +3283,8 @@ CREATE TABLE IF NOT EXISTS announcements (
     node_id INTEGER NOT NULL DEFAULT 0,
     via_bot INTEGER NOT NULL DEFAULT 1,
     via_miniapp INTEGER NOT NULL DEFAULT 1,
+    via_web INTEGER NOT NULL DEFAULT 0,
+    web_withdrawn_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP,
     bot_delivered_at TIMESTAMP
@@ -3291,6 +3302,15 @@ CREATE TABLE IF NOT EXISTS announcements (
 	if err := r.ensureTableColumn("announcements", "bot_delivered_at", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("migrate announcements bot_delivered_at: %w", err)
 	}
+	if err := r.ensureTableColumn("announcements", "via_web", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("migrate announcements via_web: %w", err)
+	}
+	if err := r.ensureTableColumn("announcements", "web_withdrawn_at", "TIMESTAMP"); err != nil {
+		return fmt.Errorf("migrate announcements web_withdrawn_at: %w", err)
+	}
+	if _, err := r.db.Exec(announcementWebSchema); err != nil {
+		return fmt.Errorf("migrate web announcement reads: %w", err)
+	}
 	const announcementBotDeliverySchema = `
 CREATE TABLE IF NOT EXISTS announcement_bot_deliveries (
     announcement_id INTEGER NOT NULL,
@@ -3300,7 +3320,7 @@ CREATE TABLE IF NOT EXISTS announcement_bot_deliveries (
     FOREIGN KEY (announcement_id) REFERENCES announcements(id) ON DELETE CASCADE
 );
 `
-	if _, err := r.db.Exec(announcementBotDeliverySchema); err != nil {
+	if _, err := r.db.Exec(announcementBotDeliverySchema + announcementTargetsSchema + announcementRecallSchema); err != nil {
 		return fmt.Errorf("migrate announcement_bot_deliveries: %w", err)
 	}
 	if _, err := r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_announcements_active
@@ -9509,6 +9529,9 @@ func (r *TrafficRepository) AssignPackageBundleToUser(ctx context.Context, usern
 		if err := resetUserTrafficCycleTx(ctx, tx, username, cycleResetAt); err != nil {
 			return nil, fmt.Errorf("start fixed-node traffic quota cycle: %w", err)
 		}
+	}
+	if err := finishTGPackageInviteTx(ctx, tx, username, packageID, endDate); err != nil {
+		return nil, err
 	}
 	warnings, err := r.syncPackageBundleGrantsTx(ctx, tx, username, oldPackageID, pkg, startDate, endDate)
 	if err != nil {

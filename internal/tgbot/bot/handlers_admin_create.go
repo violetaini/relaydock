@@ -43,6 +43,7 @@ func (s *Service) startInviteCreate(ctx context.Context, b *bot.Bot, chatID int6
 	kb := &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{
 		{{Text: "🆕 新建账号", CallbackData: "iv:k:new"}},
 		{{Text: "🔗 绑定已有账号", CallbackData: "iv:k:bind"}},
+		{{Text: "套餐续期", CallbackData: "iv:k:renew"}},
 		{{Text: "取消", CallbackData: "iv:x"}},
 	}}
 	_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
@@ -88,7 +89,9 @@ func (s *Service) handleInviteCallback(ctx context.Context, b *bot.Bot, update *
 		}
 		switch parts[2] {
 		case "new":
-			s.showPackageButtons(ctx, b, chatID, msgID)
+			s.showPackageButtons(ctx, b, chatID, msgID, false)
+		case "renew":
+			s.showPackageButtons(ctx, b, chatID, msgID, true)
 		case "bind":
 			s.adminInviteSessionsMu.Lock()
 			s.adminInviteSessions.Store(cq.From.ID, &inviteCreateSession{expiresAt: time.Now().Add(10 * time.Minute)})
@@ -102,10 +105,10 @@ func (s *Service) handleInviteCallback(ctx context.Context, b *bot.Bot, update *
 		}
 		pkgID, _ := strconv.ParseInt(parts[2], 10, 64)
 		if pkgID == 0 { // 不绑套餐 → 没有有效期概念,直接创建
-			s.finishCreateNew(ctx, b, chatID, msgID, 0, 0)
+			s.finishCreateInvite(ctx, b, chatID, msgID, 0, 0, false)
 			return
 		}
-		s.showDurationButtons(ctx, b, chatID, msgID, pkgID)
+		s.showDurationButtons(ctx, b, chatID, msgID, pkgID, len(parts) == 4 && parts[3] == "r")
 
 	case "d":
 		if len(parts) < 4 {
@@ -113,26 +116,32 @@ func (s *Service) handleInviteCallback(ctx context.Context, b *bot.Bot, update *
 		}
 		pkgID, _ := strconv.ParseInt(parts[2], 10, 64)
 		months, _ := strconv.Atoi(parts[3])
-		s.finishCreateNew(ctx, b, chatID, msgID, pkgID, months)
+		s.finishCreateInvite(ctx, b, chatID, msgID, pkgID, months, len(parts) == 5 && parts[4] == "r")
 	}
 }
 
 // showPackageButtons 列出套餐供选择。
-func (s *Service) showPackageButtons(ctx context.Context, b *bot.Bot, chatID int64, msgID int) {
+func (s *Service) showPackageButtons(ctx context.Context, b *bot.Bot, chatID int64, msgID int, renew bool) {
 	pkgs, err := s.client.ListPackages(ctx)
 	if err != nil {
 		s.editText(ctx, b, chatID, msgID, "拉取套餐失败:"+err.Error())
 		return
 	}
 	rows := make([][]models.InlineKeyboardButton, 0, len(pkgs)+2)
+	suffix := ""
+	if renew {
+		suffix = ":r"
+	}
 	for _, p := range pkgs {
 		rows = append(rows, []models.InlineKeyboardButton{{
 			Text:         formatPackageChoice(p),
-			CallbackData: fmt.Sprintf("iv:p:%d", p.ID),
+			CallbackData: fmt.Sprintf("iv:p:%d%s", p.ID, suffix),
 		}})
 	}
+	if !renew {
+		rows = append(rows, []models.InlineKeyboardButton{{Text: "不绑套餐", CallbackData: "iv:p:0"}})
+	}
 	rows = append(rows,
-		[]models.InlineKeyboardButton{{Text: "不绑套餐", CallbackData: "iv:p:0"}},
 		[]models.InlineKeyboardButton{{Text: "取消", CallbackData: "iv:x"}},
 	)
 	s.editTextKB(ctx, b, chatID, msgID, "选择要绑定的套餐:", &models.InlineKeyboardMarkup{InlineKeyboard: rows})
@@ -143,12 +152,16 @@ func formatPackageChoice(pkg mmwxclient.Package) string {
 }
 
 // showDurationButtons 列出有效期供选择。
-func (s *Service) showDurationButtons(ctx context.Context, b *bot.Bot, chatID int64, msgID int, pkgID int64) {
+func (s *Service) showDurationButtons(ctx context.Context, b *bot.Bot, chatID int64, msgID int, pkgID int64, renew bool) {
+	suffix := ""
+	if renew {
+		suffix = ":r"
+	}
 	row := make([]models.InlineKeyboardButton, 0, len(durationChoices))
 	for _, m := range durationChoices {
 		row = append(row, models.InlineKeyboardButton{
 			Text:         durationLabel(m),
-			CallbackData: fmt.Sprintf("iv:d:%d:%d", pkgID, m),
+			CallbackData: fmt.Sprintf("iv:d:%d:%d%s", pkgID, m, suffix),
 		})
 	}
 	kb := &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{
@@ -156,12 +169,16 @@ func (s *Service) showDurationButtons(ctx context.Context, b *bot.Bot, chatID in
 		{{Text: "取消", CallbackData: "iv:x"}},
 	}}
 	s.editTextKB(ctx, b, chatID, msgID,
-		"选择账号有效期(超过 1 个月自动开启按月续期):", kb)
+		"选择有效期", kb)
 }
 
-// finishCreateNew 创建 kind=new 邀请码并展示结果。
-func (s *Service) finishCreateNew(ctx context.Context, b *bot.Bot, chatID int64, msgID int, pkgID int64, months int) {
-	req := mmwxclient.CreateInviteRequest{Kind: "new", MaxUses: 1}
+// finishCreateInvite publishes a one-use registration or renewal link.
+func (s *Service) finishCreateInvite(ctx context.Context, b *bot.Bot, chatID int64, msgID int, pkgID int64, months int, renew bool) {
+	purpose, label := "register", "注册"
+	if renew {
+		purpose, label = "renew", "续期"
+	}
+	req := mmwxclient.CreateInviteRequest{Kind: "new", Purpose: purpose, MaxUses: 1}
 	if pkgID > 0 {
 		req.PackageID = &pkgID
 		req.DurationMonths = months
@@ -174,15 +191,11 @@ func (s *Service) finishCreateNew(ctx context.Context, b *bot.Bot, chatID int64,
 
 	detail := "不绑套餐"
 	if pkgID > 0 {
-		renew := "不续期"
-		if months > 1 {
-			renew = "自动按月续期"
-		}
-		detail = fmt.Sprintf("套餐 #%d · 有效期 %s · %s", pkgID, durationLabel(months), renew)
+		detail = fmt.Sprintf("套餐 #%d · 有效期 %s", pkgID, durationLabel(months))
 	}
 	s.editText(ctx, b, chatID, msgID, fmt.Sprintf(
-		"✅ 已创建新建账号邀请码\n\n码:%s\n%s\n使用次数:1\n\n发给用户:/start %s",
-		code, detail, code))
+		"已创建%s码\n\n%s\n%s\n使用次数 1 次\n\n%s",
+		label, code, detail, s.inviteDeepLink(code)))
 }
 
 // continueInviteCreate 消费 kind=bind 的用户名文字输入。返回 true 表示已处理。

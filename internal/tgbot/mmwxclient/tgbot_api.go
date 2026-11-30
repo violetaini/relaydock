@@ -288,6 +288,7 @@ func (c *Client) UserDailyTraffic(ctx context.Context, username string) ([]Daily
 // ============ 邀请码(admin 命令 /admin_invite 用) ============
 
 type Invite struct {
+	Purpose      string `json:"purpose,omitempty"`
 	Code         string `json:"code"`
 	Kind         string `json:"kind"`
 	BindUsername string `json:"bind_username,omitempty"`
@@ -347,12 +348,15 @@ func (c *Client) DeleteInvite(ctx context.Context, code string) error {
 // kind=new 时 PackageID/DurationMonths 有意义;kind=bind 时 BindUsername 必填。
 // DurationMonths>0:注册账号有效期 = now + N 月,且 N>1 时主控自动开按月续期。
 type CreateInviteRequest struct {
-	Kind           string `json:"kind"`
-	BindUsername   string `json:"bind_username,omitempty"`
-	PackageID      *int64 `json:"package_id,omitempty"`
-	MaxUses        int    `json:"max_uses,omitempty"`
-	DurationMonths int    `json:"duration_months,omitempty"`
-	Remark         string `json:"remark,omitempty"`
+	Purpose            string `json:"purpose,omitempty"`
+	AllowPackageChange bool   `json:"allow_package_change,omitempty"`
+	ExpiresAt          string `json:"expires_at,omitempty"`
+	Kind               string `json:"kind"`
+	BindUsername       string `json:"bind_username,omitempty"`
+	PackageID          *int64 `json:"package_id,omitempty"`
+	MaxUses            int    `json:"max_uses,omitempty"`
+	DurationMonths     int    `json:"duration_months,omitempty"`
+	Remark             string `json:"remark,omitempty"`
 }
 
 // CreateInvite 创建邀请码,返回生成的 code。
@@ -454,8 +458,48 @@ func (c *Client) PendingAnnouncements(ctx context.Context) ([]Announcement, erro
 	return out.Announcements, nil
 }
 
+type AnnouncementMessage struct {
+	AnnouncementID int64 `json:"id"`
+	BotID          int64 `json:"bot_id"`
+	ChatID         int64 `json:"chat_id"`
+	MessageID      int64 `json:"message_id"`
+	SentAt         int64 `json:"sent_at"`
+}
+
+func (c *Client) AnnouncementSendable(ctx context.Context, id int64) (bool, error) {
+	var result struct {
+		Sendable bool `json:"sendable"`
+	}
+	err := c.get(ctx, "/api/admin/tgbot/announcements/sendable", url.Values{"id": {strconv.FormatInt(id, 10)}}, &result)
+	return result.Sendable, err
+}
+
+func (c *Client) RecordAnnouncementMessage(ctx context.Context, message AnnouncementMessage) error {
+	return c.post(ctx, "/api/admin/tgbot/announcements/delivered",
+		map[string]any{"id": message.AnnouncementID, "message": message}, nil)
+}
+
+func (c *Client) PendingAnnouncementRecalls(ctx context.Context, botID int64) ([]AnnouncementMessage, error) {
+	var result struct {
+		Items []AnnouncementMessage `json:"items"`
+	}
+	err := c.get(ctx, "/api/admin/tgbot/announcements/recall/pending", url.Values{"bot_id": {strconv.FormatInt(botID, 10)}}, &result)
+	return result.Items, err
+}
+
+func (c *Client) FinishAnnouncementRecall(ctx context.Context, message AnnouncementMessage, deleted bool) error {
+	return c.post(ctx, "/api/admin/tgbot/announcements/recall/result", struct {
+		AnnouncementMessage
+		Deleted bool `json:"deleted"`
+	}{message, deleted}, nil)
+}
+
 // MarkAnnouncementRecipientDelivered 持久化单个收件人的成功投递，确保其他
 // 收件人失败或 Bot 重启时不会向已成功的用户重复发送。
+func (c *Client) MarkAnnouncementRecipientFailed(ctx context.Context, id, telegramID int64) error {
+	return c.post(ctx, "/api/admin/tgbot/announcements/failed", map[string]int64{"id": id, "telegram_id": telegramID}, nil)
+}
+
 func (c *Client) MarkAnnouncementRecipientDelivered(ctx context.Context, id, telegramID int64) error {
 	return c.post(ctx, "/api/admin/tgbot/announcements/delivered",
 		map[string]any{"id": id, "telegram_id": telegramID}, nil)
@@ -490,7 +534,7 @@ func (c *Client) ListAnnouncements(ctx context.Context) ([]Announcement, error) 
 	var out struct {
 		Announcements []Announcement `json:"announcements"`
 	}
-	if err := c.get(ctx, "/api/admin/announcements", nil, &out); err != nil {
+	if err := c.get(ctx, "/api/admin/announcements", url.Values{"channel": {"miniapp"}}, &out); err != nil {
 		return nil, err
 	}
 	return out.Announcements, nil
@@ -498,7 +542,7 @@ func (c *Client) ListAnnouncements(ctx context.Context) ([]Announcement, error) 
 
 // DeleteAnnouncement 删除一条公告(Mini App 管理页)。
 func (c *Client) DeleteAnnouncement(ctx context.Context, id int64) error {
-	return c.doRequest(ctx, "DELETE", "/api/admin/announcements?id="+strconv.FormatInt(id, 10), nil, nil)
+	return c.doRequest(ctx, "DELETE", "/api/admin/tgbot/announcements/miniapp?id="+strconv.FormatInt(id, 10), nil, nil)
 }
 
 // ============ 管理员用户管理(miniapp:搜索 / 续期 / 改套餐)============

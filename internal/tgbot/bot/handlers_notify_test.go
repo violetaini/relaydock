@@ -23,7 +23,7 @@ func TestBroadcastAnnouncementsTracksRecipientsAndContinuesAfterFailure(t *testi
 	var completed []int64
 
 	broadcastAnnouncements(context.Background(), items,
-		func(_ context.Context, telegramID int64, _ string) error {
+		func(_ context.Context, _, telegramID int64, _ string) error {
 			sendCalls = append(sendCalls, telegramID)
 			if telegramID == 102 {
 				return errors.New("temporary Telegram failure")
@@ -58,7 +58,7 @@ func TestBroadcastAnnouncementsStopsBeforeWorkWhenContextCanceled(t *testing.T) 
 	called := false
 	broadcastAnnouncements(ctx,
 		[]mmwxclient.Announcement{{ID: 1, Body: "first", Recipients: []int64{101}}},
-		func(context.Context, int64, string) error {
+		func(context.Context, int64, int64, string) error {
 			called = true
 			return context.Canceled
 		},

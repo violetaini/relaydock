@@ -24,9 +24,17 @@ type Client struct {
 
 type handlerTransport struct{ handler http.Handler }
 
+type inProcessKey struct{}
+
+func IsInProcess(ctx context.Context) bool {
+	ok, _ := ctx.Value(inProcessKey{}).(bool)
+	return ok
+}
+
 func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	recorder := httptest.NewRecorder()
-	t.handler.ServeHTTP(recorder, req)
+	ctx := context.WithValue(req.Context(), inProcessKey{}, true)
+	t.handler.ServeHTTP(recorder, req.WithContext(ctx))
 	return recorder.Result(), nil
 }
 

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -108,8 +109,11 @@ func (s *Service) pushDailyNotifications(ctx context.Context, b *bot.Bot) {
 		if u.TelegramID == 0 {
 			continue
 		}
-		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: u.TelegramID, Text: formatDailyTraffic(u)})
-		sent++
+		if _, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: u.TelegramID, Text: formatDailyTraffic(u)}); err != nil {
+			log.Printf("[notify] 每日流量通知未送达 TG %d", u.TelegramID)
+		} else {
+			sent++
+		}
 
 		if d, ok := daysUntil(u.PackageEndDate); ok {
 			for _, thr := range expiryRemindDays {
@@ -130,6 +134,8 @@ const announcePollInterval = 60 * time.Second
 
 // Telegram Bot API accepts at most 4096 Unicode characters in a text message.
 const telegramMessageMaxRunes = 4096
+
+var errAnnouncementNotSendable = errors.New("announcement is no longer sendable")
 
 // runAnnouncementBroadcaster 周期轮询主控的待推送公告,广播给所有绑定 TG 的用户。
 func (s *Service) runAnnouncementBroadcaster(ctx context.Context, b *bot.Bot) {
@@ -152,16 +158,38 @@ func (s *Service) broadcastPendingAnnouncements(ctx context.Context, b *bot.Bot)
 		return
 	}
 	broadcastAnnouncements(ctx, items,
-		func(ctx context.Context, telegramID int64, text string) error {
-			_, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: telegramID, Text: text})
-			return err
+		func(ctx context.Context, announcementID, telegramID int64, text string) error {
+			sendable, err := s.client.AnnouncementSendable(ctx, announcementID)
+			if err != nil {
+				log.Printf("[announce] 检查公告 %d 投递状态失败: %v", announcementID, err)
+			}
+			if !sendable {
+				return errAnnouncementNotSendable
+			}
+			message, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: telegramID, Text: text})
+			if err != nil {
+				return err
+			}
+			receipt := mmwxclient.AnnouncementMessage{
+				AnnouncementID: announcementID, BotID: b.ID(), ChatID: message.Chat.ID,
+				MessageID: int64(message.ID), SentAt: int64(message.Date),
+			}
+			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.client.RecordAnnouncementMessage(recordCtx, receipt); err != nil {
+				if err := s.client.RecordAnnouncementMessage(recordCtx, receipt); err != nil {
+					log.Printf("[announce] 记录公告 %d 的 Telegram 消息失败: %v", announcementID, err)
+				}
+			}
+			return nil
 		},
 		s.client.MarkAnnouncementRecipientDelivered,
 		s.client.MarkAnnouncementDelivered,
+		s.client.MarkAnnouncementRecipientFailed,
 	)
 }
 
-type announcementSendFunc func(context.Context, int64, string) error
+type announcementSendFunc func(context.Context, int64, int64, string) error
 type announcementRecipientDeliveredFunc func(context.Context, int64, int64) error
 type announcementDeliveredFunc func(context.Context, int64) error
 
@@ -171,7 +199,9 @@ func broadcastAnnouncements(
 	send announcementSendFunc,
 	markRecipientDelivered announcementRecipientDeliveredFunc,
 	markDelivered announcementDeliveredFunc,
+	markFailed ...announcementRecipientDeliveredFunc,
 ) {
+announcements:
 	for _, a := range items {
 		if ctx.Err() != nil {
 			return
@@ -191,7 +221,10 @@ func broadcastAnnouncements(
 				if ctx.Err() != nil {
 					return
 				}
-				if err := send(ctx, tgID, part); err != nil {
+				if err := send(ctx, a.ID, tgID, part); err != nil {
+					if errors.Is(err, errAnnouncementNotSendable) {
+						continue announcements
+					}
 					if ctx.Err() != nil {
 						return
 					}
@@ -202,6 +235,11 @@ func broadcastAnnouncements(
 				}
 			}
 			if !recipientSent {
+				if len(markFailed) > 0 {
+					if err := markFailed[0](ctx, a.ID, tgID); err != nil {
+						log.Printf("[announce] 无法记录公告 %d 投递失败: %v", a.ID, err)
+					}
+				}
 				continue
 			}
 			if err := markRecipientDelivered(ctx, a.ID, tgID); err != nil {
@@ -218,8 +256,7 @@ func broadcastAnnouncements(
 			}
 		}
 		if hadFailure {
-			// 每个成功收件人均已独立记账；失败收件人留在下一轮 pending
-			// 中，但不能阻塞同批次后面的公告。
+			// Let the next poll settle the batch after durable recipient updates.
 			continue
 		}
 		// 所有当前待投递收件人均完成后回填整条公告；若回填失败，

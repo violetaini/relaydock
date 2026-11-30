@@ -476,6 +476,7 @@ func main() {
 	mux.Handle("/api/user/2fa/verify-setup", auth.RequireToken(tokenStore, userRepo, handler.NewTwoFactorVerifySetupHandler(repo)))
 	mux.Handle("/api/user/2fa/disable", auth.RequireToken(tokenStore, userRepo, handler.NewTwoFactorDisableHandler(authManager, repo)))
 	mux.Handle("/api/user/password", auth.RequireToken(tokenStore, userRepo, handler.NewPasswordHandler(authManager, tokenStore, repo, twoFactorStore)))
+	mux.Handle("/api/user/announcements", auth.RequireToken(tokenStore, userRepo, handler.NewWebAnnouncementHandler(repo)))
 	mux.Handle("/api/user/profile", auth.RequireToken(tokenStore, userRepo, handler.NewProfileHandler(repo)))
 	avatarHandler := handler.NewAvatarHandler(repo, filepath.Join(dataDirectory, "avatars"))
 	mux.Handle("/api/user/avatar", auth.RequireToken(tokenStore, userRepo, avatarHandler))
@@ -1007,6 +1008,10 @@ func main() {
 		web.SetDefaultTheme(theme)
 	}
 	tgBotManager := inttgbot.NewManager(repo, tokenStore, mux)
+	tgbotAPIHandler.SetBotStatus(func(ctx context.Context) (bool, bool, string) {
+		status := tgBotManager.Load(ctx, false)
+		return status.Enabled, status.Running, status.BotURL
+	})
 	mux.Handle("/api/admin/system-settings/tgbot", auth.RequireAdmin(tokenStore, userRepo, handler.NewTGBotSettingsHandler(tgBotManager)))
 	mux.HandleFunc("/tg-app", tgBotManager.ServeWebApp)
 	mux.HandleFunc("/api/tg-webapp/", tgBotManager.ServeWebApp)

@@ -38,8 +38,9 @@ import (
 //	GET    /api/admin/tgbot/user-subscriptions?username=  订阅列表 + short_code
 //	GET    /api/admin/tgbot/user-nodes?username=   套餐节点 + 服务器在线状态
 type TGBotAPIHandler struct {
-	repo   *storage.TrafficRepository
-	assign *PackageAssignHandler // 套餐绑定+下发(与 web /api/admin/packages/assign 共用),由 main.go 注入
+	botStatus func(context.Context) (bool, bool, string)
+	repo      *storage.TrafficRepository
+	assign    *PackageAssignHandler // 套餐绑定+下发(与 web /api/admin/packages/assign 共用),由 main.go 注入
 }
 
 func NewTGBotAPIHandler(repo *storage.TrafficRepository) *TGBotAPIHandler {
@@ -101,6 +102,14 @@ func (h *TGBotAPIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.listInvites(w, r)
 	case path == "invites/lookup" && r.Method == http.MethodGet:
 		h.lookupInvite(w, r)
+	case path == "console" && r.Method == http.MethodGet:
+		h.console(w, r)
+	case path == "activity" && r.Method == http.MethodGet:
+		h.tgActivity(w, r)
+	case path == "account" && r.Method == http.MethodGet:
+		h.tgAccount(w, r)
+	case path == "account/unbind" && r.Method == http.MethodPost:
+		h.tgAccountUnbind(w, r)
 	case path == "invites" && r.Method == http.MethodPost:
 		h.createInvite(w, r)
 	case path == "invites/revoke" && r.Method == http.MethodPost:
@@ -136,8 +145,34 @@ func (h *TGBotAPIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.announcementsPending(w, r)
 	case path == "announcements/delivered" && r.Method == http.MethodPost:
 		h.announcementDelivered(w, r)
+	case path == "announcements/sendable" && r.Method == http.MethodGet:
+		h.announcementBotSendable(w, r)
+	case path == "announcements/recall" && r.Method == http.MethodPost:
+		h.requestAnnouncementBotRecall(w, r)
+	case path == "announcements/recall/pending" && r.Method == http.MethodGet:
+		h.pendingAnnouncementBotRecalls(w, r)
+	case path == "announcements/recall/result" && r.Method == http.MethodPost:
+		h.finishAnnouncementBotRecall(w, r)
 	case path == "announcements/active" && r.Method == http.MethodGet:
 		h.announcementsActive(w, r)
+	case path == "announcements" && r.Method == http.MethodGet:
+		h.tgAnnouncementHistory(w, r)
+	case path == "announcements/preview" && r.Method == http.MethodGet:
+		h.tgAnnouncementPreview(w, r)
+	case path == "announcements/recipients" && r.Method == http.MethodGet:
+		h.tgAnnouncementRecipients(w, r)
+	case path == "announcements/miniapp" && r.Method == http.MethodDelete:
+		h.deleteMiniAppAnnouncement(w, r)
+	case path == "announcements/web" && r.Method == http.MethodPut:
+		h.editWebAnnouncement(w, r)
+	case path == "announcements/web" && r.Method == http.MethodDelete:
+		h.deleteWebAnnouncement(w, r)
+	case path == "announcements/withdraw-web" && r.Method == http.MethodPost:
+		h.withdrawWebAnnouncement(w, r)
+	case path == "announcements/retry" && r.Method == http.MethodPost:
+		h.tgAnnouncementRetry(w, r)
+	case path == "announcements/failed" && r.Method == http.MethodPost:
+		h.tgAnnouncementFailed(w, r)
 	case path == "announcements" && r.Method == http.MethodPost:
 		h.postAnnouncement(w, r)
 	default:
@@ -148,24 +183,27 @@ func (h *TGBotAPIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ============ 邀请码 CRUD ============
 
 type inviteOut struct {
-	Code           string `json:"code"`
-	Kind           string `json:"kind"`
-	BindUsername   string `json:"bind_username,omitempty"`
-	CreatedBy      string `json:"created_by"`
-	PackageID      *int64 `json:"package_id,omitempty"`
-	MaxUses        int    `json:"max_uses"`
-	UsedCount      int    `json:"used_count"`
-	ExpiresAt      string `json:"expires_at,omitempty"`
-	Revoked        bool   `json:"revoked"`
-	Remark         string `json:"remark,omitempty"`
-	CreatedAt      string `json:"created_at"`
-	Usable         bool   `json:"usable"`
-	DurationMonths int    `json:"duration_months,omitempty"`
+	Code               string `json:"code"`
+	Kind               string `json:"kind"`
+	Purpose            string `json:"purpose,omitempty"`
+	AllowPackageChange bool   `json:"allow_package_change,omitempty"`
+	BindUsername       string `json:"bind_username,omitempty"`
+	CreatedBy          string `json:"created_by"`
+	PackageID          *int64 `json:"package_id,omitempty"`
+	MaxUses            int    `json:"max_uses"`
+	UsedCount          int    `json:"used_count"`
+	ExpiresAt          string `json:"expires_at,omitempty"`
+	Revoked            bool   `json:"revoked"`
+	Remark             string `json:"remark,omitempty"`
+	CreatedAt          string `json:"created_at"`
+	Usable             bool   `json:"usable"`
+	DurationMonths     int    `json:"duration_months,omitempty"`
 }
 
 func toInviteOut(ic storage.InviteCode) inviteOut {
 	out := inviteOut{
 		Code: ic.Code, Kind: ic.Kind, BindUsername: ic.BindUsername,
+		Purpose: ic.Purpose, AllowPackageChange: ic.AllowPackageChange,
 		CreatedBy: ic.CreatedBy, PackageID: ic.PackageID,
 		MaxUses: ic.MaxUses, UsedCount: ic.UsedCount,
 		Revoked: ic.Revoked, Remark: ic.Remark,
@@ -217,16 +255,33 @@ func (h *TGBotAPIHandler) lookupInvite(w http.ResponseWriter, r *http.Request) {
 
 func (h *TGBotAPIHandler) createInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind           string `json:"kind"`
-		BindUsername   string `json:"bind_username"`
-		PackageID      *int64 `json:"package_id"`
-		MaxUses        int    `json:"max_uses"`
-		ExpiresAt      string `json:"expires_at"`
-		Remark         string `json:"remark"`
-		DurationMonths int    `json:"duration_months"` // kind=new 账号有效期(月);0=按套餐周期
+		Kind               string `json:"kind"`
+		BindUsername       string `json:"bind_username"`
+		PackageID          *int64 `json:"package_id"`
+		MaxUses            int    `json:"max_uses"`
+		ExpiresAt          string `json:"expires_at"`
+		Remark             string `json:"remark"`
+		DurationMonths     int    `json:"duration_months"` // kind=new 账号有效期(月);0=按套餐周期
+		Purpose            string `json:"purpose"`
+		AllowPackageChange bool   `json:"allow_package_change"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	switch body.Purpose {
+	case "register", "renew":
+		body.Kind = "new"
+	case "bind":
+		body.Kind = "bind"
+	case "":
+		if body.Kind == "new" {
+			body.Purpose = "register"
+		} else if body.Kind == "bind" {
+			body.Purpose = "bind"
+		}
+	default:
+		writeBadRequest(w, "邀请码用途无效")
 		return
 	}
 	if body.Kind != "new" && body.Kind != "bind" {
@@ -240,6 +295,40 @@ func (h *TGBotAPIHandler) createInvite(w http.ResponseWriter, r *http.Request) {
 	if body.MaxUses <= 0 {
 		body.MaxUses = 1
 	}
+	body.BindUsername = strings.TrimSpace(body.BindUsername)
+	if body.Purpose == "register" {
+		body.BindUsername = ""
+	}
+	if body.Purpose == "renew" && body.PackageID == nil {
+		writeBadRequest(w, "请选择续期套餐")
+		return
+	}
+	if body.Purpose == "bind" {
+		body.PackageID = nil
+		body.DurationMonths = 0
+	}
+	if body.BindUsername != "" {
+		user, err := h.repo.GetUser(r.Context(), body.BindUsername)
+		if err != nil || user.Role != storage.RoleUser || !user.IsActive {
+			writeBadRequest(w, "请选择已启用的普通用户")
+			return
+		}
+		if body.Purpose == "bind" && h.repo.GetTelegramIDByUsername(r.Context(), user.Username) != 0 {
+			writeBadRequest(w, "该用户已绑定 Telegram，请先确认解绑")
+			return
+		}
+		body.MaxUses = 1
+	}
+	if body.PackageID != nil {
+		if _, err := h.repo.GetPackage(r.Context(), *body.PackageID); err != nil {
+			writeBadRequest(w, "套餐不存在")
+			return
+		}
+	}
+	if body.DurationMonths < 0 || body.DurationMonths > 120 || body.MaxUses > 10000 {
+		writeBadRequest(w, "有效月数或使用次数超出范围")
+		return
+	}
 
 	ic := storage.InviteCode{
 		Kind:           body.Kind,
@@ -249,6 +338,7 @@ func (h *TGBotAPIHandler) createInvite(w http.ResponseWriter, r *http.Request) {
 		MaxUses:        body.MaxUses,
 		Remark:         body.Remark,
 		DurationMonths: body.DurationMonths,
+		Purpose:        body.Purpose, AllowPackageChange: body.Purpose == "renew" && body.AllowPackageChange,
 	}
 	if strings.TrimSpace(body.ExpiresAt) != "" {
 		t, err := time.Parse(time.RFC3339, body.ExpiresAt)
@@ -257,6 +347,10 @@ func (h *TGBotAPIHandler) createInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ic.ExpiresAt = &t
+		if !t.After(time.Now()) {
+			writeBadRequest(w, "邀请码截止时间必须晚于现在")
+			return
+		}
 	}
 
 	code, err := h.repo.CreateInviteCode(r.Context(), ic)
@@ -362,6 +456,10 @@ func (h *TGBotAPIHandler) bind(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "邀请码不可用(已撤销/已用尽/已过期)")
 		return
 	}
+	if ic.Purpose == "renew" {
+		writeBadRequest(w, "续期码仅供已绑定账号使用")
+		return
+	}
 
 	switch ic.Kind {
 	case "bind":
@@ -382,27 +480,17 @@ func (h *TGBotAPIHandler) bindExisting(ctx context.Context, w http.ResponseWrite
 		return
 	}
 	if !user.IsActive {
+		_ = h.repo.RecordTGInviteFailure(ctx, ic.Code, user.Username, tgID, "bind", "目标账号已停用")
 		writeJSONError(w, http.StatusForbidden, "目标账号已停用")
 		return
 	}
-	if err := h.repo.ConsumeInviteCode(ctx, ic.Code, user.Username, tgID); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "消耗邀请码失败: "+err.Error())
+	if _, err := h.repo.BeginTGInvite(ctx, ic.Code, user.Username, tgID, "bind", "", "", true); err != nil {
+		_ = h.repo.RecordTGInviteFailure(ctx, ic.Code, user.Username, tgID, "bind", err.Error())
+		writeBadRequest(w, err.Error())
 		return
 	}
-	// 绑前先查原 telegram_id 判断是否首次绑(=0 即未绑过)
-	wasUnbound := h.repo.GetTelegramIDByUsername(ctx, user.Username) == 0
-	if err := h.repo.BindTelegram(ctx, user.Username, tgID, tgHandle); err != nil {
-		writeJSONError(w, http.StatusInternalServerError,
-			"绑定失败: "+err.Error()+" (邀请码已消耗,请联系管理员)")
-		return
-	}
-	_ = h.repo.WriteTGAudit(ctx, storage.TGAudit{
-		TGID: tgID, Username: user.Username,
-		Action: "bind", Detail: "invite_code=" + ic.Code,
-	})
-	if wasUnbound {
-		SendTelegramBoundNotification(ctx, user.Username, tgID, tgHandle)
-	}
+	_ = h.repo.UpdateTGHandle(ctx, user.Username, tgID, tgHandle)
+	SendTelegramBoundNotification(ctx, user.Username, tgID, tgHandle)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":  true,
 		"username": user.Username,
@@ -416,10 +504,6 @@ func (h *TGBotAPIHandler) bindNew(ctx context.Context, w http.ResponseWriter,
 	requestedUsername = strings.TrimSpace(requestedUsername)
 	if err := validateUsername(requestedUsername); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if _, err := h.repo.GetUser(ctx, requestedUsername); err == nil {
-		writeJSONError(w, http.StatusConflict, "用户名已被占用")
 		return
 	}
 
@@ -445,58 +529,40 @@ func (h *TGBotAPIHandler) bindNew(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 
-	if err := h.repo.ConsumeInviteCode(ctx, ic.Code, requestedUsername, tgID); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "消耗邀请码失败: "+err.Error())
-		return
-	}
-	if err := h.repo.CreateUser(ctx, requestedUsername, email, "", string(hash), "user", "TG 注册"); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "创建账号失败: "+err.Error())
-		return
-	}
-	SendUserRegisteredNotification(ctx, requestedUsername, email, "TG 注册")
-	// 确保生成 user_tokens 行 + 用户短码,否则订阅链接缺用户码(/x/<套餐码> 而非 /x/<套餐码><用户码>)。
-	_, _ = h.repo.GetOrCreateUserToken(ctx, requestedUsername)
-
-	pkgInfo := map[string]any{}
-	var warnings []string
+	var pkg *storage.Package
 	if ic.PackageID != nil {
-		if pkg, perr := h.repo.GetPackage(ctx, *ic.PackageID); perr == nil && pkg != nil {
-			start := time.Now()
-			// 邀请码指定了月数则按月数算到期,未指定(0)沿用套餐自身周期。
-			end := start.AddDate(0, 0, pkg.CycleDays)
-			if ic.DurationMonths > 0 {
-				end = start.AddDate(0, ic.DurationMonths, 0)
-			}
-			// 新绑定遵循套餐默认策略,与 Web 分配入口保持一致。
-			isReset, resetDay := resolveTGResetPolicy(pkg, nil, start)
-			provisionWarnings, aerr := h.assignPackage(ctx, requestedUsername, pkg.ID, start, end,
-				isReset, resetDay)
-			if aerr == nil {
-				warnings = append(warnings, provisionWarnings...)
-				pkgInfo = map[string]any{
-					"package_name":     pkg.Name,
-					"traffic_limit_gb": pkg.TrafficLimitGB,
-					"cycle_days":       pkg.CycleDays,
-					"end_date":         end.Format("2006-01-02"),
-				}
-			} else {
-				warnings = append(warnings, "套餐分配失败,请联系管理员: "+aerr.Error())
-			}
-		} else {
-			warnings = append(warnings, "邀请码关联的套餐不存在,请联系管理员")
+		pkg, err = h.repo.GetPackage(ctx, *ic.PackageID)
+		if err != nil || pkg == nil {
+			writeBadRequest(w, "邀请码关联的套餐不存在")
+			return
 		}
 	}
-
-	if err := h.repo.BindTelegram(ctx, requestedUsername, tgID, tgHandle); err != nil {
-		writeJSONError(w, http.StatusInternalServerError,
-			"TG 绑定失败: "+err.Error()+" (账号已创建,请联系管理员手动绑)")
+	id, err := h.repo.BeginTGInvite(ctx, ic.Code, requestedUsername, tgID, "register", strings.TrimSpace(email), string(hash), pkg == nil)
+	if err != nil {
+		_ = h.repo.RecordTGInviteFailure(ctx, ic.Code, requestedUsername, tgID, "register", "注册未完成，请检查账号或邀请码")
+		writeBadRequest(w, err.Error())
 		return
 	}
+	pkgInfo := map[string]any{}
+	var warnings []string
+	if pkg != nil {
+		start := time.Now()
+		end := tgInviteEnd(start, ic, *pkg)
+		isReset, resetDay := resolveTGResetPolicy(pkg, nil, start)
+		assignCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		warnings, err = h.assignPackage(storage.WithTGPackageInvite(assignCtx, id, requestedUsername, pkg.ID, end), requestedUsername, pkg.ID, start, end, isReset, resetDay)
+		cancel()
+		if err != nil {
+			h.failTGAssignment(id, err)
+			writeBadRequest(w, "套餐未开通，请用同一账号重试")
+			return
+		}
+		pkgInfo = map[string]any{"package_name": pkg.Name, "traffic_limit_gb": pkg.TrafficLimitGB, "cycle_days": pkg.CycleDays, "end_date": end.Format("2006-01-02")}
+	}
+	_ = h.repo.UpdateTGHandle(ctx, requestedUsername, tgID, tgHandle)
+	_, _ = h.repo.GetOrCreateUserToken(ctx, requestedUsername)
+	SendUserRegisteredNotification(ctx, requestedUsername, email, "TG 注册")
 	SendTelegramBoundNotification(ctx, requestedUsername, tgID, tgHandle)
-	_ = h.repo.WriteTGAudit(ctx, storage.TGAudit{
-		TGID: tgID, Username: requestedUsername,
-		Action: "register", Detail: "invite_code=" + ic.Code,
-	})
 
 	respPw := plainPw
 	if userSetPw { // 用户自设密码,不回显
@@ -942,7 +1008,7 @@ func (h *TGBotAPIHandler) redeem(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "兑换码不可用(已撤销/已用尽/已过期)")
 		return
 	}
-	if ic.PackageID == nil {
+	if ic.Kind != "new" || ic.Purpose == "register" || ic.PackageID == nil {
 		writeJSONError(w, http.StatusBadRequest, "该兑换码无套餐,无法续期")
 		return
 	}
@@ -951,43 +1017,88 @@ func (h *TGBotAPIHandler) redeem(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "套餐不存在")
 		return
 	}
-	user, err := h.repo.GetUser(ctx, existing)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+	if ic.BindUsername != "" && ic.BindUsername != existing {
+		_ = h.repo.RecordTGInviteFailure(ctx, ic.Code, existing, body.TelegramID, "renew", "续期码不适用于当前账号")
+		writeBadRequest(w, "此续期码不适用于当前账号")
 		return
-	}
-
-	// 从「当前到期日(若未过期)否则现在」往后延长,只延长不重置流量。
-	now := time.Now()
-	base := now
-	if user.PackageEndDate != nil && user.PackageEndDate.After(now) {
-		base = *user.PackageEndDate
 	}
 	var end time.Time
-	if ic.DurationMonths > 0 {
-		end = base.AddDate(0, ic.DurationMonths, 0)
-	} else {
-		end = base.AddDate(0, 0, pkg.CycleDays)
-	}
-	// 同套餐续期保留用户级策略;兑换不同套餐时采用目标套餐默认策略。
-	isReset, resetDay := resolveTGResetPolicy(pkg, &user, now)
-
-	if err := h.repo.ConsumeInviteCode(ctx, ic.Code, existing, body.TelegramID); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "兑换失败: "+err.Error())
-		return
-	}
-	warnings, err := h.assignPackage(ctx, existing, pkg.ID, now, end, isReset, resetDay)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "续期失败: "+err.Error())
-		return
-	}
-	_ = h.repo.WriteTGAudit(ctx, storage.TGAudit{
-		TGID: body.TelegramID, Username: existing, Action: "renew", Detail: "code=" + ic.Code,
+	var warnings []string
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	err = withStableUserPackageAuthorizationLease(bounded, h.repo, existing, []int64{pkg.ID}, func(leased context.Context, user storage.User) error {
+		if !user.IsActive || user.Role != storage.RoleUser {
+			return errors.New("账号不可续期")
+		}
+		if ic.Purpose == "renew" && user.PackageID > 0 && user.PackageID != pkg.ID && !ic.AllowPackageChange {
+			_ = h.repo.RecordTGInviteFailure(leased, ic.Code, existing, body.TelegramID, "renew", "续期码不允许更换套餐")
+			return errors.New("此续期码不允许更换套餐")
+		}
+		now := time.Now()
+		start, base := now, now
+		if user.PackageEndDate != nil && user.PackageEndDate.After(now) {
+			base = *user.PackageEndDate
+		}
+		if user.PackageID == pkg.ID && user.PackageStartDate != nil && !user.PackageStartDate.After(now) {
+			start = *user.PackageStartDate
+		}
+		end = tgInviteEnd(base, ic, *pkg)
+		isReset, resetDay := resolveTGResetPolicy(pkg, &user, now)
+		id, err := h.repo.BeginTGInvite(leased, ic.Code, existing, body.TelegramID, "renew", "", "", false)
+		if err != nil {
+			return err
+		}
+		work := storage.WithTGPackageInvite(leased, id, existing, pkg.ID, end)
+		if user.PackageID == pkg.ID {
+			work = storage.WithManagementPackageRenewal(work)
+		}
+		if h.assign != nil {
+			h.assign.forgetReconciledPackage(existing)
+			defer h.assign.forgetReconciledPackage(existing)
+			warnings, err = h.assign.assignAndProvisionLocked(work, existing, pkg.ID, start, end, isReset, resetDay)
+		} else {
+			err = h.repo.AssignPackageToUser(work, existing, pkg.ID, start, end, isReset, resetDay)
+		}
+		if err != nil {
+			check, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			current, readErr := h.repo.GetUser(check, existing)
+			if readErr == nil && current.PackageID == pkg.ID && current.PackageEndDate != nil && current.PackageEndDate.Equal(end) {
+				warnings = append(warnings, "套餐已更新，部分服务下发待重试")
+				return nil
+			}
+			if readErr == nil {
+				_ = h.repo.RefundTGInvite(check, id, "套餐续期未完成")
+			}
+			h.failTGAssignment(id, err)
+			return errors.New("续期未完成，请重试或联系管理员")
+		}
+		return nil
 	})
+	if err != nil {
+		writeBadRequest(w, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true, "kind": "renew", "username": existing,
 		"package_name": pkg.Name, "end_date": end.Format("2006-01-02"), "warnings": warnings,
 	})
+}
+
+func tgInviteEnd(start time.Time, invite storage.InviteCode, pkg storage.Package) time.Time {
+	if invite.DurationMonths > 0 {
+		month := time.Date(start.Year(), start.Month()+time.Month(invite.DurationMonths), 1, start.Hour(), start.Minute(), start.Second(), start.Nanosecond(), start.Location())
+		last := month.AddDate(0, 1, -1).Day()
+		return month.AddDate(0, 0, min(start.Day(), last)-1)
+	}
+	return start.AddDate(0, 0, pkg.CycleDays)
+}
+
+func (h *TGBotAPIHandler) failTGAssignment(id int64, reason error) {
+	log.Printf("[TGBOT] invite attempt %d: %v", id, reason)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = h.repo.FailTGInvite(ctx, id, "套餐分配失败，可重试")
 }
 
 // adminSubview GET /admin-subview?username= 返回「系统订阅列表第一个订阅」及其节点(名/协议/在线状态)。

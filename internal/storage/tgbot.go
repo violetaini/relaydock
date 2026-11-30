@@ -27,7 +27,9 @@ type InviteCode struct {
 	CreatedAt    time.Time
 	// DurationMonths 仅 kind=new 有用:注册时账号有效期 = now + N 个月。
 	// 0 = 沿用套餐自身周期(cycle_days)的旧行为。>1 时 bind 自动开 is_reset(按月重置/续期)。
-	DurationMonths int
+	DurationMonths     int
+	Purpose            string // Empty for codes created before purposes were introduced.
+	AllowPackageChange bool
 }
 
 // IsUsable 邀请码是否当前可消耗(未撤销 + 未达使用上限 + 未过期)。
@@ -108,7 +110,7 @@ func (r *TrafficRepository) UnbindTelegram(ctx context.Context, username string)
 	}
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE users
-		   SET telegram_id = NULL, telegram_username = '', telegram_bound_at = NULL,
+		   SET telegram_id = NULL, telegram_username = '', telegram_bound_at = NULL, tg_notify_enabled = 0,
 		       updated_at = CURRENT_TIMESTAMP
 		 WHERE username = ?`,
 		username)
@@ -137,7 +139,7 @@ func (r *TrafficRepository) ListActivePackageTGUsers(ctx context.Context) ([]TGP
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT username, telegram_id, COALESCE(package_id, 0) FROM users
 		  WHERE telegram_id IS NOT NULL AND telegram_id != 0
-		    AND is_active = 1
+		    AND is_active = 1 AND role = 'user'
 		    AND package_id IS NOT NULL AND package_id > 0
 		    AND (package_end_date IS NULL OR package_end_date > CURRENT_TIMESTAMP)`)
 	if err != nil {
@@ -158,6 +160,11 @@ func (r *TrafficRepository) ListActivePackageTGUsers(ctx context.Context) ([]TGP
 
 // SetTGNotify 按 tg_id 开关用户通知。未绑(影响 0 行)返回错误。
 func (r *TrafficRepository) SetTGNotify(ctx context.Context, tgID int64, enabled bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if tgID == 0 {
 		return errors.New("tg_id required")
 	}
@@ -165,7 +172,7 @@ func (r *TrafficRepository) SetTGNotify(ctx context.Context, tgID int64, enabled
 	if enabled {
 		v = 1
 	}
-	res, err := r.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET tg_notify_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?`,
 		v, tgID)
 	if err != nil {
@@ -174,7 +181,14 @@ func (r *TrafficRepository) SetTGNotify(ctx context.Context, tgID int64, enabled
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("该 TG 未绑定任何账号")
 	}
-	return nil
+	action := "notify_off"
+	if enabled {
+		action = "notify_on"
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tg_audit(tg_id,username,action,detail) SELECT telegram_id,username,?,'' FROM users WHERE telegram_id=?`, action, tgID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetTGNotify 查 tg_id 的通知开关;ok=false 表示该 tg_id 未绑定。
@@ -262,10 +276,10 @@ func (r *TrafficRepository) CreateInviteCode(ctx context.Context, ic InviteCode)
 
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO invite_codes (code, kind, bind_username, created_by, package_id,
-		                          max_uses, used_count, expires_at, revoked, remark, duration_months)
-		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
+		                          max_uses, used_count, expires_at, revoked, remark, duration_months, purpose, allow_package_change)
+		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)`,
 		ic.Code, ic.Kind, ic.BindUsername, ic.CreatedBy, pkgArg,
-		ic.MaxUses, expiresArg, ic.Remark, ic.DurationMonths)
+		ic.MaxUses, expiresArg, ic.Remark, ic.DurationMonths, ic.Purpose, ic.AllowPackageChange)
 	if err != nil {
 		return "", err
 	}
@@ -281,10 +295,10 @@ func (r *TrafficRepository) GetInviteCode(ctx context.Context, code string) (Inv
 
 	err := r.db.QueryRowContext(ctx,
 		`SELECT code, kind, bind_username, created_by, package_id,
-		        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months
+		        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months, purpose, allow_package_change
 		   FROM invite_codes WHERE code = ?`, code).
 		Scan(&ic.Code, &ic.Kind, &ic.BindUsername, &ic.CreatedBy, &pkgID,
-			&ic.MaxUses, &ic.UsedCount, &expiresAt, &revokedInt, &ic.Remark, &ic.CreatedAt, &ic.DurationMonths)
+			&ic.MaxUses, &ic.UsedCount, &expiresAt, &revokedInt, &ic.Remark, &ic.CreatedAt, &ic.DurationMonths, &ic.Purpose, &ic.AllowPackageChange)
 	if err != nil {
 		return InviteCode{}, false
 	}
@@ -361,29 +375,28 @@ func (r *TrafficRepository) RevokeInviteCode(ctx context.Context, code string) e
 		return errors.New("code required")
 	}
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE invite_codes SET revoked = 1 WHERE code = ?`, code)
+		`UPDATE invite_codes SET revoked = 1 WHERE code = ? AND NOT EXISTS (SELECT 1 FROM tg_invite_attempts WHERE code=? AND state='pending' AND created_at>=datetime('now','-15 minutes'))`, code, code)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New("邀请码不存在")
+		return errors.New("邀请码不存在或正在使用，请稍后重试")
 	}
 	return nil
 }
 
-// DeleteInviteCode 硬删除邀请码(连同使用记录)。从列表彻底移除。
+// DeleteInviteCode 从列表彻底移除邀请码，保留使用记录。
 func (r *TrafficRepository) DeleteInviteCode(ctx context.Context, code string) error {
 	if code == "" {
 		return errors.New("code required")
 	}
-	res, err := r.db.ExecContext(ctx, `DELETE FROM invite_codes WHERE code = ?`, code)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM invite_codes WHERE code = ? AND NOT EXISTS (SELECT 1 FROM tg_invite_attempts WHERE code=? AND state='pending' AND created_at>=datetime('now','-15 minutes'))`, code, code)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New("邀请码不存在")
+		return errors.New("邀请码不存在或正在使用，请稍后重试")
 	}
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM invite_code_uses WHERE code = ?`, code)
 	return nil
 }
 
@@ -397,12 +410,12 @@ func (r *TrafficRepository) ListInviteCodes(ctx context.Context, createdBy strin
 	if createdBy == "" {
 		rows, err = r.db.QueryContext(ctx,
 			`SELECT code, kind, bind_username, created_by, package_id,
-			        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months
+			        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months, purpose, allow_package_change
 			   FROM invite_codes ORDER BY created_at DESC LIMIT ?`, limit)
 	} else {
 		rows, err = r.db.QueryContext(ctx,
 			`SELECT code, kind, bind_username, created_by, package_id,
-			        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months
+			        max_uses, used_count, expires_at, revoked, remark, created_at, duration_months, purpose, allow_package_change
 			   FROM invite_codes WHERE created_by = ? ORDER BY created_at DESC LIMIT ?`,
 			createdBy, limit)
 	}
@@ -418,7 +431,7 @@ func (r *TrafficRepository) ListInviteCodes(ctx context.Context, createdBy strin
 		var expiresAt sql.NullTime
 		var revokedInt int
 		if err := rows.Scan(&ic.Code, &ic.Kind, &ic.BindUsername, &ic.CreatedBy, &pkgID,
-			&ic.MaxUses, &ic.UsedCount, &expiresAt, &revokedInt, &ic.Remark, &ic.CreatedAt, &ic.DurationMonths); err != nil {
+			&ic.MaxUses, &ic.UsedCount, &expiresAt, &revokedInt, &ic.Remark, &ic.CreatedAt, &ic.DurationMonths, &ic.Purpose, &ic.AllowPackageChange); err != nil {
 			return nil, err
 		}
 		if pkgID.Valid {

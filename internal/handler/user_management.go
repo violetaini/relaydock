@@ -22,6 +22,7 @@ type managementUser struct {
 	ServiceState   string                           `json:"service_state"`
 	ServiceReason  string                           `json:"service_reason,omitempty"`
 	ExpiredPackage *managementExpiry                `json:"expired_package,omitempty"`
+	TelegramBound  bool                             `json:"telegram_bound"`
 }
 
 // NewUserManagementListHandler is separate from the legacy directory used by
@@ -154,6 +155,14 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 		if q.Get("home") == "1" {
 			home = &adminHomeUsers{Attention: make(map[string][]homeUserEntry), TopUsage: []homeUserEntry{}}
 		}
+		var tgLinked map[string]bool
+		if home == nil {
+			tgLinked, err = repo.ListTGLinkedUsers(r.Context())
+			if err != nil {
+				writeError(w, 500, err)
+				return
+			}
+		}
 		newSince := now.AddDate(0, 0, -6).Format("2006-01-02")
 		var servers []storage.RemoteServer
 		serversLoaded := false
@@ -177,7 +186,7 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 			if p, ok := packageMap[user.PackageID]; ok {
 				pkg = &p
 			}
-			item := managementUser{userEntry: entry, Resources: resources}
+			item := managementUser{userEntry: entry, Resources: resources, TelegramBound: tgLinked[entry.Username]}
 			upcoming, expired := managementExpiryDates(user, pkg, resources, now)
 			if history, ok := expiredPackages[entry.Username]; ok {
 				name := packageMap[history.ID].Name
@@ -287,6 +296,9 @@ func NewUserManagementListHandler(repo *storage.TrafficRepository) http.Handler 
 				continue
 			}
 			if q.Get("view") == "renewal" && item.Expiry == nil {
+				continue
+			}
+			if tg := q.Get("tg"); (tg == "bound" && !item.TelegramBound) || (tg == "unbound" && item.TelegramBound) {
 				continue
 			}
 			if query != "" && !strings.Contains(strings.ToLower(strings.Join([]string{entry.Username, entry.Nickname, entry.Email, entry.Remark, entry.PackageName, entry.UserShortCode}, " ")), query) {

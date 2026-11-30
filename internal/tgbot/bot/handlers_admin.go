@@ -48,7 +48,11 @@ func (s *Service) handleAdminInvite(ctx context.Context, b *bot.Bot, update *mod
 			} else if !ic.Usable {
 				status = "○ 已用尽/过期"
 			}
-			sb.WriteString(fmt.Sprintf("%s [%s] %s · %d/%d\n", ic.Code, ic.Kind, status, ic.UsedCount, ic.MaxUses))
+			purpose := map[string]string{"register": "注册", "bind": "绑定", "renew": "续期"}[ic.Purpose]
+			if purpose == "" {
+				purpose = "旧版"
+			}
+			sb.WriteString(fmt.Sprintf("%s [%s] %s · %d/%d\n", ic.Code, purpose, status, ic.UsedCount, ic.MaxUses))
 		}
 		sb.WriteString("\n完整管理请用 web UI:/tg-bot-invites")
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: sb.String()})

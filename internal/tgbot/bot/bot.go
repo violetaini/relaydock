@@ -146,6 +146,7 @@ func (s *Service) Start(parent context.Context) error {
 	}()
 	go s.runDailyNotifier(ctx, b)
 	go s.runAnnouncementBroadcaster(ctx, b)
+	go s.runAnnouncementRecalls(ctx, b)
 	return nil
 }
 

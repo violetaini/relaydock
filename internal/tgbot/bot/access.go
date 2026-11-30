@@ -33,10 +33,6 @@ func (s *Service) authorizeUpdate(next bot.HandlerFunc) bot.HandlerFunc {
 			return
 		}
 
-		if update.Message != nil && update.Message.From != nil {
-			log.Printf("[TGBOT] 收到 Telegram 私聊消息 (ID=%d @%s): %q", tgID, update.Message.From.Username, update.Message.Text)
-		}
-
 		if s.cfg.IsAdmin(tgID) {
 			next(ctx, b, update)
 			return

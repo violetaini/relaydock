@@ -452,6 +452,7 @@ func (s *Service) webAppRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Code     string `json:"code"`
+		BindOnly bool   `json:"bind_only"`
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Email    string `json:"email"`
@@ -461,8 +462,17 @@ func (s *Service) webAppRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	code := strings.ToUpper(strings.TrimSpace(body.Code))
+	if body.BindOnly {
+		invite, ok, e := s.client.LookupInvite(r.Context(), code)
+		if e != nil || !ok || invite.Kind != "bind" {
+			writeJSONResp(w, 400, map[string]any{"error": "绑定码无效"})
+			return
+		}
+		body.Username, body.Email, body.Password = "", "", ""
+	}
 	resp, err := s.client.Bind(r.Context(), mmwxclient.BindRequest{
-		Code:           strings.ToUpper(strings.TrimSpace(body.Code)),
+		Code:           code,
 		TelegramID:     tgID,
 		TelegramHandle: handle,
 		Username:       strings.TrimSpace(body.Username),
@@ -612,9 +622,13 @@ func (s *Service) webAppAdminInviteCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body struct {
-		PackageID      *int64 `json:"package_id"`
-		DurationMonths int    `json:"duration_months"`
-		MaxUses        int    `json:"max_uses"`
+		Purpose            string `json:"purpose"`
+		BindUsername       string `json:"bind_username"`
+		AllowPackageChange bool   `json:"allow_package_change"`
+		ExpiresAt          string `json:"expires_at"`
+		PackageID          *int64 `json:"package_id"`
+		DurationMonths     int    `json:"duration_months"`
+		MaxUses            int    `json:"max_uses"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
@@ -624,12 +638,15 @@ func (s *Service) webAppAdminInviteCreate(w http.ResponseWriter, r *http.Request
 	if maxUses < 1 {
 		maxUses = 1
 	}
-	// 兑换码统一 kind=new;使用次数可设(>1 = 多用户共用一个码注册)。
 	req := mmwxclient.CreateInviteRequest{
-		Kind:           "new",
-		MaxUses:        maxUses,
-		PackageID:      body.PackageID,
-		DurationMonths: body.DurationMonths,
+		Kind:               "new",
+		Purpose:            body.Purpose,
+		BindUsername:       body.BindUsername,
+		AllowPackageChange: body.AllowPackageChange,
+		ExpiresAt:          body.ExpiresAt,
+		MaxUses:            maxUses,
+		PackageID:          body.PackageID,
+		DurationMonths:     body.DurationMonths,
 	}
 	code, err := s.client.CreateInvite(r.Context(), req)
 	if err != nil {

@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/go-telegram/bot"
@@ -51,7 +52,7 @@ func (s *Service) handleStart(ctx context.Context, b *bot.Bot, update *models.Up
 		if s.cfg.IsAdmin(tgID) {
 			_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
 				ChatID: chatID,
-				Text: fmt.Sprintf("您已作为管理员登录 RelayDock。\n\n您的 Telegram ID: %d\n常用管理命令: /admin_invite /admin_user /announce /help", tgID),
+				Text:   fmt.Sprintf("您已作为管理员登录 RelayDock。\n\n您的 Telegram ID: %d\n常用管理命令: /admin_invite /admin_user /announce /help", tgID),
 			})
 			return
 		}
@@ -60,9 +61,9 @@ func (s *Service) handleStart(ctx context.Context, b *bot.Bot, update *models.Up
 				ChatID:    chatID,
 				ParseMode: models.ParseModeHTML,
 				Text: fmt.Sprintf(
-					"👋 <b>欢迎使用 RelayDock</b>\n\n" +
-						"您的 Telegram ID: <code>%d</code> (点击可复制)\n\n" +
-						"• <b>如果您是管理员</b>：请在面板「系统设置 -> Telegram Bot」中将该 ID 添加到「管理员 Telegram ID」保存。\n" +
+					"👋 <b>欢迎使用 RelayDock</b>\n\n"+
+						"您的 Telegram ID: <code>%d</code> (点击可复制)\n\n"+
+						"• <b>如果您是管理员</b>：请在面板「系统设置 -> Telegram Bot」中将该 ID 添加到「管理员 Telegram ID」保存。\n"+
 						"• <b>如果您是普通用户</b>：请向管理员获取邀请码后，使用 <code>/start &lt;邀请码&gt;</code> 进行注册或绑定。",
 					tgID,
 				),
@@ -106,6 +107,20 @@ func (s *Service) handleStart(ctx context.Context, b *bot.Bot, update *models.Up
 		return
 	}
 
+	if ic.Purpose == "renew" {
+		if info == nil || !info.Bound {
+			_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "请先将 Telegram 绑定到你的 RelayDock 账号，再打开续期链接。"})
+			return
+		}
+		result, err := s.client.Redeem(ctx, code, tgID)
+		if err != nil {
+			_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "续期失败：" + err.Error()})
+			return
+		}
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: fmt.Sprintf("续期成功：%s\n到期时间：%s", result.PackageName, result.EndDate)})
+		return
+	}
+
 	// 已绑 → 拒
 	if info != nil && info.Bound {
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
@@ -121,6 +136,13 @@ func (s *Service) handleStart(ctx context.Context, b *bot.Bot, update *models.Up
 	case "new":
 		s.startRegistration(ctx, b, chatID, tgID, ic)
 	}
+}
+
+func (s *Service) inviteDeepLink(code string) string {
+	if base := s.BotURL(); base != "" {
+		return strings.TrimRight(base, "/") + "?start=" + url.QueryEscape(code)
+	}
+	return "/start " + code
 }
 
 // doBind 直接调主控 /bind(kind=bind 时无需多步对话)。
