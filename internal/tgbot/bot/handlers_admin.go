@@ -68,13 +68,24 @@ func (s *Service) handleAdminInvite(ctx context.Context, b *bot.Bot, update *mod
 		}
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "已撤销:" + args[1]})
 
+	case "delete":
+		if len(args) < 2 {
+			_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "用法: /admin_invite delete <code>\n仅可删除已撤销、已用尽或已过期的邀请码。"})
+			return
+		}
+		if err := s.client.DeleteInvite(ctx, args[1]); err != nil {
+			_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "删除失败:" + err.Error()})
+			return
+		}
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "已删除不可用邀请码:" + args[1]})
+
 	case "create":
 		s.startInviteCreate(ctx, b, chatID)
 
 	default:
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
 			ChatID: chatID,
-			Text:   "用法: /admin_invite list | create | revoke <code>",
+			Text:   "用法: /admin_invite list | create | revoke <code> | delete <code>\n删除仅适用于已撤销、已用尽或已过期的邀请码。",
 		})
 	}
 }
@@ -121,12 +132,23 @@ func (s *Service) handleAnnounce(ctx context.Context, b *bot.Bot, update *models
 	}
 	body := strings.TrimSpace(strings.TrimPrefix(update.Message.Text, "/announce"))
 	if body == "" {
-		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "用法: /announce <公告内容>\n将广播给所有绑定 TG 的用户,并显示在 Mini App。"})
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "用法:\n/announce <正文>\n/announce <标题> | <正文>\n发送给有有效套餐的 Telegram 用户，并同步显示在 Mini App。完整渠道、范围与有效期设置请用管理面板公告管理。"})
 		return
 	}
-	if err := s.client.PostAnnouncement(ctx, "公告", body); err != nil {
+	title, text := "公告", body
+	if divider := strings.Index(body, "|"); divider >= 0 {
+		if candidate := strings.TrimSpace(body[:divider]); candidate != "" {
+			title = candidate
+		}
+		text = strings.TrimSpace(body[divider+1:])
+	}
+	if text == "" {
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "公告正文不能为空。用法: /announce <标题> | <正文>"})
+		return
+	}
+	if err := s.client.PostAnnouncement(ctx, title, text); err != nil {
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "发布失败:" + err.Error()})
 		return
 	}
-	_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "✅ 公告已发布,将在 1 分钟内广播给所有用户,并显示在 Mini App。"})
+	_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "✅ 公告已进入发送队列，Bot 将在约 1 分钟内开始投递给有有效套餐的 Telegram 用户，并显示在 Mini App。\n完整投递情况可用 /admin_announcement list 查看。"})
 }

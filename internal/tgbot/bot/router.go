@@ -24,9 +24,11 @@ func registerCommands(b *bot.Bot, s *Service) {
 	b.RegisterHandler(bot.HandlerTypeMessageText, "notify", bot.MatchTypeCommandStartOnly, s.handleNotify)
 	b.RegisterHandler(bot.HandlerTypeMessageText, "admin_invite", bot.MatchTypeCommandStartOnly, s.handleAdminInvite)
 	b.RegisterHandler(bot.HandlerTypeMessageText, "admin_user", bot.MatchTypeCommandStartOnly, s.handleAdminUser)
+	b.RegisterHandler(bot.HandlerTypeMessageText, "admin_announcement", bot.MatchTypeCommandStartOnly, s.handleAdminAnnouncement)
 	b.RegisterHandler(bot.HandlerTypeMessageText, "announce", bot.MatchTypeCommandStartOnly, s.handleAnnounce)
 	// /admin_invite create 的按钮交互回调(类型/套餐/有效期)。
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, "iv:", bot.MatchTypePrefix, s.handleInviteCallback)
+	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, "ar:", bot.MatchTypePrefix, s.handleAnnouncementRecallCallback)
 }
 
 // setMyCommands 注册 Telegram 命令菜单(输入 / 时弹出提示)。
@@ -51,9 +53,10 @@ func (s *Service) setMyCommands(ctx context.Context, b *bot.Bot) error {
 	}
 
 	adminCmds := append(append([]models.BotCommand{}, userCmds...),
-		models.BotCommand{Command: "admin_invite", Description: "邀请码 list/create/revoke"},
-		models.BotCommand{Command: "admin_user", Description: "查指定用户"},
-		models.BotCommand{Command: "announce", Description: "发布公告(广播给所有用户)"},
+		models.BotCommand{Command: "admin_invite", Description: "邀请码：列表/创建/撤销/删除"},
+		models.BotCommand{Command: "admin_user", Description: "查询用户账号和流量"},
+		models.BotCommand{Command: "admin_announcement", Description: "公告：列表/撤回 Telegram 消息"},
+		models.BotCommand{Command: "announce", Description: "发布 Telegram 与 Mini App 公告"},
 	)
 	for _, id := range s.cfg.AdminTGIDs {
 		if _, err := b.SetMyCommands(ctx, &bot.SetMyCommandsParams{

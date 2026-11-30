@@ -466,6 +466,41 @@ type AnnouncementMessage struct {
 	SentAt         int64 `json:"sent_at"`
 }
 
+type AnnouncementRecallStatus struct {
+	Requested bool `json:"requested"`
+	Available int  `json:"available"`
+	Pending   int  `json:"pending"`
+	Deleted   int  `json:"deleted"`
+	Failed    int  `json:"failed"`
+	Expired   int  `json:"expired"`
+	Untracked int  `json:"untracked"`
+}
+
+type AnnouncementDelivery struct {
+	ID        int64                    `json:"id"`
+	Title     string                   `json:"title"`
+	CreatedAt time.Time                `json:"created_at"`
+	ViaBot    bool                     `json:"via_bot"`
+	Sent      int                      `json:"sent"`
+	Pending   int                      `json:"pending"`
+	Failed    int                      `json:"failed"`
+	BotRecall AnnouncementRecallStatus `json:"bot_recall"`
+}
+
+func (c *Client) ListAnnouncementDeliveries(ctx context.Context) ([]AnnouncementDelivery, error) {
+	var result struct {
+		Items []AnnouncementDelivery `json:"items"`
+	}
+	if err := c.get(ctx, "/api/admin/tgbot/announcements", nil, &result); err != nil {
+		return nil, err
+	}
+	return result.Items, nil
+}
+
+func (c *Client) RequestAnnouncementRecall(ctx context.Context, id int64) error {
+	return c.post(ctx, "/api/admin/tgbot/announcements/recall", map[string]int64{"id": id}, nil)
+}
+
 func (c *Client) AnnouncementSendable(ctx context.Context, id int64) (bool, error) {
 	var result struct {
 		Sendable bool `json:"sendable"`

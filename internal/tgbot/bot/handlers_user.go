@@ -25,8 +25,12 @@ const helpText = `Arcway Telegram Bot
 /unbind - 解绑 TG(回复 /unbind UNBIND 确认)
 
 管理员:
-/admin_invite list | create | revoke <code>
-/admin_user <username>`
+/admin_invite list | create | revoke <code> | delete <code>
+/admin_user <username> - 查询用户和流量
+/admin_announcement list - 最近公告与投递状态
+/admin_announcement recall <id> - 撤回 Telegram 公告(需确认)
+/announce <正文> - 发布公告
+/announce <标题> | <正文> - 自定义标题发布`
 
 func (s *Service) handleHelp(ctx context.Context, b *bot.Bot, update *models.Update) {
 	if update.Message == nil {
