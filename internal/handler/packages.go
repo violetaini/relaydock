@@ -182,6 +182,7 @@ type createPackageRequest struct {
 	ForwardingGrants               []storage.PackageForwardingGrant `json:"forwarding_grants"`
 	TrafficMode                    string                           `json:"traffic_mode"`
 	TemplateFilename               string                           `json:"template_filename"` // 空 = 走系统默认
+	BlockCNIP                      bool                             `json:"block_cn_ip"`
 }
 
 // validatePackageTemplateFilename 非空时校验 rule_templates 下文件存在。空字符串直接通过(表示用系统默认)。
@@ -404,6 +405,7 @@ func (h *PackageCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		ForwardingGrants:               req.ForwardingGrants,
 		TrafficMode:                    trafficMode,
 		TemplateFilename:               strings.TrimSpace(req.TemplateFilename),
+		BlockCNIP:                      req.BlockCNIP,
 	}
 	if err := requirePackageForwardingSpeedCapabilities(r.Context(), h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -598,6 +600,7 @@ type updatePackageRequest struct {
 	ForwardingGrants               []storage.PackageForwardingGrant `json:"forwarding_grants"`
 	TrafficMode                    string                           `json:"traffic_mode"`
 	TemplateFilename               string                           `json:"template_filename"` // 空 = 走系统默认
+	BlockCNIP                      *bool                            `json:"block_cn_ip"`
 }
 
 func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -738,6 +741,7 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		ForwardingGrants:               req.ForwardingGrants,
 		TrafficMode:                    trafficMode,
 		TemplateFilename:               strings.TrimSpace(req.TemplateFilename),
+		BlockCNIP:                      func() bool { if req.BlockCNIP != nil { return *req.BlockCNIP }; return oldPkg.BlockCNIP }(),
 	}
 	if err := requirePackageForwardingSpeedCapabilities(packageCtx, h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -827,10 +831,17 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 异步同步 xray 用户凭据：对比新旧节点差异，为绑定此套餐的用户添加/移除入站配置
+	var latestPkg *storage.Package
 	if updatedPkg, uerr := h.repo.GetPackage(updateCtx, req.ID); uerr == nil && updatedPkg != nil {
 		nodes = updatedPkg.Nodes
+		latestPkg = updatedPkg
 	}
-	go h.syncInboundUsersAfterNodeChange(context.Background(), req.ID, oldNodes, nodes)
+	go func(p *storage.Package) {
+		h.syncInboundUsersAfterNodeChange(context.Background(), req.ID, oldNodes, nodes)
+		if p != nil && h.remoteManage != nil {
+			_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, p)
+		}
+	}(latestPkg)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1873,6 +1884,10 @@ func (h *PackageUnassignHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	ctx := r.Context()
+	var oldPkgID int64
+	if u, uerr := h.repo.GetUser(ctx, req.Username); uerr == nil && u.PackageID > 0 {
+		oldPkgID = u.PackageID
+	}
 	if err := unbindUserPackage(ctx, h.repo, h.remoteManage, h.pusher, req.Username); err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, storage.ErrRemoteInstallationActive) || errors.Is(err, storage.ErrAuthorizationModeConflict) {
@@ -1884,6 +1899,14 @@ func (h *PackageUnassignHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		}
 		http.Error(w, fmt.Sprintf("Package removal failed and was rolled back when possible: %v", err), status)
 		return
+	}
+
+	if oldPkgID > 0 && h.remoteManage != nil {
+		if oldPkg, perr := h.repo.GetPackage(ctx, oldPkgID); perr == nil && oldPkg != nil && oldPkg.BlockCNIP {
+			go func(p *storage.Package) {
+				_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, p)
+			}(oldPkg)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2794,6 +2817,11 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 
 	if h.pusher != nil {
 		go h.pusher.PushToAllServersForUser(context.Background(), username)
+	}
+	if pkg.BlockCNIP && h.remoteManage != nil {
+		go func(p storage.Package) {
+			_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, &p)
+		}(*pkg)
 	}
 	return warnings, nil
 }

@@ -1097,6 +1097,11 @@ func (h *ManagedNodesHandler) createUserManagedNode(w http.ResponseWriter, r *ht
 		writeJSONError(w, http.StatusServiceUnavailable, "managed node policy activation failed; creation was rolled back")
 		return
 	}
+	if grant.SourceType == storage.GrantSourcePackage && grant.SourcePackageID != nil && *grant.SourcePackageID > 0 {
+		if pkg, perr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID); perr == nil && pkg != nil && pkg.BlockCNIP {
+			_ = SyncPackageSelfCreatedNodeCNBlockHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, true)
+		}
+	}
 	current, _ := h.repo.GetUserManagedNodeCreation(r.Context(), creation.ID)
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"success": true, "message": "受管节点已创建", "node_id": node.ID,

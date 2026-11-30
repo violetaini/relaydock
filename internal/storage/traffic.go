@@ -352,6 +352,7 @@ type Package struct {
 	ShortCode        string                   `json:"short_code"`
 	TrafficMode      string                   `json:"traffic_mode"`
 	TemplateFilename string                   `json:"template_filename"` // 套餐绑的 V3 模板;空 = 走系统默认模板
+	BlockCNIP        bool                     `json:"block_cn_ip"`       // 套餐用户流量屏蔽 CN IP
 	CreatedAt        time.Time                `json:"created_at"`
 	UpdatedAt        time.Time                `json:"updated_at"`
 }
@@ -599,6 +600,25 @@ type AutoSpeedLimitRule struct {
 	LimitDuration    int     `json:"limit_duration"`    // 限速持续时间 (秒)
 }
 
+// OutboundCustomRule defines a custom domain or IP routing rule for a node's outbound policy.
+type OutboundCustomRule struct {
+	Type        string   `json:"type"`         // "domain" | "ip"
+	Values      []string `json:"values"`       // domain/geosite or ip/geoip entries
+	OutboundTag string   `json:"outbound_tag"` // "IPv4" | "blocked" | "warp" | "warp-v4" | "warp-v6" | "direct"
+}
+
+// OutboundPolicy defines quick per-node Xray outbound routing shortcuts.
+type OutboundPolicy struct {
+	GoogleIPv4    bool                 `json:"google_ipv4,omitempty"`
+	BlockCNIP     bool                 `json:"block_cn_ip,omitempty"`
+	ForceIPv4     bool                 `json:"force_ipv4,omitempty"`
+	OpenAIIPv4    bool                 `json:"openai_ipv4,omitempty"`
+	StreamingWarp bool                 `json:"streaming_warp,omitempty"`
+	BlockAds      bool                 `json:"block_ads,omitempty"`
+	BlockBT       bool                 `json:"block_bt,omitempty"`
+	CustomRules   []OutboundCustomRule `json:"custom_rules,omitempty"`
+}
+
 // Node代表存储在数据库中的代理节点。
 type Node struct {
 	ID                int64
@@ -622,6 +642,7 @@ type Node struct {
 	RoutedOwner       string // routed 节点专用:'shared'(默认,admin 创建,进入套餐池) | 'user'(用户私有路由出站)
 	RelayOrigServer   string // 中转:配置中转后记录的原服务器地址(空=未配置中转);此时 clash server 为中转地址
 	RelayOrigPort     int    // 中转:原服务器端口
+	OutboundPolicy    *OutboundPolicy
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1621,6 +1642,9 @@ CREATE INDEX IF NOT EXISTS idx_nodes_enabled ON nodes(enabled);
 	if err := r.ensureNodeColumn("relay_orig_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := r.ensureNodeColumn("outbound_policy_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 
 	const nodeSecretsSchema = `
 CREATE TABLE IF NOT EXISTS node_secrets (
@@ -2598,6 +2622,9 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	_, _ = r.db.Exec("ALTER TABLE packages ADD COLUMN node_device_limits TEXT DEFAULT '{}'")
 	if err := r.ensureTableColumn("packages", "subscribe_file_ids", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("migrate packages.subscribe_file_ids: %w", err)
+	}
+	if err := r.ensureTableColumn("packages", "block_cn_ip", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("migrate packages.block_cn_ip: %w", err)
 	}
 	_, _ = r.db.Exec("ALTER TABLE users ADD COLUMN node_speed_limit_overrides TEXT DEFAULT '{}'")
 	_, _ = r.db.Exec("ALTER TABLE users ADD COLUMN node_device_limit_overrides TEXT DEFAULT '{}'")
@@ -8882,7 +8909,7 @@ func (r *TrafficRepository) ListPackages(ctx context.Context) ([]Package, error)
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), created_at, updated_at
 		FROM packages
 		ORDER BY created_at DESC
 	`
@@ -8896,17 +8923,18 @@ func (r *TrafficRepository) ListPackages(ctx context.Context) ([]Package, error)
 	var packages []Package
 	for rows.Next() {
 		var pkg Package
-		var isReset int
+		var isReset, blockCNIP int
 		var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
 		err := rows.Scan(&pkg.ID, &pkg.Name, &pkg.Description, &pkg.TrafficLimitBytes,
 			&pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
 			&pkg.CycleDays, &isReset, &pkg.ResetDay, &pkg.NodeTrafficResetPeriod, &nodesJSON, &subscribeFileIDsJSON, &pkg.SpeedLimitMbps, &pkg.DeviceLimit,
 			&autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode, &pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 			&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-			&serverGrantsJSON, &forwardingGrantsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+			&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &pkg.CreatedAt, &pkg.UpdatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("scan package: %w", err)
 		}
+		pkg.BlockCNIP = blockCNIP != 0
 		if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 			return nil, fmt.Errorf("package %d: %w", pkg.ID, err)
 		}
@@ -8961,13 +8989,13 @@ func (r *TrafficRepository) GetPackage(ctx context.Context, id int64) (*Package,
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), created_at, updated_at
 		FROM packages
 		WHERE id = ?
 	`
 
 	var pkg Package
-	var isReset int
+	var isReset, blockCNIP int
 	var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
 	err := r.db.QueryRowContext(ctx, query, id).Scan(&pkg.ID, &pkg.Name, &pkg.Description,
 		&pkg.TrafficLimitBytes, &pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
@@ -8975,13 +9003,14 @@ func (r *TrafficRepository) GetPackage(ctx context.Context, id int64) (*Package,
 		&pkg.SpeedLimitMbps, &pkg.DeviceLimit, &autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode,
 		&pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 		&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-		&serverGrantsJSON, &forwardingGrantsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &pkg.CreatedAt, &pkg.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrPackageNotFound
 		}
 		return nil, fmt.Errorf("get package: %w", err)
 	}
+	pkg.BlockCNIP = blockCNIP != 0
 
 	if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 		return nil, err
@@ -9009,13 +9038,13 @@ func (r *TrafficRepository) GetPackageByName(ctx context.Context, name string) (
 		       is_reset, reset_day, COALESCE(node_traffic_reset_period, 'monthly'), COALESCE(nodes, '[]'), COALESCE(subscribe_file_ids, '[]'), COALESCE(speed_limit_mbps, 0), COALESCE(device_limit, 0),
 		       COALESCE(auto_speed_limit_json, ''), COALESCE(short_code, ''), COALESCE(traffic_mode, 'oneway'), COALESCE(template_filename, ''), COALESCE(node_multipliers, '{}'), COALESCE(node_speed_limits, '{}'), COALESCE(node_traffic_limits, '{}'), COALESCE(node_device_limits, '{}'),
 		       COALESCE(subscribe_multipliers, '{}'), COALESCE(subscribe_speed_limits, '{}'), COALESCE(subscribe_traffic_limits, '{}'), COALESCE(subscribe_device_limits, '{}'),
-		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), created_at, updated_at
+		       COALESCE(server_grants, '[]'), COALESCE(forwarding_grants, '[]'), COALESCE(block_cn_ip, 0), created_at, updated_at
 		FROM packages
 		WHERE name = ?
 	`
 
 	var pkg Package
-	var isReset int
+	var isReset, blockCNIP int
 	var nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON string
 	err := r.db.QueryRowContext(ctx, query, name).Scan(&pkg.ID, &pkg.Name, &pkg.Description,
 		&pkg.TrafficLimitBytes, &pkg.NodeModuleTrafficLimitBytes, &pkg.ServerModuleTrafficLimitBytes, &pkg.ForwardingModuleTrafficLimitBytes, &pkg.SubscribeModuleTrafficLimitBytes,
@@ -9023,13 +9052,14 @@ func (r *TrafficRepository) GetPackageByName(ctx context.Context, name string) (
 		&pkg.SpeedLimitMbps, &pkg.DeviceLimit, &autoSpeedJSON, &pkg.ShortCode, &pkg.TrafficMode,
 		&pkg.TemplateFilename, &nodeMultJSON, &nodeSpeedJSON, &nodeTrafficJSON, &nodeDeviceJSON,
 		&subMultJSON, &subSpeedJSON, &subTrafficJSON, &subDeviceJSON,
-		&serverGrantsJSON, &forwardingGrantsJSON, &pkg.CreatedAt, &pkg.UpdatedAt)
+		&serverGrantsJSON, &forwardingGrantsJSON, &blockCNIP, &pkg.CreatedAt, &pkg.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrPackageNotFound
 		}
 		return nil, fmt.Errorf("get package by name: %w", err)
 	}
+	pkg.BlockCNIP = blockCNIP != 0
 
 	if err := populateScannedPackage(&pkg, isReset, nodesJSON, subscribeFileIDsJSON, autoSpeedJSON, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON); err != nil {
 		return nil, err
@@ -9144,13 +9174,17 @@ func (r *TrafficRepository) CreatePackage(ctx context.Context, pkg Package) (int
 	}
 
 	const query = `
-		INSERT INTO packages (name, description, traffic_limit_bytes, node_module_traffic_limit_bytes, server_module_traffic_limit_bytes, forwarding_module_traffic_limit_bytes, subscribe_module_traffic_limit_bytes, cycle_days, is_reset, reset_day, node_traffic_reset_period, nodes, subscribe_file_ids, speed_limit_mbps, device_limit, auto_speed_limit_json, short_code, traffic_mode, template_filename, node_multipliers, node_speed_limits, node_traffic_limits, node_device_limits, subscribe_multipliers, subscribe_speed_limits, subscribe_traffic_limits, subscribe_device_limits, server_grants, forwarding_grants)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO packages (name, description, traffic_limit_bytes, node_module_traffic_limit_bytes, server_module_traffic_limit_bytes, forwarding_module_traffic_limit_bytes, subscribe_module_traffic_limit_bytes, cycle_days, is_reset, reset_day, node_traffic_reset_period, nodes, subscribe_file_ids, speed_limit_mbps, device_limit, auto_speed_limit_json, short_code, traffic_mode, template_filename, node_multipliers, node_speed_limits, node_traffic_limits, node_device_limits, subscribe_multipliers, subscribe_speed_limits, subscribe_traffic_limits, subscribe_device_limits, server_grants, forwarding_grants, block_cn_ip)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	isReset := 0
 	if pkg.IsReset {
 		isReset = 1
+	}
+	blockCNIP := 0
+	if pkg.BlockCNIP {
+		blockCNIP = 1
 	}
 
 	trafficMode := pkg.TrafficMode
@@ -9160,7 +9194,7 @@ func (r *TrafficRepository) CreatePackage(ctx context.Context, pkg Package) (int
 
 	result, err := r.db.ExecContext(ctx, query, name, pkg.Description, pkg.TrafficLimitBytes,
 		pkg.NodeModuleTrafficLimitBytes, pkg.ServerModuleTrafficLimitBytes, pkg.ForwardingModuleTrafficLimitBytes, pkg.SubscribeModuleTrafficLimitBytes,
-		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, shortCode, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON)
+		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, shortCode, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIP)
 	if err != nil {
 		return 0, fmt.Errorf("create package: %w", err)
 	}
@@ -9240,13 +9274,17 @@ func (r *TrafficRepository) UpdatePackageBundle(ctx context.Context, pkg Package
 		    auto_speed_limit_json = ?, traffic_mode = ?, template_filename = ?, node_multipliers = ?,
 		    node_speed_limits = ?, node_traffic_limits = ?, node_device_limits = ?,
 		    subscribe_multipliers = ?, subscribe_speed_limits = ?, subscribe_traffic_limits = ?, subscribe_device_limits = ?,
-		    server_grants = ?, forwarding_grants = ?, updated_at = CURRENT_TIMESTAMP
+		    server_grants = ?, forwarding_grants = ?, block_cn_ip = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`
 
 	isReset := 0
 	if pkg.IsReset {
 		isReset = 1
+	}
+	blockCNIP := 0
+	if pkg.BlockCNIP {
+		blockCNIP = 1
 	}
 
 	trafficMode := pkg.TrafficMode
@@ -9261,7 +9299,7 @@ func (r *TrafficRepository) UpdatePackageBundle(ctx context.Context, pkg Package
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, query, name, pkg.Description, pkg.TrafficLimitBytes,
 		pkg.NodeModuleTrafficLimitBytes, pkg.ServerModuleTrafficLimitBytes, pkg.ForwardingModuleTrafficLimitBytes, pkg.SubscribeModuleTrafficLimitBytes,
-		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, pkg.ID)
+		pkg.CycleDays, isReset, pkg.ResetDay, pkg.NodeTrafficResetPeriod, string(nodesJSON), string(subscribeFileIDsJSON), pkg.SpeedLimitMbps, pkg.DeviceLimit, autoSpeedJSON, trafficMode, pkg.TemplateFilename, nodeMultJSON, nodeSpeedJSON, nodeTrafficJSON, nodeDeviceJSON, subMultJSON, subSpeedJSON, subTrafficJSON, subDeviceJSON, serverGrantsJSON, forwardingGrantsJSON, blockCNIP, pkg.ID)
 	if err != nil {
 		return nil, fmt.Errorf("update package: %w", err)
 	}

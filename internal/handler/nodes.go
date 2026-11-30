@@ -771,6 +771,7 @@ func (h *nodesHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Tags:             req.Tags,
 		InboundTag:       req.InboundTag,
 		ChainProxyNodeID: req.ChainProxyNodeID,
+		OutboundPolicy:   req.OutboundPolicy,
 	}
 
 	// Manual creation is import-only. Server ownership is established only by
@@ -1013,6 +1014,11 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	if req.hasChainProxyNodeID() {
 		existing.ChainProxyNodeID = req.ChainProxyNodeID
 	}
+	outboundPolicyChanged := false
+	if isAdmin && req.OutboundPolicy != nil {
+		existing.OutboundPolicy = req.OutboundPolicy
+		outboundPolicyChanged = true
+	}
 
 	updated, err := h.repo.UpdateNode(r.Context(), existing)
 	if err != nil {
@@ -1026,6 +1032,14 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	}
 
 	logger.Info("[节点更新] 数据库更新成功 - 节点ID, 节点名称", "id", updated.ID, "node_name", updated.NodeName)
+
+	if outboundPolicyChanged && h.remoteManage != nil && updated.OriginalServer != "" && updated.InboundTag != "" {
+		if sid, serr := resolveServerIDByName(r.Context(), h.repo, updated.OriginalServer); serr == nil && sid > 0 {
+			if syncErr := SyncNodeOutboundPolicyHot(r.Context(), h.remoteManage, sid, updated.InboundTag, updated.OutboundPolicy); syncErr != nil {
+				logger.Info("[节点更新] 同步出站策略规则失败", "id", updated.ID, "server", updated.OriginalServer, "error", syncErr)
+			}
+		}
+	}
 
 	// 使用同步管理器将节点更改同步到 YAML 文件
 	if shouldSyncNodeToLegacyYAML(updated) {
@@ -1884,6 +1898,11 @@ func (h *nodesHandler) cleanupRemoteInboundForNode(ctx context.Context, node *st
 		return nil
 	}
 	if node.InboundTag != "" {
+		if h.remoteManage != nil {
+			if sid, serr := resolveServerIDByName(ctx, h.repo, node.OriginalServer); serr == nil && sid > 0 {
+				_ = CleanupNodeRoutingPoliciesHot(ctx, h.remoteManage, sid, node.InboundTag)
+			}
+		}
 		return h.deleteRemoteInbound(ctx, node.OriginalServer, node.InboundTag, node.InboundMutationID)
 	}
 	return nil
@@ -2371,8 +2390,9 @@ type nodeRequest struct {
 	ChainProxyNodeID    *int64          `json:"-"`
 	RawChainProxyNodeID json.RawMessage `json:"chain_proxy_node_id"`
 	// 中转(relay):创建时若填写中转服务器,后端把 clash/parsed 的 server/port 换成中转地址,原值记到 relay_orig_*。
-	RelayServer string `json:"relay_server"`
-	RelayPort   int    `json:"relay_port"`
+	RelayServer    string                  `json:"relay_server"`
+	RelayPort      int                     `json:"relay_port"`
+	OutboundPolicy *storage.OutboundPolicy `json:"outbound_policy,omitempty"`
 }
 
 func (r *nodeRequest) hasChainProxyNodeID() bool {
@@ -2425,9 +2445,10 @@ type nodeDTO struct {
 	Multiplier float64 `json:"multiplier,omitempty"`
 	// 中转(relay):relay_orig_server 非空表示该节点已配置中转 —— clash server/port 是中转地址,
 	// 这两个字段是被中转替换掉的原服务器地址/端口,前端在「服务器地址」下方显示 + 用于编辑/取消中转。
-	RelayOrigServer string    `json:"relay_orig_server,omitempty"`
-	RelayOrigPort   int       `json:"relay_orig_port,omitempty"`
-	CountryCode     string    `json:"country_code,omitempty"`
+	RelayOrigServer string                  `json:"relay_orig_server,omitempty"`
+	RelayOrigPort   int                     `json:"relay_orig_port,omitempty"`
+	OutboundPolicy  *storage.OutboundPolicy `json:"outbound_policy,omitempty"`
+	CountryCode     string                  `json:"country_code,omitempty"`
 	TrafficUsed     int64     `json:"traffic_used"`
 	TrafficUplink   int64     `json:"traffic_uplink"`
 	TrafficDownlink int64     `json:"traffic_downlink"`
@@ -2580,6 +2601,7 @@ func convertNode(node storage.Node) nodeDTO {
 		CreatedBy:                    node.Username, // nodes 表里 username = 创建/拥有者
 		RelayOrigServer:              node.RelayOrigServer,
 		RelayOrigPort:                node.RelayOrigPort,
+		OutboundPolicy:               node.OutboundPolicy,
 		CreatedAt:                    node.CreatedAt,
 		UpdatedAt:                    node.UpdatedAt,
 	}

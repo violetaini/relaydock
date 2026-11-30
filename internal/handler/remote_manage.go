@@ -3584,6 +3584,16 @@ func (h *RemoteManageHandler) HandleCreateManagedNode(w http.ResponseWriter, r *
 		return
 	}
 	inbound["tag"] = tag
+	var outboundPolicy *storage.OutboundPolicy
+	if rawPolicy, hasPolicy := request["outbound_policy"]; hasPolicy && rawPolicy != nil {
+		if encoded, merr := json.Marshal(rawPolicy); merr == nil {
+			var parsed storage.OutboundPolicy
+			if json.Unmarshal(encoded, &parsed) == nil {
+				outboundPolicy = &parsed
+			}
+		}
+		delete(request, "outbound_policy")
+	}
 	applyManagedRealityCompatibility(request)
 	body, err = json.Marshal(request)
 	if err != nil {
@@ -3647,6 +3657,16 @@ func (h *RemoteManageHandler) HandleCreateManagedNode(w http.ResponseWriter, r *
 		}
 		remoteWriteError(w, http.StatusBadGateway, "节点同步失败，已回滚远程入站和节点记录: "+lookupErr.Error())
 		return
+	}
+
+	if outboundPolicy != nil {
+		node.OutboundPolicy = outboundPolicy
+		if updated, uerr := h.repo.UpdateNode(r.Context(), node); uerr == nil {
+			node = updated
+		}
+		if syncErr := SyncNodeOutboundPolicyHot(r.Context(), h, serverID, tag, outboundPolicy); syncErr != nil {
+			log.Printf("[ManagedCreate] sync outbound policy failed server=%d tag=%s: %v", serverID, tag, syncErr)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

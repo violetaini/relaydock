@@ -1,0 +1,105 @@
+package handler
+
+import (
+	"context"
+	"testing"
+
+	"github.com/violetaini/relaydock/internal/storage"
+)
+
+func TestBuildNodePolicyRules(t *testing.T) {
+	policy := &storage.OutboundPolicy{
+		GoogleIPv4:    true,
+		BlockCNIP:     true,
+		ForceIPv4:     true,
+		OpenAIIPv4:    true,
+		StreamingWarp: true,
+		BlockAds:      true,
+		BlockBT:       true,
+		CustomRules: []storage.OutboundCustomRule{
+			{
+				Type:        "domain",
+				Values:      []string{"example.com", "geosite:apple"},
+				OutboundTag: "IPv4",
+			},
+		},
+	}
+
+	rules, needed := buildNodePolicyRules("in-hk-1", "blocked", policy)
+	if len(rules) != 8 {
+		t.Fatalf("expected 8 rules, got %d", len(rules))
+	}
+	if rules[0]["marktag"] != "node-policy:in-hk-1:block-cn" {
+		t.Fatalf("expected block-cn rule first, got %v", rules[0]["marktag"])
+	}
+	if rules[len(rules)-1]["marktag"] != "node-policy:in-hk-1:force-ipv4" {
+		t.Fatalf("expected force-ipv4 rule last, got %v", rules[len(rules)-1]["marktag"])
+	}
+	if len(needed) != 3 { // IPv4, blocked, warp
+		t.Fatalf("expected 3 needed outbounds, got %v", needed)
+	}
+}
+
+func TestOutboundPolicyAndPackageBlockCNIPPersistence(t *testing.T) {
+	repo, err := storage.NewTrafficRepository(":memory:")
+	if err != nil {
+		t.Fatalf("NewTrafficRepository: %v", err)
+	}
+	defer repo.Close()
+	ctx := context.Background()
+
+	node, err := repo.CreateNode(ctx, storage.Node{
+		Username:       "admin",
+		RawURL:         "vless://11111111-1111-1111-1111-111111111111@example.com:443#hk",
+		NodeName:       "hk-policy-test",
+		Protocol:       "vless",
+		Enabled:        true,
+		OriginalServer: "hk-1",
+		InboundTag:     "in-hk-1",
+		OutboundPolicy: &storage.OutboundPolicy{
+			GoogleIPv4: true,
+			BlockCNIP:  true,
+			CustomRules: []storage.OutboundCustomRule{
+				{Type: "ip", Values: []string{"1.1.1.1/32"}, OutboundTag: "warp"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	if node.OutboundPolicy == nil || !node.OutboundPolicy.GoogleIPv4 || !node.OutboundPolicy.BlockCNIP {
+		t.Fatalf("expected OutboundPolicy persisted, got %+v", node.OutboundPolicy)
+	}
+	if len(node.OutboundPolicy.CustomRules) != 1 || node.OutboundPolicy.CustomRules[0].OutboundTag != "warp" {
+		t.Fatalf("expected CustomRules persisted, got %+v", node.OutboundPolicy.CustomRules)
+	}
+
+	pkgID, err := repo.CreatePackage(ctx, storage.Package{
+		Name:        "pkg-cn-block-test",
+		CycleDays:   30,
+		TrafficMode: "oneway",
+		BlockCNIP:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePackage: %v", err)
+	}
+	pkg, err := repo.GetPackage(ctx, pkgID)
+	if err != nil {
+		t.Fatalf("GetPackage: %v", err)
+	}
+	if !pkg.BlockCNIP {
+		t.Fatalf("expected package BlockCNIP=true, got false")
+	}
+
+	pkg.BlockCNIP = false
+	if err := repo.UpdatePackage(ctx, *pkg); err != nil {
+		t.Fatalf("UpdatePackage: %v", err)
+	}
+	updatedPkg, err := repo.GetPackage(ctx, pkgID)
+	if err != nil {
+		t.Fatalf("GetPackage after update: %v", err)
+	}
+	if updatedPkg.BlockCNIP {
+		t.Fatalf("expected package BlockCNIP=false after update, got true")
+	}
+}
