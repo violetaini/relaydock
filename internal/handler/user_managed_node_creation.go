@@ -1098,8 +1098,10 @@ func (h *ManagedNodesHandler) createUserManagedNode(w http.ResponseWriter, r *ht
 		return
 	}
 	if grant.SourceType == storage.GrantSourcePackage && grant.SourcePackageID != nil && *grant.SourcePackageID > 0 {
-		if pkg, perr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID); perr == nil && pkg != nil && pkg.BlockCNIP {
-			_ = SyncPackageSelfCreatedNodeCNBlockHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, true)
+		if pkg, perr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID); perr == nil && pkg != nil {
+			if policy := pkg.EffectiveOutboundPolicy(); policy != nil && pkg.OutboundAppliesToServer(server.ID) {
+				_ = SyncPackageSelfCreatedNodeOutboundPolicyHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, policy)
+			}
 		}
 	}
 	current, _ := h.repo.GetUserManagedNodeCreation(r.Context(), creation.ID)

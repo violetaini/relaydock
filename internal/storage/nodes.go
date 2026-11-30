@@ -1695,6 +1695,57 @@ func decodeOutboundPolicy(raw string) *OutboundPolicy {
 	return &policy
 }
 
+func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON string) {
+	if pkg == nil {
+		return
+	}
+	pkg.OutboundPolicy = decodeOutboundPolicy(policyJSON)
+	if pkg.OutboundPolicy == nil && pkg.BlockCNIP {
+		pkg.OutboundPolicy = &OutboundPolicy{BlockCNIP: true}
+	} else if pkg.OutboundPolicy != nil && pkg.BlockCNIP && !pkg.OutboundPolicy.BlockCNIP {
+		pkg.OutboundPolicy.BlockCNIP = true
+	}
+	if strings.TrimSpace(scopeMode) == "selected" {
+		pkg.OutboundScopeMode = "selected"
+	} else {
+		pkg.OutboundScopeMode = "all"
+	}
+	if strings.TrimSpace(nodeIDsJSON) != "" {
+		_ = json.Unmarshal([]byte(nodeIDsJSON), &pkg.OutboundNodeIDs)
+	}
+	if strings.TrimSpace(serverIDsJSON) != "" {
+		_ = json.Unmarshal([]byte(serverIDsJSON), &pkg.OutboundServerIDs)
+	}
+}
+
+func encodePackageOutbound(pkg Package) (policyJSON, scopeMode, nodeIDsJSON, serverIDsJSON string, blockCNIP int) {
+	eff := pkg.EffectiveOutboundPolicy()
+	if eff != nil {
+		policyJSON = encodeOutboundPolicy(eff)
+		if eff.BlockCNIP {
+			blockCNIP = 1
+		}
+	}
+	if pkg.OutboundScopeMode == "selected" {
+		scopeMode = "selected"
+	} else {
+		scopeMode = "all"
+	}
+	bNodes, _ := json.Marshal(pkg.OutboundNodeIDs)
+	if len(bNodes) == 0 || string(bNodes) == "null" {
+		nodeIDsJSON = "[]"
+	} else {
+		nodeIDsJSON = string(bNodes)
+	}
+	bServers, _ := json.Marshal(pkg.OutboundServerIDs)
+	if len(bServers) == 0 || string(bServers) == "null" {
+		serverIDsJSON = "[]"
+	} else {
+		serverIDsJSON = string(bServers)
+	}
+	return
+}
+
 // ListActiveUsernamesByPackageID returns all active usernames currently assigned to the given package.
 func (r *TrafficRepository) ListActiveUsernamesByPackageID(ctx context.Context, packageID int64) ([]string, error) {
 	if r == nil || r.db == nil {

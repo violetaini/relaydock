@@ -183,6 +183,10 @@ type createPackageRequest struct {
 	TrafficMode                    string                           `json:"traffic_mode"`
 	TemplateFilename               string                           `json:"template_filename"` // 空 = 走系统默认
 	BlockCNIP                      bool                             `json:"block_cn_ip"`
+	OutboundPolicy                 *storage.OutboundPolicy          `json:"outbound_policy,omitempty"`
+	OutboundScopeMode              string                           `json:"outbound_scope_mode,omitempty"`
+	OutboundNodeIDs                []int64                          `json:"outbound_node_ids,omitempty"`
+	OutboundServerIDs              []int64                          `json:"outbound_server_ids,omitempty"`
 }
 
 // validatePackageTemplateFilename 非空时校验 rule_templates 下文件存在。空字符串直接通过(表示用系统默认)。
@@ -406,6 +410,10 @@ func (h *PackageCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		TrafficMode:                    trafficMode,
 		TemplateFilename:               strings.TrimSpace(req.TemplateFilename),
 		BlockCNIP:                      req.BlockCNIP,
+		OutboundPolicy:                 req.OutboundPolicy,
+		OutboundScopeMode:              req.OutboundScopeMode,
+		OutboundNodeIDs:                req.OutboundNodeIDs,
+		OutboundServerIDs:              req.OutboundServerIDs,
 	}
 	if err := requirePackageForwardingSpeedCapabilities(r.Context(), h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -601,6 +609,10 @@ type updatePackageRequest struct {
 	TrafficMode                    string                           `json:"traffic_mode"`
 	TemplateFilename               string                           `json:"template_filename"` // 空 = 走系统默认
 	BlockCNIP                      *bool                            `json:"block_cn_ip"`
+	OutboundPolicy                 *storage.OutboundPolicy          `json:"outbound_policy,omitempty"`
+	OutboundScopeMode              *string                          `json:"outbound_scope_mode,omitempty"`
+	OutboundNodeIDs                *[]int64                         `json:"outbound_node_ids,omitempty"`
+	OutboundServerIDs              *[]int64                         `json:"outbound_server_ids,omitempty"`
 }
 
 func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -742,6 +754,10 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		TrafficMode:                    trafficMode,
 		TemplateFilename:               strings.TrimSpace(req.TemplateFilename),
 		BlockCNIP:                      func() bool { if req.BlockCNIP != nil { return *req.BlockCNIP }; return oldPkg.BlockCNIP }(),
+		OutboundPolicy:                 func() *storage.OutboundPolicy { if req.OutboundPolicy != nil { return req.OutboundPolicy }; return oldPkg.OutboundPolicy }(),
+		OutboundScopeMode:              func() string { if req.OutboundScopeMode != nil { return *req.OutboundScopeMode }; return oldPkg.OutboundScopeMode }(),
+		OutboundNodeIDs:                func() []int64 { if req.OutboundNodeIDs != nil { return *req.OutboundNodeIDs }; return oldPkg.OutboundNodeIDs }(),
+		OutboundServerIDs:              func() []int64 { if req.OutboundServerIDs != nil { return *req.OutboundServerIDs }; return oldPkg.OutboundServerIDs }(),
 	}
 	if err := requirePackageForwardingSpeedCapabilities(packageCtx, h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -839,7 +855,7 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	go func(p *storage.Package) {
 		h.syncInboundUsersAfterNodeChange(context.Background(), req.ID, oldNodes, nodes)
 		if p != nil && h.remoteManage != nil {
-			_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, p)
+			_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, p)
 		}
 	}(latestPkg)
 
@@ -1902,9 +1918,9 @@ func (h *PackageUnassignHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	if oldPkgID > 0 && h.remoteManage != nil {
-		if oldPkg, perr := h.repo.GetPackage(ctx, oldPkgID); perr == nil && oldPkg != nil && oldPkg.BlockCNIP {
+		if oldPkg, perr := h.repo.GetPackage(ctx, oldPkgID); perr == nil && oldPkg != nil && oldPkg.EffectiveOutboundPolicy() != nil {
 			go func(p *storage.Package) {
-				_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, p)
+				_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, p)
 			}(oldPkg)
 		}
 	}
@@ -2818,9 +2834,9 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 	if h.pusher != nil {
 		go h.pusher.PushToAllServersForUser(context.Background(), username)
 	}
-	if pkg.BlockCNIP && h.remoteManage != nil {
+	if pkg.EffectiveOutboundPolicy() != nil && h.remoteManage != nil {
 		go func(p storage.Package) {
-			_ = SyncPackageCNBlockHot(context.Background(), h.remoteManage, h.repo, &p)
+			_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, &p)
 		}(*pkg)
 	}
 	return warnings, nil

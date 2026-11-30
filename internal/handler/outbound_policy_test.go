@@ -79,6 +79,16 @@ func TestOutboundPolicyAndPackageBlockCNIPPersistence(t *testing.T) {
 		CycleDays:   30,
 		TrafficMode: "oneway",
 		BlockCNIP:   true,
+		OutboundPolicy: &storage.OutboundPolicy{
+			BlockCNIP:  true,
+			GoogleWarp: true,
+			CustomRules: []storage.OutboundCustomRule{
+				{Type: "domain", Values: []string{"geosite:openai"}, OutboundTag: "warp"},
+			},
+		},
+		OutboundScopeMode: "selected",
+		OutboundNodeIDs:   []int64{10, 20},
+		OutboundServerIDs: []int64{3},
 	})
 	if err != nil {
 		t.Fatalf("CreatePackage: %v", err)
@@ -87,11 +97,15 @@ func TestOutboundPolicyAndPackageBlockCNIPPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPackage: %v", err)
 	}
-	if !pkg.BlockCNIP {
-		t.Fatalf("expected package BlockCNIP=true, got false")
+	if !pkg.BlockCNIP || pkg.OutboundPolicy == nil || !pkg.OutboundPolicy.GoogleWarp {
+		t.Fatalf("expected package OutboundPolicy with GoogleWarp & BlockCNIP, got %+v", pkg.OutboundPolicy)
+	}
+	if pkg.OutboundScopeMode != "selected" || !pkg.OutboundAppliesToNode(10) || pkg.OutboundAppliesToNode(99) || !pkg.OutboundAppliesToServer(3) || pkg.OutboundAppliesToServer(4) {
+		t.Fatalf("unexpected package outbound scope behavior: mode=%s nodes=%v servers=%v", pkg.OutboundScopeMode, pkg.OutboundNodeIDs, pkg.OutboundServerIDs)
 	}
 
 	pkg.BlockCNIP = false
+	pkg.OutboundPolicy.BlockCNIP = false
 	if err := repo.UpdatePackage(ctx, *pkg); err != nil {
 		t.Fatalf("UpdatePackage: %v", err)
 	}
