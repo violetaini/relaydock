@@ -12,11 +12,11 @@ import (
 )
 
 func normalizePackageTrafficQuota(label string, gb float64, bytes int64) (float64, int64, error) {
-	if math.IsNaN(gb) || math.IsInf(gb, 0) || gb < 0 || gb > float64(math.MaxInt64)/(1024*1024*1024) || bytes < 0 {
+	if !(gb >= 0 && gb*1024*1024*1024 < float64(math.MaxInt64)) || bytes < 0 {
 		return 0, 0, fmt.Errorf("invalid %s traffic limit", label)
 	}
 	if gb > 0 {
-		return gb, int64(math.Round(gb * 1024 * 1024 * 1024)), nil
+		return gb, int64(max(1, math.Round(gb*1024*1024*1024))), nil
 	}
 	if bytes > 0 {
 		return float64(bytes) / (1024 * 1024 * 1024), bytes, nil
@@ -72,7 +72,7 @@ func (r *TrafficRepository) validateAndNormalizePackageBundle(ctx context.Contex
 	}
 
 	for subID, gb := range pkg.SubscribeTrafficLimits {
-		if subID <= 0 || math.IsNaN(gb) || math.IsInf(gb, 0) || gb < 0 || gb > float64(math.MaxInt64)/(1024*1024*1024) {
+		if subID <= 0 || !(gb >= 0 && gb*1024*1024*1024 < float64(math.MaxInt64)) {
 			return fmt.Errorf("invalid package traffic limit for subscription %d", subID)
 		}
 		if gb > 0 {

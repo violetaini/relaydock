@@ -3659,23 +3659,30 @@ func (h *RemoteManageHandler) HandleCreateManagedNode(w http.ResponseWriter, r *
 		return
 	}
 
+	var outboundWarning string
 	if outboundPolicy != nil {
 		node.OutboundPolicy = outboundPolicy
-		if updated, uerr := h.repo.UpdateNode(r.Context(), node); uerr == nil {
+		if updated, uerr := h.repo.UpdateNode(r.Context(), node); uerr != nil {
+			outboundWarning = "节点已创建，但出站策略未保存。请在节点编辑中重试：" + uerr.Error()
+		} else {
 			node = updated
-		}
-		if syncErr := SyncNodeOutboundPolicyHot(r.Context(), h, serverID, tag, outboundPolicy); syncErr != nil {
-			log.Printf("[ManagedCreate] sync outbound policy failed server=%d tag=%s: %v", serverID, tag, syncErr)
+			if syncErr := SyncNodeOutboundPolicyHot(r.Context(), h, serverID, tag, outboundPolicy); syncErr != nil {
+				outboundWarning = "节点已创建，但出站策略未确认生效。请在节点编辑中重试：" + syncErr.Error()
+			}
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	response := map[string]interface{}{
 		"success": true,
 		"message": "受管节点已创建",
 		"node_id": node.ID,
 		"node":    convertNode(node),
-	})
+	}
+	if outboundWarning != "" {
+		response["outbound_policy_warning"] = outboundWarning
+	}
+	json.NewEncoder(w).Encode(response)
 }
 
 func managedNodeResponseIsPartial(recorder *managedNodeResponseRecorder) bool {

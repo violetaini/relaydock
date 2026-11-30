@@ -48,25 +48,26 @@ func registerNodeTools(s *server.MCPServer, b *bridge) {
 		})
 
 	// 写
-	s.AddTool(writeTool("node_create", "新建一个节点。手动节点请在管理 UI 配置;此工具主要给已知 server+protocol+inbound_tag 时由 agent 调用。", false,
-		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("节点名称")),
-		mcpgo.WithNumber("server_id", mcpgo.Required(), mcpgo.Description("所属远程服务器 ID")),
-		mcpgo.WithString("inbound_tag", mcpgo.Required(), mcpgo.Description("入站 tag")),
-		mcpgo.WithString("protocol", mcpgo.Required(), mcpgo.Description("协议:vless/vmess/trojan/shadowsocks/hysteria2/anytls")),
-		mcpgo.WithObject("clash_config", mcpgo.Description("Clash 节点配置 JSON(可选,缺省由主控生成)")),
-		mcpgo.WithString("tag", mcpgo.Description("分组 tag,默认 手动输入")),
+	s.AddTool(writeTool("node_create", "导入节点到节点列表。受管服务器上的真实入站由面板创建。", false,
+		mcpgo.WithString("node_name", mcpgo.Required(), mcpgo.Description("节点名称")),
+		mcpgo.WithString("raw_url", mcpgo.Description("节点 URI")),
+		mcpgo.WithString("protocol", mcpgo.Required(), mcpgo.Description("协议名称")),
+		mcpgo.WithString("clash_config", mcpgo.Description("序列化后的 Clash 节点 JSON 字符串")),
+		mcpgo.WithBoolean("enabled", mcpgo.Description("节点是否启用")),
+		mcpgo.WithArray("tags", mcpgo.Description("标签数组")),
 	),
 		func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			return b.send(ctx, http.MethodPost, "/api/admin/nodes", argsBody(req))
 		})
 
-	s.AddTool(writeTool("node_update", "更新节点信息(改名、改 tag、改归属服务器、改入站标签等)。覆盖式更新。", true,
+	s.AddTool(writeTool("node_update", "更新节点名称、状态、标签或受管节点出站策略。注意响应中的 outbound_policy_warning。", true,
 		mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("节点 ID")),
-		mcpgo.WithString("name", mcpgo.Description("新名称")),
+		mcpgo.WithString("node_name", mcpgo.Description("新名称")),
+		mcpgo.WithBoolean("enabled", mcpgo.Description("节点是否启用，省略时保留当前状态")),
 		mcpgo.WithString("tag", mcpgo.Description("新分组 tag")),
-		mcpgo.WithString("inbound_tag", mcpgo.Description("新入站 tag")),
-		mcpgo.WithNumber("server_id", mcpgo.Description("新服务器 ID")),
-		mcpgo.WithObject("clash_config", mcpgo.Description("新 Clash 配置")),
+		mcpgo.WithArray("tags", mcpgo.Description("标签数组，空数组清除标签")),
+		mcpgo.WithString("clash_config", mcpgo.Description("序列化后的 Clash JSON 字符串")),
+		mcpgo.WithObject("outbound_policy", mcpgo.Description("出站策略，例如 {\"block_cn_ip\":true}。空对象清除策略")),
 	),
 		func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			id, err := req.RequireString("id")

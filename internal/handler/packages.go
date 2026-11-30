@@ -95,7 +95,16 @@ func hasNonZeroIntLimit(m map[int64]int) bool {
 
 func validNodeTrafficLimits(m map[int64]float64) bool {
 	for nodeID, gb := range m {
-		if nodeID <= 0 || math.IsNaN(gb) || math.IsInf(gb, 0) || gb < 0 || gb > float64(math.MaxInt64)/(1024*1024*1024) {
+		if nodeID <= 0 || !(gb >= 0 && gb*userTrafficLimitBytesPerGB < float64(math.MaxInt64)) {
+			return false
+		}
+	}
+	return true
+}
+
+func validNodeSpeedLimits(m map[int64]float64) bool {
+	for id, mbps := range m {
+		if id <= 0 || !validSpeedLimitMbps(mbps) {
 			return false
 		}
 	}
@@ -333,6 +342,10 @@ func (h *PackageCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 	if !validNodeTrafficLimits(req.NodeTrafficLimits) || !validNodeTrafficLimits(req.SubscribeTrafficLimits) {
 		http.Error(w, "Traffic limits must be finite non-negative GB values", http.StatusBadRequest)
+		return
+	}
+	if !validNodeSpeedLimits(req.NodeSpeedLimits) || !validNodeSpeedLimits(req.SubscribeSpeedLimits) {
+		http.Error(w, "Speed limits must be representable non-negative Mbps values", http.StatusBadRequest)
 		return
 	}
 
@@ -645,6 +658,10 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Traffic limits must be finite non-negative GB values", http.StatusBadRequest)
 		return
 	}
+	if !validNodeSpeedLimits(req.NodeSpeedLimits) || !validNodeSpeedLimits(req.SubscribeSpeedLimits) {
+		http.Error(w, "Speed limits must be representable non-negative Mbps values", http.StatusBadRequest)
+		return
+	}
 
 	if (hasNonZeroLimit(req.NodeSpeedLimits) || hasNonZeroIntLimit(req.NodeDeviceLimits) || hasNonZeroLimit(req.NodeTrafficLimits) ||
 		hasNonZeroLimit(req.SubscribeSpeedLimits) || hasNonZeroIntLimit(req.SubscribeDeviceLimits) || hasNonZeroLimit(req.SubscribeTrafficLimits)) && h.capabilityManager != nil && !h.capabilityManager.HasFeature(capabilities.FeatureLimiter) {
@@ -756,12 +773,59 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		ForwardingGrants:               req.ForwardingGrants,
 		TrafficMode:                    trafficMode,
 		TemplateFilename:               strings.TrimSpace(req.TemplateFilename),
-		BlockCNIP:                      func() bool { if req.BlockCNIP != nil { return *req.BlockCNIP }; return oldPkg.BlockCNIP }(),
-		OutboundPolicy:                 func() *storage.OutboundPolicy { if req.OutboundPolicy != nil { return req.OutboundPolicy }; return oldPkg.OutboundPolicy }(),
-		OutboundScopeMode:              func() string { if req.OutboundScopeMode != nil { return *req.OutboundScopeMode }; return oldPkg.OutboundScopeMode }(),
-		OutboundNodeIDs:                func() []int64 { if req.OutboundNodeIDs != nil { return *req.OutboundNodeIDs }; return oldPkg.OutboundNodeIDs }(),
-		OutboundServerIDs:              func() []int64 { if req.OutboundServerIDs != nil { return *req.OutboundServerIDs }; return oldPkg.OutboundServerIDs }(),
-		OutboundPolicies:               func() []storage.PackageOutboundRule { if req.OutboundPolicies != nil { return *req.OutboundPolicies }; return oldPkg.OutboundPolicies }(),
+		BlockCNIP: func() bool {
+			if req.BlockCNIP != nil {
+				return *req.BlockCNIP
+			}
+			return oldPkg.BlockCNIP
+		}(),
+		OutboundPolicy: func() *storage.OutboundPolicy {
+			if req.OutboundPolicy != nil {
+				return req.OutboundPolicy
+			}
+			return oldPkg.OutboundPolicy
+		}(),
+		OutboundScopeMode: func() string {
+			if req.OutboundScopeMode != nil {
+				return *req.OutboundScopeMode
+			}
+			return oldPkg.OutboundScopeMode
+		}(),
+		OutboundNodeIDs: func() []int64 {
+			if req.OutboundNodeIDs != nil {
+				return *req.OutboundNodeIDs
+			}
+			return oldPkg.OutboundNodeIDs
+		}(),
+		OutboundServerIDs: func() []int64 {
+			if req.OutboundServerIDs != nil {
+				return *req.OutboundServerIDs
+			}
+			return oldPkg.OutboundServerIDs
+		}(),
+		OutboundPolicies: func() []storage.PackageOutboundRule {
+			if req.OutboundPolicies != nil {
+				return *req.OutboundPolicies
+			}
+			return oldPkg.OutboundPolicies
+		}(),
+	}
+	if req.OutboundPolicies != nil {
+		// A present array is authoritative, including an empty array.
+		pkg.OutboundPolicy = nil
+		pkg.BlockCNIP = false
+		pkg.OutboundScopeMode = "all"
+		pkg.OutboundNodeIDs, pkg.OutboundServerIDs = nil, nil
+		if len(pkg.OutboundPolicies) > 0 {
+			first := pkg.OutboundPolicies[0]
+			pkg.OutboundPolicy = &first.Policy
+			pkg.OutboundScopeMode = first.ScopeMode
+			pkg.OutboundNodeIDs, pkg.OutboundServerIDs = first.NodeIDs, first.ServerIDs
+		}
+	} else if req.BlockCNIP != nil && len(pkg.OutboundPolicies) == 0 && pkg.OutboundPolicy != nil {
+		policy := *pkg.OutboundPolicy
+		policy.BlockCNIP = *req.BlockCNIP
+		pkg.OutboundPolicy = &policy
 	}
 	if err := requirePackageForwardingSpeedCapabilities(packageCtx, h.repo, h.pusher, pkg.ForwardingGrants); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -856,18 +920,27 @@ func (h *PackageUpdateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		nodes = updatedPkg.Nodes
 		latestPkg = updatedPkg
 	}
-	go func(p *storage.Package) {
-		h.syncInboundUsersAfterNodeChange(context.Background(), req.ID, oldNodes, nodes)
-		if p != nil && h.remoteManage != nil {
-			_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, p)
+	var outboundWarning string
+	if h.remoteManage != nil && latestPkg != nil &&
+		(req.OutboundPolicies != nil || req.BlockCNIP != nil || req.OutboundPolicy != nil ||
+			len(oldPkg.EffectiveOutboundPolicies()) > 0 || len(latestPkg.EffectiveOutboundPolicies()) > 0) {
+		h.syncInboundUsersAfterNodeChange(updateCtx, req.ID, oldNodes, nodes)
+		if err := SyncPackageOutboundPolicyHot(updateCtx, h.remoteManage, h.repo, latestPkg, oldNodes...); err != nil {
+			outboundWarning = "套餐已保存，但部分服务器的出站策略未确认生效。请检查服务器后重试：" + err.Error()
 		}
-	}(latestPkg)
+	} else {
+		go h.syncInboundUsersAfterNodeChange(context.Background(), req.ID, oldNodes, nodes)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	response := map[string]interface{}{
 		"message":  "Package updated successfully",
 		"warnings": bundleWarnings,
-	})
+	}
+	if outboundWarning != "" {
+		response["outbound_policy_warning"] = outboundWarning
+	}
+	json.NewEncoder(w).Encode(response)
 }
 
 func (h *PackageUpdateHandler) syncInboundUsersAfterNodeChange(ctx context.Context, packageID int64, oldNodes, newNodes []int64) {

@@ -239,6 +239,11 @@ jobs:
           go mod verify
           go list -m -f 'Official Xray module: {{.Path}} {{.Version}}' github.com/xtls/xray-core
 
+      - name: Verify Agent limiter and Xray runtime on Linux
+        if: matrix.goarch == 'amd64'
+        working-directory: agent-src
+        run: go test ./internal/limiter ./internal/dispatcher ./internal/embedded ./internal/agent
+
       - name: Build Agent
         working-directory: agent-src
         env:

@@ -882,7 +882,10 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	// 保存旧节点名称以进行 YAML 同步
 	oldNodeName := existing.NodeName
 
-	var req nodeRequest
+	var req struct {
+		nodeRequest
+		Enabled *bool `json:"enabled"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeBadRequest(w, "请求格式不正确")
 		return
@@ -911,7 +914,8 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	// 普通用户:只能改自己节点的「名称」。归属已由 fetchNodeForAccess 限制为本人节点(套餐/admin
 	// 节点取不到 → 404)。强制只保留 NodeName、其余字段沿用原节点,防止越权改配置/协议/标签/启用状态。
 	if !isAdmin {
-		req = nodeRequest{NodeName: req.NodeName, Enabled: existing.Enabled}
+		req.nodeRequest = nodeRequest{NodeName: req.NodeName}
+		req.Enabled = nil
 	}
 
 	if isAdmin && (req.ClashConfig != "" || req.ParsedConfig != "") {
@@ -1010,7 +1014,9 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	if req.Tags != nil {
 		existing.Tags = req.Tags
 	}
-	existing.Enabled = req.Enabled
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
 	if req.hasChainProxyNodeID() {
 		existing.ChainProxyNodeID = req.ChainProxyNodeID
 	}
@@ -1033,11 +1039,19 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 
 	logger.Info("[节点更新] 数据库更新成功 - 节点ID, 节点名称", "id", updated.ID, "node_name", updated.NodeName)
 
-	if outboundPolicyChanged && h.remoteManage != nil && updated.OriginalServer != "" && updated.InboundTag != "" {
-		if sid, serr := resolveServerIDByName(r.Context(), h.repo, updated.OriginalServer); serr == nil && sid > 0 {
-			if syncErr := SyncNodeOutboundPolicyHot(r.Context(), h.remoteManage, sid, updated.InboundTag, updated.OutboundPolicy); syncErr != nil {
-				logger.Info("[节点更新] 同步出站策略规则失败", "id", updated.ID, "server", updated.OriginalServer, "error", syncErr)
+	response := map[string]any{"node": convertNode(updated)}
+	if outboundPolicyChanged && updated.OriginalServer != "" && updated.InboundTag != "" {
+		sid, syncErr := resolveServerIDByName(r.Context(), h.repo, updated.OriginalServer)
+		if syncErr == nil {
+			if sid == 0 || h.remoteManage == nil {
+				syncErr = errors.New("服务器不可用")
+			} else {
+				syncErr = SyncNodeOutboundPolicyHot(r.Context(), h.remoteManage, sid, updated.InboundTag, updated.OutboundPolicy)
 			}
+		}
+		if syncErr != nil {
+			logger.Info("[节点更新] 同步出站策略规则失败", "id", updated.ID, "server", updated.OriginalServer, "error", syncErr)
+			response["outbound_policy_warning"] = "节点已保存，但出站策略未确认生效。请检查服务器后重试：" + syncErr.Error()
 		}
 	}
 
@@ -1051,9 +1065,7 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 		}
 	}
 
-	respondJSON(w, http.StatusOK, map[string]any{
-		"node": convertNode(updated),
-	})
+	respondJSON(w, http.StatusOK, response)
 }
 
 func (h *nodesHandler) handleUpdateServer(w http.ResponseWriter, r *http.Request, idSegment string) {
@@ -2449,11 +2461,11 @@ type nodeDTO struct {
 	RelayOrigPort   int                     `json:"relay_orig_port,omitempty"`
 	OutboundPolicy  *storage.OutboundPolicy `json:"outbound_policy,omitempty"`
 	CountryCode     string                  `json:"country_code,omitempty"`
-	TrafficUsed     int64     `json:"traffic_used"`
-	TrafficUplink   int64     `json:"traffic_uplink"`
-	TrafficDownlink int64     `json:"traffic_downlink"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	TrafficUsed     int64                   `json:"traffic_used"`
+	TrafficUplink   int64                   `json:"traffic_uplink"`
+	TrafficDownlink int64                   `json:"traffic_downlink"`
+	CreatedAt       time.Time               `json:"created_at"`
+	UpdatedAt       time.Time               `json:"updated_at"`
 }
 
 type nodeURIItem struct {

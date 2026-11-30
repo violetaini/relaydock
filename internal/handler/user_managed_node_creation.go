@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -1098,10 +1099,21 @@ func (h *ManagedNodesHandler) createUserManagedNode(w http.ResponseWriter, r *ht
 		return
 	}
 	if grant.SourceType == storage.GrantSourcePackage && grant.SourcePackageID != nil && *grant.SourcePackageID > 0 {
-		if pkg, perr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID); perr == nil && pkg != nil {
+		pkg, policyErr := h.repo.GetPackage(r.Context(), *grant.SourcePackageID)
+		if policyErr == nil && pkg != nil {
 			if policies := pkg.EffectiveOutboundPolicies(); len(policies) > 0 {
-				_ = SyncPackageSelfCreatedNodeOutboundPoliciesHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, policies)
+				policyErr = SyncPackageSelfCreatedNodeOutboundPoliciesHot(r.Context(), h.remoteManage, server.ID, tag, pkg.ID, policies)
 			}
+		}
+		if policyErr != nil {
+			log.Printf("[ManagedCreate] package policy activation failed server=%d tag=%s: %v", server.ID, tag, policyErr)
+			if err := h.cleanupFailedUserManagedCreation(r, creation, server, &node, &activation.Selection, 0, cfg.ID); err != nil {
+				log.Printf("[ManagedCreate] cleanup after policy failure server=%d tag=%s: %v", server.ID, tag, err)
+				writeJSONError(w, http.StatusServiceUnavailable, "套餐出站策略未能生效，节点清理仍需重试")
+				return
+			}
+			writeJSONError(w, http.StatusServiceUnavailable, "套餐出站策略未能生效，节点创建已回滚")
+			return
 		}
 	}
 	current, _ := h.repo.GetUserManagedNodeCreation(r.Context(), creation.ID)

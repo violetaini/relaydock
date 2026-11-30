@@ -175,19 +175,30 @@ func userNodeTrafficExceeded(user *storage.User, pkg *storage.Package, usage map
 	if !ok || limitGB <= 0 || math.IsNaN(limitGB) || math.IsInf(limitGB, 0) {
 		return false
 	}
-	limitBytes := int64(math.Round(limitGB * userTrafficLimitBytesPerGB))
+	limitBytes := quotaGBToBytes(limitGB)
 	return trafficLimitExceeded(usage[nodeID], limitBytes)
 }
 
 func forwardingSpeedBytes(speedMbps float64) (uint64, error) {
-	if math.IsNaN(speedMbps) || math.IsInf(speedMbps, 0) || speedMbps < 0 {
+	if !validSpeedLimitMbps(speedMbps) {
 		return 0, storage.ErrForwardingInvalid
 	}
-	bytesPerSecond := speedMbps * 1000000 / 8
-	if bytesPerSecond > float64(^uint64(0)) {
-		return 0, storage.ErrForwardingInvalid
+	return limiterSpeedBytes(speedMbps), nil
+}
+
+func validSpeedLimitMbps(mbps float64) bool {
+	return mbps >= 0 && mbps*125000 < float64(math.MaxInt64)
+}
+
+func limiterSpeedBytes(mbps float64) uint64 {
+	if !(mbps > 0) {
+		return 0
 	}
-	return uint64(math.Round(bytesPerSecond)), nil
+	rate := math.Round(mbps * 125000)
+	if rate >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return uint64(max(1, rate))
 }
 
 func requireForwardingSpeedCapability(ctx context.Context, repo *storage.TrafficRepository, pusher *LimiterConfigPusher, tunnelID int64, speedMbps float64) error {
@@ -754,10 +765,7 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 			// unlimited legacy rule during that window.
 			continue
 		}
-		var speedBytes uint64
-		if speedMbps > 0 {
-			speedBytes = uint64(speedMbps * 1000000 / 8)
-		}
+		speedBytes := limiterSpeedBytes(speedMbps)
 		if hasDeletionResidual || hasDisableResidual || hasOverLimitPackageResidual || hasManagedRevocationResidual || nodeTrafficDenied ||
 			hasWireGuardCredentialResidual {
 			speedBytes = revocationResidualDenySpeedBytes
@@ -830,10 +838,7 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 		packageExpired := user.AuthorizationMode == storage.AuthorizationModePackage && !packageAssignmentActive(*user, now)
 		nodeTrafficDenied := (!packageExpired && pkg != nil && (pkgQuotaByUser[sa.Username].NodeModuleOver || pkgQuotaByUser[sa.Username].SubscribeNodeDenied[ref.NodeID])) ||
 			userNodeTrafficExceeded(user, pkg, nodeTrafficUsage[sa.Username], ref.NodeID)
-		var speedBytes uint64
-		if speedMbps > 0 {
-			speedBytes = uint64(speedMbps * 1000000 / 8)
-		}
+		speedBytes := limiterSpeedBytes(speedMbps)
 		// A routed client that is being revoked (or belongs to a disabled/deleting
 		// account) must remain explicitly denied until the remote rule and client
 		// removal are acknowledged. The row is intentionally still returned by

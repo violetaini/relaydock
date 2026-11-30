@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"time"
 
@@ -119,6 +120,16 @@ func (l *SubscriptionRateLimiter) Allow(ip string) bool {
 		return false
 	}
 	return true
+}
+
+func (l *SubscriptionRateLimiter) LimitDownloads(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && !l.Allow(GetClientIP(r)) {
+			http.Error(w, "请求过于频繁，请稍后再试", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // StartCleanup 定期清理过期 IP 记录,避免 map 无限增长。

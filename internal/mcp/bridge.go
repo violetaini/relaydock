@@ -45,7 +45,7 @@ func (b *bridge) call(ctx context.Context, method, path string, body any) (int, 
 	} else {
 		reader = bytes.NewReader(nil)
 	}
-	req := httptest.NewRequest(method, path, reader)
+	req := httptest.NewRequest(method, path, reader).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	if tok := tokenFromCtx(ctx); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)

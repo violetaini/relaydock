@@ -129,6 +129,29 @@ func TestImportedNodeCannotGainRelayAndManagedEndpointEditKeepsOwnership(t *test
 	}
 }
 
+func TestNodePolicyUpdateRetainsEnabledWithoutAgentAcknowledgement(t *testing.T) {
+	ctx := auth.ContextWithUsername(context.Background(), "admin")
+	repo := newManagedSecurityTestRepo(t)
+	createManagedSecurityTestUser(t, repo, "admin", storage.RoleAdmin)
+	node, err := repo.CreateNode(ctx, storage.Node{Username: "admin", NodeName: "edge", Protocol: "vless",
+		ClashConfig:    `{"name":"edge","type":"vless","server":"edge.example.test","port":443}`,
+		OriginalServer: "edge-1", InboundTag: "test", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &nodesHandler{repo: repo, yamlSyncManager: NewYAMLSyncManager(t.TempDir(), repo)}
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/nodes/"+fmt.Sprint(node.ID), strings.NewReader(`{"outbound_policy":{"block_cn_ip":true}}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	h.handleUpdate(rec, req, fmt.Sprint(node.ID))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "outbound_policy_warning") {
+		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+	}
+	stored, err := repo.GetNodeByID(ctx, node.ID)
+	if err != nil || !stored.Enabled || stored.OutboundPolicy == nil || !stored.OutboundPolicy.BlockCNIP {
+		t.Fatalf("stored node does not preserve state and requested policy: %v", err)
+	}
+}
+
 func TestApplyUserCredentialsFailsClosed(t *testing.T) {
 	managed := storage.Node{Protocol: "vless", OriginalServer: "edge-1", InboundTag: "vless-in"}
 	adminProxy := map[string]any{"uuid": "admin-uuid", "flow": "xtls-rprx-vision"}

@@ -2,10 +2,49 @@ package handler
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/violetaini/relaydock/internal/storage"
 )
+
+func TestOutboundPolicyBlocksPrecedeCatchAllAndKeepAPIFirst(t *testing.T) {
+	rules := []interface{}{
+		map[string]interface{}{"marktag": "pkg-policy:1:0:force-ipv4", "outboundTag": "IPv4"},
+		map[string]interface{}{"marktag": "api-route", "outboundTag": "api"},
+		map[string]interface{}{"marktag": "node-policy:in-hk:block-cn", "outboundTag": "blocked"},
+		map[string]interface{}{"marktag": "server-block", "outboundTag": "blocked", "ip": []string{"geoip:cn"}},
+		map[string]interface{}{"marktag": "custom", "outboundTag": "direct"},
+	}
+	prioritizeOutboundBlocks(rules, "blocked")
+	want := []string{"api-route", "node-policy:in-hk:block-cn", "server-block", "pkg-policy:1:0:force-ipv4", "custom"}
+	for i, mark := range want {
+		if got := rules[i].(map[string]interface{})["marktag"]; got != mark {
+			t.Fatalf("rule %d = %s, want %s", i, got, mark)
+		}
+	}
+}
+
+func TestOutboundPolicyMarkScopeDoesNotMatchNeighborInbound(t *testing.T) {
+	if matchesNodePolicyMark("node-policy:a:b:block-cn", nodePolicyPrefix("a")) {
+		t.Fatal("node policy matched a different inbound")
+	}
+	if scope, ok := selfPolicyMarkScope("pkg-self-policy:12:a:b:0:block-cn"); !ok || scope != packageSelfPolicyPrefixForNode(12, "a:b") {
+		t.Fatalf("incorrect package self-node scope %q", scope)
+	}
+}
+
+func TestPositiveFractionalLimitsNeverBecomeUnlimited(t *testing.T) {
+	if got := limiterSpeedBytes(0.000001); got != 1 {
+		t.Fatalf("positive speed produced %d bytes/sec", got)
+	}
+	if got := quotaGBToBytes(1e-12); got != 1 || !trafficLimitExceeded(1, got) {
+		t.Fatalf("positive quota produced %d bytes", got)
+	}
+	if _, err := forwardingSpeedBytes(math.MaxFloat64); err == nil {
+		t.Fatal("unrepresentable speed was accepted")
+	}
+}
 
 func TestBuildNodePolicyRules(t *testing.T) {
 	policy := &storage.OutboundPolicy{

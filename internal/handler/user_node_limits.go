@@ -55,9 +55,9 @@ func NewUserNodeLimitsHandler(repo *storage.TrafficRepository, pusher *LimiterCo
 		}
 
 		// 校验:不允许负数
-		for _, v := range body.NodeSpeedOverrides {
-			if v < 0 {
-				writeError(w, http.StatusBadRequest, errors.New("node_speed_overrides 不能为负"))
+		for id, v := range body.NodeSpeedOverrides {
+			if id <= 0 || !validSpeedLimitMbps(v) {
+				writeError(w, http.StatusBadRequest, errors.New("node_speed_overrides 必须使用有效节点 ID 和可表示的非负 Mbps 值"))
 				return
 			}
 		}

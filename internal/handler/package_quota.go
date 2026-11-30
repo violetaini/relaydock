@@ -147,7 +147,7 @@ func evaluatePackageQuotaUsage(ctx context.Context, repo *storage.TrafficReposit
 			}
 			state.SubscribeUsedByID[subID] = used
 			if limitGB := pkg.SubscribeTrafficLimits[subID]; limitGB > 0 && !math.IsNaN(limitGB) && !math.IsInf(limitGB, 0) {
-				limitBytes := int64(math.Round(limitGB * 1024 * 1024 * 1024))
+				limitBytes := quotaGBToBytes(limitGB)
 				if trafficLimitExceeded(used, limitBytes) {
 					state.SubscribeOver[subID] = true
 					for _, nid := range nids {

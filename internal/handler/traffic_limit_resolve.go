@@ -1,6 +1,21 @@
 package handler
 
-import "github.com/violetaini/relaydock/internal/storage"
+import (
+	"math"
+
+	"github.com/violetaini/relaydock/internal/storage"
+)
+
+func quotaGBToBytes(gb float64) int64 {
+	if !(gb > 0) {
+		return 0
+	}
+	n := math.Round(gb * userTrafficLimitBytesPerGB)
+	if n >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(max(1, n))
+}
 
 // resolveTrafficLimitBytes retains the old call shape while aggregate traffic
 // is retired. Fixed nodes, managed servers, and forwarding grants each enforce

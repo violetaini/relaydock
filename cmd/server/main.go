@@ -378,6 +378,11 @@ func main() {
 	// 从 system_settings 读 3 个安全限流器的自定义阈值(KV 缺失 → fallback hardcoded 默认值)。
 	// 同一份配置后面给 brute_force + subscription_rate 构造时复用。
 	secCfg := handler.LoadSecuritySettings(context.Background(), repo)
+	subRateLimiter := handler.NewSubscriptionRateLimiterWithConfig(
+		secCfg.SubRateEnabled, secCfg.SubRateLimit, secCfg.SubRateWindowMinutes,
+	)
+	subRateLimiter.SetSkipLocalIP(secCfg.SkipLocalIP)
+	go subRateLimiter.StartCleanup(context.Background())
 	loginRateLimiter := handler.NewLoginRateLimiterWithConfig(
 		secCfg.LoginRateMaxAttempts, secCfg.LoginRateWindowMinutes, secCfg.LoginRateLockMinutes,
 	)
@@ -489,7 +494,7 @@ func main() {
 	mux.Handle("/api/user/proxy-provider-configs", auth.RequireToken(tokenStore, userRepo, handler.NewProxyProviderConfigsHandler(repo)))
 	mux.Handle("/api/user/proxy-provider-configs/rotate", auth.RequireToken(tokenStore, userRepo, handler.NewProxyProviderTokenRotateHandler(repo)))
 	// Mihomo 通过独立、可撤销的 Authorization 凭据拉取规范化节点内容。
-	mux.Handle("/api/proxy-provider/", handler.NewProxyProviderContentHandler(repo))
+	mux.Handle("/api/proxy-provider/", subRateLimiter.LimitDownloads(handler.NewProxyProviderContentHandler(repo)))
 	// 每用户 API 令牌(供 MCP / 程序化访问);明文仅创建时返回一次
 	mux.Handle("/api/user/api-tokens", auth.RequireToken(tokenStore, userRepo, handler.NewUserAPITokensHandler(repo)))
 	mux.Handle("/api/user/api-tokens/", auth.RequireToken(tokenStore, userRepo, handler.NewUserAPITokensHandler(repo)))
@@ -516,10 +521,10 @@ func main() {
 		}
 		auth.RequireToken(tokenStore, userRepo, packageSubscribeHandler).ServeHTTP(w, r)
 	})
-	mux.Handle("/api/user/package-subscribe", packageSubWrapper)
+	mux.Handle("/api/user/package-subscribe", subRateLimiter.LimitDownloads(packageSubWrapper))
 	mux.Handle("/api/dns/resolve", auth.RequireToken(tokenStore, userRepo, handler.NewDNSHandler()))
 	mux.Handle("/api/subscribe-files", auth.RequireToken(tokenStore, userRepo, handler.NewSubscribeFilesListHandler(repo)))
-	mux.Handle("/api/clash/subscribe", handler.NewSubscriptionEndpoint(tokenStore, repo, subscribeDir))
+	mux.Handle("/api/clash/subscribe", subRateLimiter.LimitDownloads(handler.NewSubscriptionEndpoint(tokenStore, repo, subscribeDir)))
 
 	// Legacy local-Xray endpoints control one process-wide API and are admin-only.
 	xrayHandler := handler.NewXrayHandler(repo)
@@ -1350,11 +1355,6 @@ func main() {
 		secCfg.BruteForceWindowMinutes, secCfg.BruteForceBlockMinutes,
 	)
 	bruteForceProtector.SetSkipLocalIP(secCfg.SkipLocalIP)
-	subRateLimiter := handler.NewSubscriptionRateLimiterWithConfig(
-		secCfg.SubRateEnabled, secCfg.SubRateLimit, secCfg.SubRateWindowMinutes,
-	)
-	subRateLimiter.SetSkipLocalIP(secCfg.SkipLocalIP)
-	go subRateLimiter.StartCleanup(context.Background())
 	webUI := web.Handler()
 	if webRoot := strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT")); webRoot != "" {
 		logger.Info("已配置外部前端目录，目录不可用时自动回退内嵌页面", "path", webRoot)

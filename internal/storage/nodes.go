@@ -1700,11 +1700,6 @@ func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, s
 		return
 	}
 	pkg.OutboundPolicy = decodeOutboundPolicy(policyJSON)
-	if pkg.OutboundPolicy == nil && pkg.BlockCNIP {
-		pkg.OutboundPolicy = &OutboundPolicy{BlockCNIP: true}
-	} else if pkg.OutboundPolicy != nil && pkg.BlockCNIP && !pkg.OutboundPolicy.BlockCNIP {
-		pkg.OutboundPolicy.BlockCNIP = true
-	}
 	if strings.TrimSpace(scopeMode) == "selected" {
 		pkg.OutboundScopeMode = "selected"
 	} else {
@@ -1718,6 +1713,12 @@ func populatePackageOutbound(pkg *Package, policyJSON, scopeMode, nodeIDsJSON, s
 	}
 	if strings.TrimSpace(policiesJSON) != "" && strings.TrimSpace(policiesJSON) != "[]" && strings.TrimSpace(policiesJSON) != "null" {
 		_ = json.Unmarshal([]byte(policiesJSON), &pkg.OutboundPolicies)
+	}
+	if len(pkg.OutboundPolicies) == 0 && pkg.BlockCNIP {
+		if pkg.OutboundPolicy == nil {
+			pkg.OutboundPolicy = &OutboundPolicy{}
+		}
+		pkg.OutboundPolicy.BlockCNIP = true
 	}
 }
 
@@ -1736,7 +1737,7 @@ func encodePackageOutbound(pkg Package) (policyJSON, scopeMode, nodeIDsJSON, ser
 	eff := pkg.EffectiveOutboundPolicy()
 	if eff != nil {
 		policyJSON = encodeOutboundPolicy(eff)
-		if eff.BlockCNIP {
+		if len(pkg.OutboundPolicies) == 0 && eff.BlockCNIP {
 			blockCNIP = 1
 		}
 	}
@@ -1765,7 +1766,7 @@ func (r *TrafficRepository) ListActiveUsernamesByPackageID(ctx context.Context, 
 	if r == nil || r.db == nil {
 		return nil, errors.New("traffic repository not initialized")
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT username FROM users WHERE package_id = ? AND is_active = 1`, packageID)
+	rows, err := r.db.QueryContext(ctx, `SELECT username FROM users WHERE package_id = ? AND is_active = 1 AND authorization_mode = ?`, packageID, AuthorizationModePackage)
 	if err != nil {
 		return nil, fmt.Errorf("list active usernames by package: %w", err)
 	}
