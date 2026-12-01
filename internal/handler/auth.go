@@ -133,6 +133,16 @@ func NewLoginHandler(manager *auth.Manager, tokens *auth.TokenStore, repo *stora
 			return
 		}
 
+		if repo != nil && repo.GetUserSSOOnly(r.Context(), username) {
+			if identities, ierr := repo.GetUserOAuthIdentities(r.Context(), username); ierr == nil && len(identities) > 0 {
+				if rateLimiter != nil {
+					rateLimiter.Release(clientIP, username)
+				}
+				writeError(w, http.StatusForbidden, errors.New("该账号已关闭账密登录，请使用绑定的第三方快捷登录（SSO）"))
+				return
+			}
+		}
+
 		var (
 			user           storage.User
 			twoFactorToken string

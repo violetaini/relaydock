@@ -1035,6 +1035,7 @@ func main() {
 	mux.Handle("/api/user/oauth/identities", auth.RequireToken(tokenStore, userRepo, http.HandlerFunc(oauthHandler.GetUserIdentities)))
 	mux.Handle("/api/user/oauth/prepare-bind", auth.RequireToken(tokenStore, userRepo, http.HandlerFunc(oauthHandler.PrepareBind)))
 	mux.Handle("/api/user/oauth/unbind", auth.RequireToken(tokenStore, userRepo, http.HandlerFunc(oauthHandler.UnbindUserIdentity)))
+	mux.Handle("/api/user/oauth/login-policy", auth.RequireToken(tokenStore, userRepo, http.HandlerFunc(oauthHandler.UserLoginPolicy)))
 	mux.Handle("/api/admin/system-settings/api-token", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(systemSettingsHandler.GetAPIToken)))
 	mux.Handle("/api/admin/system-settings/api-token/regenerate", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(systemSettingsHandler.RegenerateAPIToken)))
 	mux.Handle("/api/admin/system-settings/master-url", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

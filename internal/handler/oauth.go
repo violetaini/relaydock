@@ -409,12 +409,69 @@ func (h *OAuthHandler) UnbindUserIdentity(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if h.repo.GetUserSSOOnly(r.Context(), username) {
+		identities, err := h.repo.GetUserOAuthIdentities(r.Context(), username)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to verify bound identities: "+err.Error())
+			return
+		}
+		if len(identities) <= 1 {
+			writeJSONError(w, http.StatusBadRequest, "已开启仅限第三方登录，请先恢复账密登录或绑定其他第三方账号后再解绑")
+			return
+		}
+	}
+
 	if err := h.repo.UnbindOAuthIdentity(r.Context(), username, provider); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to unbind: "+err.Error())
 		return
 	}
 
 	respondJSON(w, http.StatusOK, map[string]string{"status": "unbound"})
+}
+
+// UserLoginPolicy 读取或更新当前用户的“仅允许 SSO 等三方登录（关闭账密登录）”策略。
+func (h *OAuthHandler) UserLoginPolicy(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	if username == "" {
+		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	identities, err := h.repo.GetUserOAuthIdentities(r.Context(), username)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to fetch identities: "+err.Error())
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		respondJSON(w, http.StatusOK, map[string]any{
+			"sso_only_login": h.repo.GetUserSSOOnly(r.Context(), username) && len(identities) > 0,
+			"bound_count":    len(identities),
+		})
+	case http.MethodPut:
+		var req struct {
+			SSOOnlyLogin bool `json:"sso_only_login"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+			return
+		}
+		if req.SSOOnlyLogin && len(identities) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "请先绑定至少一个第三方快捷登录（SSO）账号后再关闭账密登录")
+			return
+		}
+		if err := h.repo.SetUserSSOOnly(r.Context(), username, req.SSOOnlyLogin); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to update login policy: "+err.Error())
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"sso_only_login": req.SSOOnlyLogin,
+			"bound_count":    len(identities),
+		})
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // PrepareBind 为已登录用户生成绑定第三方的跳转地址并设置防 CSRF Cookie

@@ -157,6 +157,34 @@ func (r *TrafficRepository) UnbindOAuthIdentity(ctx context.Context, username, p
 	return err
 }
 
+func userSSOOnlySettingKey(username string) string {
+	return "user_sso_only:" + strings.ToLower(strings.TrimSpace(username))
+}
+
+// GetUserSSOOnly 返回用户是否开启了“关闭账密登录、仅允许 SSO 等三方登录”。
+func (r *TrafficRepository) GetUserSSOOnly(ctx context.Context, username string) bool {
+	if r == nil || r.db == nil || strings.TrimSpace(username) == "" {
+		return false
+	}
+	v, err := r.GetSystemSetting(ctx, userSSOOnlySettingKey(username))
+	return err == nil && (v == "1" || strings.EqualFold(v, "true"))
+}
+
+// SetUserSSOOnly 设置用户是否仅允许第三方登录（关闭账密登录）。
+func (r *TrafficRepository) SetUserSSOOnly(ctx context.Context, username string, enabled bool) error {
+	if r == nil || r.db == nil {
+		return errors.New("traffic repository not initialized")
+	}
+	if strings.TrimSpace(username) == "" {
+		return errors.New("username is required")
+	}
+	val := "0"
+	if enabled {
+		val = "1"
+	}
+	return r.SetSystemSetting(ctx, userSSOOnlySettingKey(username), val)
+}
+
 // GetUserByEmail 根据邮箱地址反查用户记录（用于第三方登录自动关联）。
 func (r *TrafficRepository) GetUserByEmail(ctx context.Context, email string) (User, error) {
 	var user User

@@ -825,3 +825,77 @@ type roundTripFunc func(req *http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
+
+func TestUserLoginPolicy_SSOOnlyAndAntiLockout(t *testing.T) {
+	h, repo, tokenStore := setupTestOAuthEnv(t)
+	ctx := context.Background()
+
+	hash, _ := bcrypt.GenerateFromPassword([]byte("SecretPass123!"), bcrypt.MinCost)
+	if err := repo.CreateUser(ctx, "sso_user", "sso@example.com", "SSO User", string(hash), storage.RoleUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	authMgr, err := auth.NewManager(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginHandler := NewLoginHandler(authMgr, tokenStore, repo, nil, nil, nil)
+
+	// 1. 未绑定 SSO 时不允许开启仅限第三方登录
+	reqEnableNoBind := httptest.NewRequest(http.MethodPut, "/api/user/oauth/login-policy", strings.NewReader(`{"sso_only_login":true}`))
+	reqEnableNoBind = reqEnableNoBind.WithContext(auth.ContextWithUsername(reqEnableNoBind.Context(), "sso_user"))
+	recEnableNoBind := httptest.NewRecorder()
+	h.UserLoginPolicy(recEnableNoBind, reqEnableNoBind)
+	if recEnableNoBind.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabling SSO-only without bound identity, got %d (%s)", recEnableNoBind.Code, recEnableNoBind.Body.String())
+	}
+
+	// 2. 绑定一个 OAuth 账号后，成功开启仅限第三方登录
+	if err := repo.BindOAuthIdentity(ctx, &storage.UserOAuthIdentity{
+		Username: "sso_user",
+		Provider: "github",
+		OAuthID:  "gh_999",
+		Email:    "sso@example.com",
+		Name:     "SSO User",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reqEnable := httptest.NewRequest(http.MethodPut, "/api/user/oauth/login-policy", strings.NewReader(`{"sso_only_login":true}`))
+	reqEnable = reqEnable.WithContext(auth.ContextWithUsername(reqEnable.Context(), "sso_user"))
+	recEnable := httptest.NewRecorder()
+	h.UserLoginPolicy(recEnable, reqEnable)
+	if recEnable.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling SSO-only, got %d (%s)", recEnable.Code, recEnable.Body.String())
+	}
+
+	// 3. 开启后账密登录必须返回 403 拒绝
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"sso_user","password":"SecretPass123!"}`))
+	loginRec := httptest.NewRecorder()
+	loginHandler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for password login when SSO-only enabled, got %d (%s)", loginRec.Code, loginRec.Body.String())
+	}
+
+	// 4. 开启期间禁止解绑最后一个第三方账号
+	unbindReq := httptest.NewRequest(http.MethodPost, "/api/user/oauth/unbind", strings.NewReader(`{"provider":"github"}`))
+	unbindReq = unbindReq.WithContext(auth.ContextWithUsername(unbindReq.Context(), "sso_user"))
+	unbindRec := httptest.NewRecorder()
+	h.UnbindUserIdentity(unbindRec, unbindReq)
+	if unbindRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 unbinding last OAuth identity while SSO-only enabled, got %d (%s)", unbindRec.Code, unbindRec.Body.String())
+	}
+
+	// 5. 关闭仅限第三方登录后，账密登录恢复正常
+	reqDisable := httptest.NewRequest(http.MethodPut, "/api/user/oauth/login-policy", strings.NewReader(`{"sso_only_login":false}`))
+	reqDisable = reqDisable.WithContext(auth.ContextWithUsername(reqDisable.Context(), "sso_user"))
+	recDisable := httptest.NewRecorder()
+	h.UserLoginPolicy(recDisable, reqDisable)
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling SSO-only, got %d", recDisable.Code)
+	}
+	loginReq2 := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"sso_user","password":"SecretPass123!"}`))
+	loginRec2 := httptest.NewRecorder()
+	loginHandler.ServeHTTP(loginRec2, loginReq2)
+	if loginRec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for password login after disabling SSO-only, got %d (%s)", loginRec2.Code, loginRec2.Body.String())
+	}
+}
