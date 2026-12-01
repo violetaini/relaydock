@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -9,36 +11,14 @@ import (
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
-type notifyConfigResponse struct {
-	NotifyEnabled             bool   `json:"notify_enabled"`
-	TelegramBotToken          string `json:"telegram_bot_token"`
-	TelegramChatID            string `json:"telegram_chat_id"`
-	NotifyLogin               bool   `json:"notify_login"`
-	NotifySubscribeFetch      bool   `json:"notify_subscribe_fetch"`
-	NotifyDailyTraffic        bool   `json:"notify_daily_traffic"`
-	NotifyServerOffline       bool   `json:"notify_server_offline"`
-	NotifyServerOnline        bool   `json:"notify_server_online"`
-	NotifyTrafficThreshold    bool   `json:"notify_traffic_threshold"`
-	NotifyDailyTrafficTime    string `json:"notify_daily_traffic_time"`
-	NotifyTrafficThresholdPct int    `json:"notify_traffic_threshold_percent"`
-	// Phase 2 新增 9 个通知开关 + 2 个参数
-	NotifyTrafficThreshold80      bool `json:"notify_traffic_threshold_80"`
-	NotifyOverLimit               bool `json:"notify_over_limit"`
-	NotifyPackageExpiring         bool `json:"notify_package_expiring"`
-	NotifyPackageExpiringDays     int  `json:"notify_package_expiring_days"`
-	NotifyPackageExpired          bool `json:"notify_package_expired"`
-	NotifyUserRegistered          bool `json:"notify_user_registered"`
-	NotifyTelegramBound           bool `json:"notify_telegram_bound"`
-	NotifyCertResult              bool `json:"notify_cert_result"`
-	NotifyAgentLongOffline        bool `json:"notify_agent_long_offline"`
-	NotifyAgentLongOfflineMinutes int  `json:"notify_agent_long_offline_minutes"`
-	NotifyDeviceLimitExceeded     bool `json:"notify_device_limit_exceeded"`
-	// 服务器上下线通知容忍阈值(秒):离线满该秒数才发下线通知,阈值内又上线则不发(压抖动+主控重启误报)。0=关闭。
-	NotifyServerToleranceSeconds int `json:"notify_server_tolerance_seconds"`
-}
+const (
+	notifyTelegramUseUserBotKey = "notify_telegram_use_user_bot"
+	notifyEmailConfigKey        = "notify_email_config"
+)
 
-type notifyConfigRequest struct {
+type notifyConfigResponse struct {
 	NotifyEnabled                 bool   `json:"notify_enabled"`
+	TelegramUseUserBot            bool   `json:"telegram_use_user_bot"`
 	TelegramBotToken              string `json:"telegram_bot_token"`
 	TelegramChatID                string `json:"telegram_chat_id"`
 	NotifyLogin                   bool   `json:"notify_login"`
@@ -60,8 +40,36 @@ type notifyConfigRequest struct {
 	NotifyAgentLongOffline        bool   `json:"notify_agent_long_offline"`
 	NotifyAgentLongOfflineMinutes int    `json:"notify_agent_long_offline_minutes"`
 	NotifyDeviceLimitExceeded     bool   `json:"notify_device_limit_exceeded"`
-	// 指针:nil=不改;非 nil=写入(0 合法,表示关闭容忍)。
-	NotifyServerToleranceSeconds *int `json:"notify_server_tolerance_seconds"`
+	NotifyServerToleranceSeconds  int    `json:"notify_server_tolerance_seconds"`
+	notify.EmailConfig
+}
+
+type notifyConfigRequest struct {
+	NotifyEnabled                 bool   `json:"notify_enabled"`
+	TelegramUseUserBot            bool   `json:"telegram_use_user_bot"`
+	TelegramBotToken              string `json:"telegram_bot_token"`
+	TelegramChatID                string `json:"telegram_chat_id"`
+	NotifyLogin                   bool   `json:"notify_login"`
+	NotifySubscribeFetch          bool   `json:"notify_subscribe_fetch"`
+	NotifyDailyTraffic            bool   `json:"notify_daily_traffic"`
+	NotifyServerOffline           bool   `json:"notify_server_offline"`
+	NotifyServerOnline            bool   `json:"notify_server_online"`
+	NotifyTrafficThreshold        bool   `json:"notify_traffic_threshold"`
+	NotifyDailyTrafficTime        string `json:"notify_daily_traffic_time"`
+	NotifyTrafficThresholdPct     int    `json:"notify_traffic_threshold_percent"`
+	NotifyTrafficThreshold80      bool   `json:"notify_traffic_threshold_80"`
+	NotifyOverLimit               bool   `json:"notify_over_limit"`
+	NotifyPackageExpiring         bool   `json:"notify_package_expiring"`
+	NotifyPackageExpiringDays     int    `json:"notify_package_expiring_days"`
+	NotifyPackageExpired          bool   `json:"notify_package_expired"`
+	NotifyUserRegistered          bool   `json:"notify_user_registered"`
+	NotifyTelegramBound           bool   `json:"notify_telegram_bound"`
+	NotifyCertResult              bool   `json:"notify_cert_result"`
+	NotifyAgentLongOffline        bool   `json:"notify_agent_long_offline"`
+	NotifyAgentLongOfflineMinutes int    `json:"notify_agent_long_offline_minutes"`
+	NotifyDeviceLimitExceeded     bool   `json:"notify_device_limit_exceeded"`
+	NotifyServerToleranceSeconds  *int   `json:"notify_server_tolerance_seconds"`
+	notify.EmailConfig
 }
 
 type NotifyConfigHandler struct {
@@ -70,6 +78,94 @@ type NotifyConfigHandler struct {
 
 func NewNotifyConfigHandler(repo *storage.TrafficRepository) *NotifyConfigHandler {
 	return &NotifyConfigHandler{repo: repo}
+}
+
+func maskNotifySecret(secret string) string {
+	if len(secret) > 4 {
+		return strings.Repeat("*", len(secret)-4) + secret[len(secret)-4:]
+	}
+	return secret
+}
+
+func loadTelegramUseUserBot(ctx context.Context, repo *storage.TrafficRepository) bool {
+	if repo == nil {
+		return false
+	}
+	v, err := repo.GetSystemSetting(ctx, notifyTelegramUseUserBotKey)
+	return err == nil && (v == "1" || strings.EqualFold(v, "true"))
+}
+
+func loadNotifyEmailConfig(ctx context.Context, repo *storage.TrafficRepository) notify.EmailConfig {
+	cfg := notify.EmailConfig{
+		Provider:      "smtp",
+		SMTPSecurity:  "starttls",
+		SMTPPort:      587,
+		MailgunRegion: "us",
+	}
+	if repo == nil {
+		return cfg
+	}
+	raw, err := repo.GetSystemSetting(ctx, notifyEmailConfigKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return cfg
+	}
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	cfg.Provider = notify.NormalizeEmailProvider(cfg.Provider)
+	cfg.SMTPSecurity = notify.NormalizeSMTPSecurity(cfg.SMTPSecurity)
+	if cfg.MailgunRegion == "" {
+		cfg.MailgunRegion = "us"
+	}
+	return cfg
+}
+
+// BuildRuntimeNotifyConfig loads full notification config including shared user TG Bot token and email channel.
+func BuildRuntimeNotifyConfig(ctx context.Context, repo *storage.TrafficRepository, sysCfg storage.SystemConfig) notify.Config {
+	useUserBot := loadTelegramUseUserBot(ctx, repo)
+	botToken := sysCfg.TelegramBotToken
+	if useUserBot && repo != nil {
+		if sharedToken, err := repo.GetSystemSetting(ctx, "tgbot_token"); err == nil {
+			botToken = strings.TrimSpace(sharedToken)
+		}
+	}
+	return notify.Config{
+		Enabled:                   sysCfg.NotifyEnabled,
+		TelegramUseUserBot:        useUserBot,
+		BotToken:                  botToken,
+		ChatID:                    sysCfg.TelegramChatID,
+		Email:                     loadNotifyEmailConfig(ctx, repo),
+		NotifyLogin:               sysCfg.NotifyLogin,
+		NotifySubscribeFetch:      sysCfg.NotifySubscribeFetch,
+		NotifyDailyTraffic:        sysCfg.NotifyDailyTraffic,
+		NotifyServerOffline:       sysCfg.NotifyServerOffline,
+		NotifyServerOnline:        sysCfg.NotifyServerOnline,
+		NotifyTrafficThreshold:    sysCfg.NotifyTrafficThreshold,
+		DailyTrafficTime:          sysCfg.NotifyDailyTrafficTime,
+		TrafficThresholdPercent:   sysCfg.NotifyTrafficThresholdPercent,
+		NotifyTrafficThreshold80:  sysCfg.NotifyTrafficThreshold80,
+		NotifyOverLimit:           sysCfg.NotifyOverLimit,
+		NotifyPackageExpiring:     sysCfg.NotifyPackageExpiring,
+		PackageExpiringDaysAhead:  sysCfg.NotifyPackageExpiringDays,
+		NotifyPackageExpired:      sysCfg.NotifyPackageExpired,
+		NotifyUserRegistered:      sysCfg.NotifyUserRegistered,
+		NotifyTelegramBound:       sysCfg.NotifyTelegramBound,
+		NotifyCertResult:          sysCfg.NotifyCertResult,
+		NotifyAgentLongOffline:    sysCfg.NotifyAgentLongOffline,
+		AgentLongOfflineMinutes:   sysCfg.NotifyAgentLongOfflineMinutes,
+		NotifyDeviceLimitExceeded: sysCfg.NotifyDeviceLimitExceeded,
+	}
+}
+
+func syncNotifierUserBotToken(token string) {
+	n := GetNotifier()
+	if n == nil {
+		return
+	}
+	cfg := n.GetConfig()
+	if !cfg.TelegramUseUserBot {
+		return
+	}
+	cfg.BotToken = strings.TrimSpace(token)
+	n.UpdateConfig(cfg)
 }
 
 func (h *NotifyConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -95,15 +191,15 @@ func (h *NotifyConfigHandler) handleGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	maskedToken := sysCfg.TelegramBotToken
-	if len(maskedToken) > 4 {
-		maskedToken = strings.Repeat("*", len(maskedToken)-4) + maskedToken[len(maskedToken)-4:]
-	}
+	emailCfg := loadNotifyEmailConfig(r.Context(), h.repo)
+	emailCfg.SMTPPassword = maskNotifySecret(emailCfg.SMTPPassword)
+	emailCfg.APIKey = maskNotifySecret(emailCfg.APIKey)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(notifyConfigResponse{
 		NotifyEnabled:                 sysCfg.NotifyEnabled,
-		TelegramBotToken:              maskedToken,
+		TelegramUseUserBot:            loadTelegramUseUserBot(r.Context(), h.repo),
+		TelegramBotToken:              maskNotifySecret(sysCfg.TelegramBotToken),
 		TelegramChatID:                sysCfg.TelegramChatID,
 		NotifyLogin:                   sysCfg.NotifyLogin,
 		NotifySubscribeFetch:          sysCfg.NotifySubscribeFetch,
@@ -125,6 +221,7 @@ func (h *NotifyConfigHandler) handleGet(w http.ResponseWriter, r *http.Request) 
 		NotifyAgentLongOfflineMinutes: sysCfg.NotifyAgentLongOfflineMinutes,
 		NotifyDeviceLimitExceeded:     sysCfg.NotifyDeviceLimitExceeded,
 		NotifyServerToleranceSeconds:  h.repo.GetServerNotifyToleranceSeconds(r.Context()),
+		EmailConfig:                   emailCfg,
 	})
 }
 
@@ -160,7 +257,6 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 		sysCfg.NotifyTrafficThresholdPercent = req.NotifyTrafficThresholdPct
 	}
 
-	// Phase 2 新增 9 个开关 + 2 个参数
 	sysCfg.NotifyTrafficThreshold80 = req.NotifyTrafficThreshold80
 	sysCfg.NotifyOverLimit = req.NotifyOverLimit
 	sysCfg.NotifyPackageExpiring = req.NotifyPackageExpiring
@@ -182,8 +278,38 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 上下线通知容忍阈值单独存在 system_settings(与其它 notify 开关的 system_config 列解耦)。
-	// 指针非 nil 才写(0 合法=关闭)。
+	useUserBotVal := "0"
+	if req.TelegramUseUserBot {
+		useUserBotVal = "1"
+	}
+	if err := h.repo.SetSystemSetting(r.Context(), notifyTelegramUseUserBotKey, useUserBotVal); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	existingEmail := loadNotifyEmailConfig(r.Context(), h.repo)
+	nextEmail := req.EmailConfig
+	nextEmail.Provider = notify.NormalizeEmailProvider(nextEmail.Provider)
+	nextEmail.SMTPSecurity = notify.NormalizeSMTPSecurity(nextEmail.SMTPSecurity)
+	if nextEmail.MailgunRegion == "" {
+		nextEmail.MailgunRegion = "us"
+	}
+	if nextEmail.SMTPPassword == "" || strings.Contains(nextEmail.SMTPPassword, "*") {
+		if strings.Contains(nextEmail.SMTPPassword, "*") {
+			nextEmail.SMTPPassword = existingEmail.SMTPPassword
+		}
+	}
+	if strings.Contains(nextEmail.APIKey, "*") {
+		nextEmail.APIKey = existingEmail.APIKey
+	}
+	if encodedEmail, err := json.Marshal(nextEmail); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	} else if err := h.repo.SetSystemSetting(r.Context(), notifyEmailConfigKey, string(encodedEmail)); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
 	if req.NotifyServerToleranceSeconds != nil {
 		if err := h.repo.SetServerNotifyToleranceSeconds(r.Context(), *req.NotifyServerToleranceSeconds); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -192,30 +318,7 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 	}
 
 	if n := GetNotifier(); n != nil {
-		n.UpdateConfig(notify.Config{
-			Enabled:                   sysCfg.NotifyEnabled,
-			BotToken:                  sysCfg.TelegramBotToken,
-			ChatID:                    sysCfg.TelegramChatID,
-			NotifyLogin:               sysCfg.NotifyLogin,
-			NotifySubscribeFetch:      sysCfg.NotifySubscribeFetch,
-			NotifyDailyTraffic:        sysCfg.NotifyDailyTraffic,
-			NotifyServerOffline:       sysCfg.NotifyServerOffline,
-			NotifyServerOnline:        sysCfg.NotifyServerOnline,
-			NotifyTrafficThreshold:    sysCfg.NotifyTrafficThreshold,
-			DailyTrafficTime:          sysCfg.NotifyDailyTrafficTime,
-			TrafficThresholdPercent:   sysCfg.NotifyTrafficThresholdPercent,
-			NotifyTrafficThreshold80:  sysCfg.NotifyTrafficThreshold80,
-			NotifyOverLimit:           sysCfg.NotifyOverLimit,
-			NotifyPackageExpiring:     sysCfg.NotifyPackageExpiring,
-			PackageExpiringDaysAhead:  sysCfg.NotifyPackageExpiringDays,
-			NotifyPackageExpired:      sysCfg.NotifyPackageExpired,
-			NotifyUserRegistered:      sysCfg.NotifyUserRegistered,
-			NotifyTelegramBound:       sysCfg.NotifyTelegramBound,
-			NotifyCertResult:          sysCfg.NotifyCertResult,
-			NotifyAgentLongOffline:    sysCfg.NotifyAgentLongOffline,
-			AgentLongOfflineMinutes:   sysCfg.NotifyAgentLongOfflineMinutes,
-			NotifyDeviceLimitExceeded: sysCfg.NotifyDeviceLimitExceeded,
-		})
+		n.UpdateConfig(BuildRuntimeNotifyConfig(r.Context(), h.repo, sysCfg))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -229,7 +332,19 @@ func (h *NotifyConfigHandler) handleTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := n.SendTest(r.Context()); err != nil {
+	var req struct {
+		Channel string `json:"channel"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	channel := strings.TrimSpace(req.Channel)
+	if channel == "" {
+		channel = "telegram"
+	}
+
+	if err := n.SendTestChannel(r.Context(), channel); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}

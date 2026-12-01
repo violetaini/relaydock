@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -42,15 +43,7 @@ const (
 	ReasonEventDisabled  SkipReason = "event_disabled"
 )
 
-// CheckEnabled 返回 (是否启用, 不启用原因)。
-//   - 全部配置就绪 + 该事件开关打开:(true, ReasonEnabled)
-//   - 全局关 / 缺 token / 缺 chat_id / 该事件开关 off:(false, 对应 reason)
-//
-// 上层 notifyAsync 拿 reason 做 throttled log,避免静默丢消息时用户无法排查。
-func (n *Notifier) CheckEnabled(eventType EventType) (bool, SkipReason) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-
+func (n *Notifier) telegramReadyLocked() (bool, SkipReason) {
 	if !n.cfg.Enabled {
 		return false, ReasonGlobalDisabled
 	}
@@ -59,6 +52,23 @@ func (n *Notifier) CheckEnabled(eventType EventType) (bool, SkipReason) {
 	}
 	if n.cfg.ChatID == "" {
 		return false, ReasonChatIDEmpty
+	}
+	return true, ReasonEnabled
+}
+
+// CheckEnabled 返回 (是否启用, 不启用原因)。
+//   - 至少一个通知渠道(Telegram 或邮件)配置就绪 + 该事件开关打开:(true, ReasonEnabled)
+//   - 全部渠道均未启用或缺少必要配置 / 该事件开关 off:(false, 对应 reason)
+//
+// 上层 notifyAsync 拿 reason 做 throttled log,避免静默丢消息时用户无法排查。
+func (n *Notifier) CheckEnabled(eventType EventType) (bool, SkipReason) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	tgOK, tgReason := n.telegramReadyLocked()
+	emailOK := n.cfg.Email.Ready()
+	if !tgOK && !emailOK {
+		return false, tgReason
 	}
 
 	var on bool
@@ -106,17 +116,38 @@ func (n *Notifier) Send(ctx context.Context, event Event) error {
 	if ok, _ := n.CheckEnabled(event.Type); !ok {
 		return nil
 	}
-	// 串行进入 telegram 发送 — 防止多个 go n.Send 并发跑时 HTTP 顺序乱掉(下/上线倒序的根因)
+	// 串行进入发送 — 防止多个 go n.Send 并发跑时 HTTP 顺序乱掉(下/上线倒序的根因)
 	n.sendMu.Lock()
 	defer n.sendMu.Unlock()
 
 	cfg := n.GetConfig()
-	text := fmt.Sprintf("*%s*\n%s", event.Title, event.Message)
-	return sendTelegram(ctx, cfg.BotToken, cfg.ChatID, text)
+	var errs []string
+	if cfg.Enabled && cfg.BotToken != "" && cfg.ChatID != "" {
+		text := fmt.Sprintf("*%s*\n%s", event.Title, event.Message)
+		if err := sendTelegram(ctx, cfg.BotToken, cfg.ChatID, text); err != nil {
+			errs = append(errs, "telegram: "+err.Error())
+		}
+	}
+	if cfg.Email.Ready() {
+		if err := sendEmail(ctx, cfg.Email, event.Title, event.Message); err != nil {
+			errs = append(errs, "email: "+err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func (n *Notifier) SendTest(ctx context.Context) error {
+	return n.SendTestChannel(ctx, "telegram")
+}
+
+func (n *Notifier) SendTestChannel(ctx context.Context, channel string) error {
 	cfg := n.GetConfig()
+	if strings.EqualFold(strings.TrimSpace(channel), "email") {
+		return sendEmail(ctx, cfg.Email, "测试通知", "RelayDock 邮件通知配置成功 ✓")
+	}
 	if cfg.BotToken == "" || cfg.ChatID == "" {
 		return fmt.Errorf("bot token or chat ID is empty")
 	}

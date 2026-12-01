@@ -39,6 +39,7 @@ func (h *TGBotSettingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadGateway, err)
 			return
 		}
+		syncNotifierUserBotToken(h.manager.Load(r.Context(), true).BotToken)
 		respondJSON(w, http.StatusOK, h.manager.Load(r.Context(), false))
 	default:
 		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))

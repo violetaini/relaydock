@@ -29,7 +29,6 @@ import (
 	"github.com/violetaini/relaydock/internal/handler"
 	"github.com/violetaini/relaydock/internal/logger"
 	mcpserver "github.com/violetaini/relaydock/internal/mcp"
-	"github.com/violetaini/relaydock/internal/notify"
 	"github.com/violetaini/relaydock/internal/patches"
 	"github.com/violetaini/relaydock/internal/proxygroups"
 	"github.com/violetaini/relaydock/internal/runtimepaths"
@@ -317,30 +316,7 @@ func main() {
 
 	agentlog.SetEnabled(systemConfig.AgentLogEnabled)
 
-	handler.InitNotifier(notify.Config{
-		Enabled:                   systemConfig.NotifyEnabled,
-		BotToken:                  systemConfig.TelegramBotToken,
-		ChatID:                    systemConfig.TelegramChatID,
-		NotifyLogin:               systemConfig.NotifyLogin,
-		NotifySubscribeFetch:      systemConfig.NotifySubscribeFetch,
-		NotifyDailyTraffic:        systemConfig.NotifyDailyTraffic,
-		NotifyServerOffline:       systemConfig.NotifyServerOffline,
-		NotifyServerOnline:        systemConfig.NotifyServerOnline,
-		NotifyTrafficThreshold:    systemConfig.NotifyTrafficThreshold,
-		DailyTrafficTime:          systemConfig.NotifyDailyTrafficTime,
-		TrafficThresholdPercent:   systemConfig.NotifyTrafficThresholdPercent,
-		NotifyTrafficThreshold80:  systemConfig.NotifyTrafficThreshold80,
-		NotifyOverLimit:           systemConfig.NotifyOverLimit,
-		NotifyPackageExpiring:     systemConfig.NotifyPackageExpiring,
-		PackageExpiringDaysAhead:  systemConfig.NotifyPackageExpiringDays,
-		NotifyPackageExpired:      systemConfig.NotifyPackageExpired,
-		NotifyUserRegistered:      systemConfig.NotifyUserRegistered,
-		NotifyTelegramBound:       systemConfig.NotifyTelegramBound,
-		NotifyCertResult:          systemConfig.NotifyCertResult,
-		NotifyAgentLongOffline:    systemConfig.NotifyAgentLongOffline,
-		AgentLongOfflineMinutes:   systemConfig.NotifyAgentLongOfflineMinutes,
-		NotifyDeviceLimitExceeded: systemConfig.NotifyDeviceLimitExceeded,
-	})
+	handler.InitNotifier(handler.BuildRuntimeNotifyConfig(context.Background(), repo, systemConfig))
 
 	// Telegram Bot 和 Mini App 通过这组内部 API 复用现有用户、套餐和节点逻辑。
 	tgbotAPIHandler := handler.NewTGBotAPIHandler(repo)

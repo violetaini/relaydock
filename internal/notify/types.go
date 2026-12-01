@@ -23,10 +23,30 @@ const (
 	EventDeviceLimitExceeded EventType = "device_limit_exceeded" // 用户触发设备数超限(agent 踢最旧)
 )
 
+type EmailConfig struct {
+	Enabled       bool   `json:"email_enabled"`
+	Provider      string `json:"email_provider"` // "smtp" | "resend" | "sendgrid" | "mailgun" | "webhook"
+	FromName      string `json:"email_from_name"`
+	FromAddress   string `json:"email_from_address"`
+	To            string `json:"email_to"`
+	SMTPHost      string `json:"smtp_host"`
+	SMTPPort      int    `json:"smtp_port"`
+	SMTPSecurity  string `json:"smtp_security"` // "tls" | "starttls" | "none"
+	SMTPUsername  string `json:"smtp_username"`
+	SMTPPassword  string `json:"smtp_password"`
+	SMTPSkipTLS   bool   `json:"smtp_skip_tls_verify"`
+	APIKey        string `json:"email_api_key"`
+	APIEndpoint   string `json:"email_api_endpoint"`
+	MailgunDomain string `json:"mailgun_domain"`
+	MailgunRegion string `json:"mailgun_region"` // "us" | "eu"
+}
+
 type Config struct {
 	Enabled                 bool
+	TelegramUseUserBot      bool
 	BotToken                string
 	ChatID                  string
+	Email                   EmailConfig
 	NotifyLogin             bool
 	NotifySubscribeFetch    bool
 	NotifyDailyTraffic      bool
