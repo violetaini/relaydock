@@ -526,6 +526,7 @@ func (r *TrafficRepository) FinalizeUserDeletion(ctx context.Context, username, 
 		{name: "traffic", query: `DELETE FROM user_traffic WHERE username = ?`, args: []any{username}},
 		{name: "traffic snapshots", query: `DELETE FROM user_traffic_snapshots WHERE username = ?`, args: []any{username}},
 		{name: "owned nodes", query: `DELETE FROM nodes WHERE username = ?`, args: []any{username}},
+		{name: "SSO-only policy", query: `DELETE FROM system_settings WHERE key = ?`, args: []any{"user_sso_only:" + strings.ToLower(strings.TrimSpace(username))}},
 	}
 	for _, step := range steps {
 		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {

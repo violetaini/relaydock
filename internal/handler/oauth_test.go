@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -897,5 +898,77 @@ func TestUserLoginPolicy_SSOOnlyAndAntiLockout(t *testing.T) {
 	loginHandler.ServeHTTP(loginRec2, loginReq2)
 	if loginRec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 for password login after disabling SSO-only, got %d (%s)", loginRec2.Code, loginRec2.Body.String())
+	}
+}
+
+func TestOAuth_ExchangeRejectsNonOKUserProfile(t *testing.T) {
+	h, _, _ := setupTestOAuthEnv(t)
+	mkResp := func(code int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: code,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+	h.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(req.URL.Host, "github.com") && req.URL.Path == "/login/oauth/access_token":
+			return mkResp(http.StatusOK, `{"access_token":"gh-tok"}`), nil
+		case strings.Contains(req.URL.Host, "api.github.com") && req.URL.Path == "/user":
+			return mkResp(http.StatusUnauthorized, `{"message":"Bad credentials"}`), nil
+		case strings.Contains(req.URL.Host, "oauth2.googleapis.com") && req.URL.Path == "/token":
+			return mkResp(http.StatusOK, `{"access_token":"g-tok"}`), nil
+		case strings.Contains(req.URL.Host, "googleapis.com") && req.URL.Path == "/oauth2/v3/userinfo":
+			return mkResp(http.StatusInternalServerError, `{"error":"upstream failed"}`), nil
+		default:
+			return mkResp(http.StatusNotFound, `{}`), nil
+		}
+	})}
+	cfg := &OAuthConfig{
+		GitHubEnabled: true, GitHubClientID: "id", GitHubClientSecret: "sec",
+		GoogleEnabled: true, GoogleClientID: "gid", GoogleClientSecret: "gsec",
+	}
+	if _, err := h.exchangeGitHub(context.Background(), cfg, "code", "https://example.com/cb"); err == nil {
+		t.Fatal("expected exchangeGitHub to fail on 401 /user response")
+	}
+	if _, err := h.exchangeGoogle(context.Background(), cfg, "code", "https://example.com/cb"); err == nil {
+		t.Fatal("expected exchangeGoogle to fail on 500 /userinfo response")
+	}
+}
+
+func TestUserRenameMigratesAndDeleteCleansSSOOnlySetting(t *testing.T) {
+	repo, err := storage.NewTrafficRepository(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx := context.Background()
+
+	hash, _ := bcrypt.GenerateFromPassword([]byte("SecretPass123!"), bcrypt.MinCost)
+	if err := repo.CreateUser(ctx, "oldname", "old@example.com", "Old Name", string(hash), storage.RoleUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.BindOAuthIdentity(ctx, &storage.UserOAuthIdentity{
+		Username: "oldname", Provider: "github", OAuthID: "gh_rename", Email: "old@example.com", Name: "Old Name",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetUserSSOOnly(ctx, "oldname", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RenameUser(ctx, "oldname", "newname"); err != nil {
+		t.Fatalf("RenameUser: %v", err)
+	}
+	if !repo.GetUserSSOOnly(ctx, "newname") {
+		t.Fatal("expected user_sso_only setting to migrate to newname")
+	}
+	if repo.GetUserSSOOnly(ctx, "oldname") {
+		t.Fatal("expected oldname user_sso_only setting to be cleared after rename")
+	}
+	if err := repo.DeleteUser(ctx, "newname"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if repo.GetUserSSOOnly(ctx, "newname") {
+		t.Fatal("expected user_sso_only setting to be removed on user deletion")
 	}
 }

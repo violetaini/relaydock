@@ -920,6 +920,11 @@ func (h *OAuthHandler) exchangeGitHub(ctx context.Context, cfg *OAuthConfig, cod
 	}
 	defer uResp.Body.Close()
 
+	if uResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(uResp.Body, 4096))
+		return nil, fmt.Errorf("github user error status %d: %s", uResp.StatusCode, string(b))
+	}
+
 	var ghUser struct {
 		ID        int64  `json:"id"`
 		Login     string `json:"login"`
@@ -955,7 +960,7 @@ func (h *OAuthHandler) exchangeGitHub(ctx context.Context, cfg *OAuthConfig, cod
 				Primary  bool   `json:"primary"`
 				Verified bool   `json:"verified"`
 			}
-			if json.NewDecoder(eResp.Body).Decode(&emails) == nil {
+			if eResp.StatusCode == http.StatusOK && json.NewDecoder(eResp.Body).Decode(&emails) == nil {
 				for _, item := range emails {
 					if item.Primary && item.Verified {
 						profile.Email = item.Email
@@ -1029,6 +1034,11 @@ func (h *OAuthHandler) exchangeGoogle(ctx context.Context, cfg *OAuthConfig, cod
 		return nil, fmt.Errorf("google userinfo: %w", err)
 	}
 	defer uResp.Body.Close()
+
+	if uResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(uResp.Body, 4096))
+		return nil, fmt.Errorf("google userinfo status %d: %s", uResp.StatusCode, string(b))
+	}
 
 	var gUser struct {
 		Sub           string `json:"sub"`

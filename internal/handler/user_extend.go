@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/violetaini/relaydock/internal/storage"
 )
 
 // UserExtendHandler 处理 POST /api/admin/users/extend:给已绑套餐的用户快捷延长有效期(+N 天)。
@@ -73,7 +75,13 @@ func (h *UserExtendHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	warnings, perr := h.assign.AssignAndProvision(ctx, req.Username, user.PackageID, now, newEnd, isReset, resetDay)
+	// 保留原 PackageStartDate，仅向后顺延到期日，并标记管理续期上下文以免触发周期重置清零用量。
+	startDate := now
+	if user.PackageStartDate != nil && !user.PackageStartDate.IsZero() {
+		startDate = *user.PackageStartDate
+	}
+	renewCtx := storage.WithManagementPackageRenewal(ctx)
+	warnings, perr := h.assign.AssignAndProvision(renewCtx, req.Username, user.PackageID, startDate, newEnd, isReset, resetDay)
 	if perr != nil {
 		writeJSONError(w, http.StatusInternalServerError, perr.Error())
 		return

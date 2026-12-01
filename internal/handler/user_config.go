@@ -241,11 +241,16 @@ func handleUpdateUserConfig(w http.ResponseWriter, r *http.Request, repo *storag
 		useNewTemplateSystem = *payload.UseNewTemplateSystem
 	}
 
-	// 验证并清理代理组源 URL
+	// Only administrators may modify global proxy group source and client compatibility settings.
+	userRecord, userErr := repo.GetUser(r.Context(), username)
+	isAdmin := userErr == nil && userRecord.IsActive && userRecord.Role == storage.RoleAdmin
+
 	proxyGroupsSourceURL := strings.TrimSpace(payload.ProxyGroupsSourceURL)
-	if err := validateProxyGroupsSourceURL(proxyGroupsSourceURL); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
+	if isAdmin {
+		if err := validateProxyGroupsSourceURL(proxyGroupsSourceURL); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 
 	// node_order 用指针区分"未提供"与"显式清空":系统设置页等不管节点顺序的调用不会带 node_order,
@@ -280,18 +285,20 @@ func handleUpdateUserConfig(w http.ResponseWriter, r *http.Request, repo *storag
 		return
 	}
 
-	// 只更新 system_config 的这两项。必须先读全量再改,否则 UpdateSystemConfig 会把其它系统设置
+	// 只更新 system_config 的这两项(仅管理员可改)。必须先读全量再改,否则 UpdateSystemConfig 会把其它系统设置
 	// (短链接 / 通知 / 各间隔 / 静默模式 / 管理功能 / 默认模板 …)全部清零 —— 这正是"系统设置概率性重置"的根因。
 	systemConfig, err := repo.GetSystemConfig(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("get system config: %w", err))
 		return
 	}
-	systemConfig.ProxyGroupsSourceURL = proxyGroupsSourceURL
-	systemConfig.ClientCompatibilityMode = payload.ClientCompatibilityMode
-	if err := repo.UpdateSystemConfig(r.Context(), systemConfig); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("update system config: %w", err))
-		return
+	if isAdmin {
+		systemConfig.ProxyGroupsSourceURL = proxyGroupsSourceURL
+		systemConfig.ClientCompatibilityMode = payload.ClientCompatibilityMode
+		if err := repo.UpdateSystemConfig(r.Context(), systemConfig); err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("update system config: %w", err))
+			return
+		}
 	}
 
 	resp := userConfigResponse{

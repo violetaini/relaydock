@@ -1385,6 +1385,7 @@ func unbindUserPackageLocked(ctx context.Context, repo *storage.TrafficRepositor
 			return unbindUserPackageWireGuardLocked(ctx, repo, remoteManage, pusher, previous, configs, deleteSubscription)
 		}
 	}
+	previousPkg, _ := repo.GetPackage(ctx, previous.PackageID)
 	packages := NewPackageAssignHandler(repo, remoteManage, pusher)
 	helper := &ServiceAuthorizationHandler{
 		repo: repo, packages: packages, managed: packages.managed, forwarding: packages.forwarding,
@@ -1490,6 +1491,11 @@ func unbindUserPackageLocked(ctx context.Context, repo *storage.TrafficRepositor
 	if pusher != nil {
 		go pusher.PushToAllServersForUser(context.Background(), username)
 	}
+	if previousPkg != nil && len(previousPkg.EffectiveOutboundPolicies()) > 0 && remoteManage != nil {
+		go func(p storage.Package) {
+			_ = SyncPackageOutboundPolicyHot(context.Background(), remoteManage, repo, &p)
+		}(*previousPkg)
+	}
 	return nil
 }
 
@@ -1538,6 +1544,7 @@ func unbindUserPackageWireGuardLocked(
 		preparedCleanups[cfg.ID] = *source
 	}
 
+	previousPkg, _ := repo.GetPackage(ctx, previous.PackageID)
 	packages := NewPackageAssignHandler(repo, remoteManage, pusher)
 	helper := &ServiceAuthorizationHandler{
 		repo: repo, packages: packages, managed: packages.managed, forwarding: packages.forwarding,
@@ -1637,6 +1644,11 @@ func unbindUserPackageWireGuardLocked(
 	}
 	if len(cleanupErrs) == 0 && pusher != nil {
 		go pusher.PushToAllServersForUser(context.Background(), username)
+	}
+	if previousPkg != nil && len(previousPkg.EffectiveOutboundPolicies()) > 0 && remoteManage != nil {
+		go func(p storage.Package) {
+			_ = SyncPackageOutboundPolicyHot(context.Background(), remoteManage, repo, &p)
+		}(*previousPkg)
 	}
 	if deleteSubscription {
 		if sf, lookupErr := repo.GetUserPackageSubscription(ctx, username); lookupErr == nil && sf.ID > 0 {
@@ -2603,6 +2615,7 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 	var pendingWireGuardCleanups []storage.UserInboundConfig
 	var preparedWireGuardCleanups []storage.UserInboundAccessSource
 	var previousPackageChildren authorizationChildState
+	var prevPackage *storage.Package
 	if startDate.After(time.Now().Add(time.Minute)) || !endDate.After(startDate) || !endDate.After(time.Now()) {
 		return nil, errInvalidPackageWindow
 	}
@@ -2639,6 +2652,7 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 		if currentErr != nil {
 			return nil, fmt.Errorf("load current package before switch: %w", currentErr)
 		}
+		prevPackage = currentPackage
 		revokedPreviousAccess, pendingWireGuardCleanups, err = h.revokePackageNodeDifference(ctx, username, currentPackage, targetPackage)
 		if err != nil {
 			revokeErr := fmt.Errorf("revoke previous package access before switch: %w", err)
@@ -2910,6 +2924,11 @@ func (h *PackageAssignHandler) assignAndProvisionLocked(ctx context.Context, use
 
 	if h.pusher != nil {
 		go h.pusher.PushToAllServersForUser(context.Background(), username)
+	}
+	if prevPackage != nil && len(prevPackage.EffectiveOutboundPolicies()) > 0 && h.remoteManage != nil {
+		go func(p storage.Package) {
+			_ = SyncPackageOutboundPolicyHot(context.Background(), h.remoteManage, h.repo, &p)
+		}(*prevPackage)
 	}
 	if len(pkg.EffectiveOutboundPolicies()) > 0 && h.remoteManage != nil {
 		go func(p storage.Package) {

@@ -18,8 +18,13 @@ import (
 
 // TrafficHandler 处理与流量相关的 API 请求
 type TrafficHandler struct {
-	repo      *storage.TrafficRepository
-	collector *traffic.Collector
+	repo             *storage.TrafficRepository
+	collector        *traffic.Collector
+	onUserCycleReset func(ctx context.Context, username string)
+}
+
+func (h *TrafficHandler) SetOnUserCycleReset(fn func(ctx context.Context, username string)) {
+	h.onUserCycleReset = fn
 }
 
 // 创建一个新的流量处理程序
@@ -731,6 +736,10 @@ func (h *TrafficHandler) handleResetUserCycle(w http.ResponseWriter, r *http.Req
 			"error":   "Failed to reset user cycle",
 		})
 		return
+	}
+
+	if h.onUserCycleReset != nil {
+		go h.onUserCycleReset(context.Background(), username)
 	}
 
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{

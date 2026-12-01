@@ -6058,6 +6058,19 @@ func (r *TrafficRepository) renameUserInTx(ctx context.Context, tx *sql.Tx, oldU
 	if err := r.resealProxyProviderAccessTokensForUsernameRename(ctx, tx, oldUsername, newUsername); err != nil {
 		return err
 	}
+	oldSSOSettingKey := "user_sso_only:" + strings.ToLower(strings.TrimSpace(oldUsername))
+	newSSOSettingKey := "user_sso_only:" + strings.ToLower(strings.TrimSpace(newUsername))
+	if oldSSOSettingKey != newSSOSettingKey {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM system_settings WHERE key = ?`, newSSOSettingKey); err != nil {
+			return fmt.Errorf("clear target user SSO-only setting: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE system_settings SET key = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ?`,
+			newSSOSettingKey, oldSSOSettingKey); err != nil {
+			return fmt.Errorf("rename user SSO-only setting: %w", err)
+		}
+	}
 
 	result, err := tx.ExecContext(ctx,
 		`UPDATE users SET username = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`,

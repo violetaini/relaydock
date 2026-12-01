@@ -1448,6 +1448,7 @@ func main() {
 	go backfillSystemSnapshotsForSwitchedServers(collectorCtx, repo)
 	// 启动流量超限检查（每 2 分钟）
 	trafficEnforcer := handler.NewTrafficLimitEnforcer(repo, remoteManageHandler, limiterPusher)
+	trafficApiHandler.SetOnUserCycleReset(trafficEnforcer.RestoreUserAfterReset)
 	go trafficEnforcer.Start(collectorCtx, time.Duration(systemConfig.TrafficCheckInterval)*time.Second)
 	// 启动 WebSocket 陈旧连接清理
 	remoteWSHandler.StartCleanupLoop(collectorCtx, 1*time.Minute)

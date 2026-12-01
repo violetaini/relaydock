@@ -116,23 +116,40 @@ func (n *Notifier) Send(ctx context.Context, event Event) error {
 	if ok, _ := n.CheckEnabled(event.Type); !ok {
 		return nil
 	}
-	// 串行进入发送 — 防止多个 go n.Send 并发跑时 HTTP 顺序乱掉(下/上线倒序的根因)
-	n.sendMu.Lock()
-	defer n.sendMu.Unlock()
 
 	cfg := n.GetConfig()
-	var errs []string
+	var (
+		errs   []string
+		errsMu sync.Mutex
+		wg     sync.WaitGroup
+	)
 	if cfg.Enabled && cfg.BotToken != "" && cfg.ChatID != "" {
-		text := fmt.Sprintf("*%s*\n%s", event.Title, event.Message)
-		if err := sendTelegram(ctx, cfg.BotToken, cfg.ChatID, text); err != nil {
-			errs = append(errs, "telegram: "+err.Error())
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// 仅对 Telegram 串行加锁以保持事件到达顺序，避免邮件网络超时阻塞 Telegram。
+			n.sendMu.Lock()
+			defer n.sendMu.Unlock()
+			text := fmt.Sprintf("*%s*\n%s", event.Title, event.Message)
+			if err := sendTelegram(ctx, cfg.BotToken, cfg.ChatID, text); err != nil {
+				errsMu.Lock()
+				errs = append(errs, "telegram: "+err.Error())
+				errsMu.Unlock()
+			}
+		}()
 	}
 	if cfg.Email.Ready() {
-		if err := sendEmail(ctx, cfg.Email, event.Title, event.Message); err != nil {
-			errs = append(errs, "email: "+err.Error())
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := sendEmail(ctx, cfg.Email, event.Title, event.Message); err != nil {
+				errsMu.Lock()
+				errs = append(errs, "email: "+err.Error())
+				errsMu.Unlock()
+			}
+		}()
 	}
+	wg.Wait()
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -81,10 +82,17 @@ func NewNotifyConfigHandler(repo *storage.TrafficRepository) *NotifyConfigHandle
 }
 
 func maskNotifySecret(secret string) string {
+	if secret == "" {
+		return ""
+	}
 	if len(secret) > 4 {
 		return strings.Repeat("*", len(secret)-4) + secret[len(secret)-4:]
 	}
-	return secret
+	return strings.Repeat("*", len(secret))
+}
+
+func sanitizeHeaderSingleLine(v string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(v))
 }
 
 func loadTelegramUseUserBot(ctx context.Context, repo *storage.TrafficRepository) bool {
@@ -291,6 +299,12 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 	nextEmail := req.EmailConfig
 	nextEmail.Provider = notify.NormalizeEmailProvider(nextEmail.Provider)
 	nextEmail.SMTPSecurity = notify.NormalizeSMTPSecurity(nextEmail.SMTPSecurity)
+	nextEmail.FromName = sanitizeHeaderSingleLine(nextEmail.FromName)
+	nextEmail.FromAddress = sanitizeHeaderSingleLine(nextEmail.FromAddress)
+	nextEmail.To = sanitizeHeaderSingleLine(nextEmail.To)
+	nextEmail.SMTPHost = sanitizeHeaderSingleLine(nextEmail.SMTPHost)
+	nextEmail.SMTPUsername = sanitizeHeaderSingleLine(nextEmail.SMTPUsername)
+	nextEmail.MailgunDomain = sanitizeHeaderSingleLine(nextEmail.MailgunDomain)
 	if nextEmail.MailgunRegion == "" {
 		nextEmail.MailgunRegion = "us"
 	}
@@ -328,7 +342,7 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 func (h *NotifyConfigHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 	n := GetNotifier()
 	if n == nil {
-		writeError(w, http.StatusInternalServerError, nil)
+		writeError(w, http.StatusInternalServerError, errors.New("notifier unavailable"))
 		return
 	}
 

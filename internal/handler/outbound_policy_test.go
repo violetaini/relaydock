@@ -17,7 +17,7 @@ func TestOutboundPolicyBlocksPrecedeCatchAllAndKeepAPIFirst(t *testing.T) {
 		map[string]interface{}{"marktag": "custom", "outboundTag": "direct"},
 	}
 	prioritizeOutboundBlocks(rules, "blocked")
-	want := []string{"api-route", "node-policy:in-hk:block-cn", "server-block", "pkg-policy:1:0:force-ipv4", "custom"}
+	want := []string{"api-route", "node-policy:in-hk:block-cn", "server-block", "custom", "pkg-policy:1:0:force-ipv4"}
 	for i, mark := range want {
 		if got := rules[i].(map[string]interface{})["marktag"]; got != mark {
 			t.Fatalf("rule %d = %s, want %s", i, got, mark)

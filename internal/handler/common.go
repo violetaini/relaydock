@@ -48,10 +48,14 @@ func serverEntryHost(server *storage.RemoteServer) string {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
+	msg := http.StatusText(status)
+	if err != nil {
+		msg = err.Error()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{
-		"error": err.Error(),
+		"error": msg,
 	})
 }
 

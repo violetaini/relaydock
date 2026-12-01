@@ -426,6 +426,46 @@ func (e *TrafficLimitEnforcer) CheckAll(ctx context.Context) {
 	e.checkNodeTrafficMonthlyReset(ctx, now)
 }
 
+// RestoreUserAfterReset reconciles a user's over-limit state, per-node quotas, and live agent
+// limiter rules immediately after a manual traffic cycle reset.
+func (e *TrafficLimitEnforcer) RestoreUserAfterReset(ctx context.Context, username string) {
+	if e == nil || e.repo == nil {
+		return
+	}
+	user, err := e.repo.GetUser(ctx, username)
+	if err != nil {
+		log.Printf("[TrafficLimitEnforcer] RestoreUserAfterReset load user %s failed: %v", username, err)
+		return
+	}
+	var pkg *storage.Package
+	pkgCache := make(map[int64]*storage.Package)
+	if user.PackageID > 0 {
+		if p, perr := e.repo.GetPackage(ctx, user.PackageID); perr == nil && p != nil {
+			pkg = p
+			pkgCache[user.PackageID] = p
+		}
+	}
+	billableTraffic, err := e.repo.ListUserBillableTraffic(ctx)
+	if err != nil {
+		log.Printf("[TrafficLimitEnforcer] RestoreUserAfterReset list billable traffic failed: %v", err)
+		return
+	}
+	if pkg != nil {
+		wasOver, _ := e.repo.IsUserOverLimit(ctx, user.Username)
+		restorePending, _ := e.repo.IsUserOverLimitRevokePending(ctx, user.Username)
+		limitBytes := resolveTrafficLimitBytes(&user, pkg)
+		if (wasOver || restorePending) && (limitBytes <= 0 || !trafficLimitExceeded(billableTraffic[user.Username], limitBytes)) {
+			e.restoreOverLimitUserIfAllowed(ctx, user.Username, billableTraffic, pkgCache)
+		}
+	}
+	if user.AuthorizationMode == storage.AuthorizationModePackage || user.AuthorizationMode == storage.AuthorizationModeCustom {
+		e.refreshNodeQuotas(ctx, user, pkg)
+	}
+	if e.pusher != nil {
+		e.pusher.PushToAllServersForUser(ctx, user.Username)
+	}
+}
+
 func (e *TrafficLimitEnforcer) checkNodeTrafficMonthlyReset(ctx context.Context, now time.Time) {
 	val, err := e.repo.GetSystemSetting(ctx, "last_node_traffic_reset_at")
 	if err != nil {

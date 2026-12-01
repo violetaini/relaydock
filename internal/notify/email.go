@@ -107,9 +107,13 @@ func formatEmailBody(title, message string) (plainBody string, htmlBody string) 
 	return plainBody, htmlBody
 }
 
+func sanitizeEmailHeaderValue(v string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(v))
+}
+
 func formatFromHeader(cfg EmailConfig) string {
-	addr := strings.TrimSpace(cfg.FromAddress)
-	name := strings.TrimSpace(cfg.FromName)
+	addr := sanitizeEmailHeaderValue(cfg.FromAddress)
+	name := sanitizeEmailHeaderValue(cfg.FromName)
 	if name == "" {
 		return addr
 	}
@@ -171,6 +175,11 @@ func sendEmailSMTP(ctx context.Context, cfg EmailConfig, recipients []string, su
 	if err != nil {
 		return fmt.Errorf("连接 SMTP 服务器失败: %w", err)
 	}
+	deadline := time.Now().Add(20 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
 
 	tlsCfg := &tls.Config{
 		ServerName:         host,

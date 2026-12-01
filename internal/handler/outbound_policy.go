@@ -352,6 +352,11 @@ func prioritizeOutboundBlocks(rules []interface{}, blockTag string) {
 			(strings.HasSuffix(mark, ":block-cn") || strings.HasSuffix(mark, ":block-ads") || strings.HasSuffix(mark, ":block-bt")) {
 			return 1
 		}
+		// Keep catch-all force-ipv4 rules last so specific domain/IP and routed rules still match first.
+		if (strings.HasPrefix(mark, nodePolicyMarkPrefix) || strings.HasPrefix(mark, packagePolicyMarkPrefix) || strings.HasPrefix(mark, packageSelfPolicyPrefix)) &&
+			strings.HasSuffix(mark, ":force-ipv4") {
+			return 3
+		}
 		return 2
 	}
 	sort.SliceStable(rules, func(i, j int) bool { return priority(rules[i]) < priority(rules[j]) })

@@ -142,3 +142,53 @@ func TestEmailConfigReadyAndNotifierCheckEnabled(t *testing.T) {
 		t.Fatalf("expected email-only notifier to be enabled, got ok=%v reason=%q", ok, reason)
 	}
 }
+
+func TestEmailHeaderSanitizationAndNotifierParallelSend(t *testing.T) {
+	if got := formatFromHeader(EmailConfig{FromName: "Alert\r\nBcc: evil@example.com", FromAddress: "noreply@example.com\r\n"}); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("formatFromHeader retained CRLF: %q", got)
+	}
+
+	original := httpClient
+	t.Cleanup(func() { httpClient = original })
+
+	tgDone := make(chan struct{}, 1)
+	httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(req.URL.Host, "api.telegram.org"):
+			tgDone <- struct{}{}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		default:
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+	})}
+
+	n := New(Config{
+		Enabled:             true,
+		BotToken:            "123:abc",
+		ChatID:              "456",
+		NotifyServerOffline: true,
+		Email: EmailConfig{
+			Enabled:     true,
+			Provider:    "webhook",
+			FromAddress: "noreply@example.com",
+			To:          "admin@example.com",
+			APIKey:      "hook_key",
+			APIEndpoint: "https://slow-mail.invalid/send",
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- n.Send(ctx, Event{Type: EventServerOffline, Title: "Offline", Message: "node1"})
+	}()
+
+	// Even when Email hangs on network I/O, Telegram must complete immediately without blocking behind Email.
+	<-tgDone
+	cancel()
+	if err := <-errCh; err == nil {
+		t.Fatal("expected email cancellation error while telegram succeeded")
+	}
+}
