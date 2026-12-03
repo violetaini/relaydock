@@ -24,14 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify tagged release notes
         if: ${{ (inputs.publish || github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v') }}
         run: scripts/verify-release-notes.sh "$GITHUB_REF_NAME"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: true
@@ -106,10 +106,10 @@ jobs:
             output: arcway-windows-amd64.exe
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: true
@@ -122,7 +122,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/${{ matrix.output }} ./cmd/server
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.output }}
           path: build/${{ matrix.output }}
@@ -139,10 +139,10 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: true
@@ -155,7 +155,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/arcway-expiry-guard-linux-${{ matrix.goarch }} ./cmd/arcway-expiry-guard
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arcway-expiry-guard-linux-${{ matrix.goarch }}
           path: build/arcway-expiry-guard-linux-${{ matrix.goarch }}
@@ -184,10 +184,10 @@ jobs:
             output: relaydock-speedtester-windows-arm64.exe
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: true
@@ -200,7 +200,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/${{ matrix.output }} ./cmd/relaydock-speedtester
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.output }}
           path: build/${{ matrix.output }}
@@ -217,7 +217,7 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout pinned Agent source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: violetaini/relaydock-agent
           ref: ${{ env.AGENT_SOURCE_SHA }}
@@ -227,7 +227,7 @@ jobs:
         run: test "$(git -C agent-src rev-parse HEAD)" = "$AGENT_SOURCE_SHA"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: true
@@ -253,7 +253,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/relaydock-agent-linux-${{ matrix.goarch }} ./cmd/relaydock-agent
 
       - name: Upload Agent binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: relaydock-agent-linux-${{ matrix.goarch }}
           path: agent-src/build/relaydock-agent-linux-${{ matrix.goarch }}
@@ -267,16 +267,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: false
 
       - name: Download current-run binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-bundle
           merge-multiple: true
@@ -326,7 +326,7 @@ jobs:
             --write-checksums
 
       - name: Upload verified release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle-${{ github.sha }}
           path: release-bundle/*
@@ -344,10 +344,10 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download verified release bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ github.sha }}
           path: docker-release
@@ -403,13 +403,13 @@ jobs:
       contents: write
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify release notes
         run: scripts/verify-release-notes.sh "$GITHUB_REF_NAME"
 
       - name: Download verified release bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ github.sha }}
           path: release
