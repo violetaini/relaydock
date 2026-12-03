@@ -16,8 +16,11 @@ import (
 	"testing"
 
 	"github.com/violetaini/relaydock/internal/capabilities"
+	xrpclient "github.com/violetaini/relaydock/internal/xrpc/client"
+	xrouter "github.com/xtls/xray-core/app/router"
 	routercommand "github.com/xtls/xray-core/app/router/command"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestMutateRoutingRulesPreservesCurrentRoutingWithoutAliasing(t *testing.T) {
@@ -705,3 +708,142 @@ func postRemoteRoutingAction(t *testing.T, handler *RemoteManageHandler, serverI
 		t.Fatalf("remote routing action %v returned %d, want %d: %s", payload["action"], response.Code, wantStatus, response.Body.String())
 	}
 }
+
+func makeSyntheticDomainSlice(prefix string, count int) []*xrouter.Domain {
+	out := make([]*xrouter.Domain, 0, count)
+	for i := 0; i < count; i++ {
+		out = append(out, &xrouter.Domain{
+			Type:  xrouter.Domain_Domain,
+			Value: fmt.Sprintf("%s-service-node-%06d.example.com", prefix, i),
+		})
+	}
+	return out
+}
+
+func makeSyntheticCIDRSlice(count int) []*xrouter.CIDR {
+	out := make([]*xrouter.CIDR, 0, count)
+	for i := 0; i < count; i++ {
+		out = append(out, &xrouter.CIDR{
+			Ip:     []byte{10, byte(i >> 16), byte(i >> 8), byte(i)},
+			Prefix: 32,
+		})
+	}
+	return out
+}
+
+func TestApplyBuiltRoutingConfigHotChunksOverDefault4MiBServer(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default grpc.NewServer() matches Xray commander's hardcoded 4 MiB MaxRecvMsgSize limit.
+	grpcServer := grpc.NewServer()
+	routingService := &recordingRoutingService{}
+	routercommand.RegisterRoutingServiceServer(grpcServer, routingService)
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = listener.Close()
+	})
+
+	clients, err := xrpclient.New(context.Background(), "127.0.0.1", uint16(listener.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatalf("dial grpc test server: %v", err)
+	}
+	t.Cleanup(func() { _ = clients.Connection.Close() })
+
+	// Total size > 7.5 MiB across 4 rules (each ~2 MiB), plus one single > 4.5 MiB domain rule and one large GeoIP rule.
+	built := &xrouter.Config{
+		DomainStrategy: xrouter.Config_IpIfNonMatch,
+		BalancingRule: []*xrouter.BalancingRule{
+			{Tag: "auto-balancer", OutboundSelector: []string{"proxy-a", "proxy-b"}},
+		},
+		Rule: []*xrouter.RoutingRule{
+			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "direct"}, Domain: makeSyntheticDomainSlice("cn-a", 45000)},
+			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "direct"}, Domain: makeSyntheticDomainSlice("cn-b", 45000)},
+			{TargetTag: &xrouter.RoutingRule_BalancingTag{BalancingTag: "auto-balancer"}, InboundTag: []string{"vless-in"}, Domain: makeSyntheticDomainSlice("oversized", 110000)},
+			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "blocked"}, Geoip: []*xrouter.GeoIP{{CountryCode: "ADS", Cidr: makeSyntheticCIDRSlice(420000)}}},
+		},
+	}
+	fullSize := proto.Size(built)
+	if fullSize <= 4*1024*1024 {
+		t.Fatalf("expected test routing config > 4 MiB, got %d", fullSize)
+	}
+
+	if err := applyBuiltRoutingConfigHot(context.Background(), clients.Routing, built, defaultXrayRoutingAddRuleMaxBytes); err != nil {
+		t.Fatalf("chunked hot apply over default 4 MiB server failed: %v", err)
+	}
+	if len(routingService.requests) < 3 {
+		t.Fatalf("expected multi-batch AddRule calls, got %d", len(routingService.requests))
+	}
+
+	var activeBalancers int
+	var totalDomains int
+	var totalCIDRs int
+	var sawBalancerRule bool
+	for i, req := range routingService.requests {
+		if i == 0 && req.ShouldAppend {
+			t.Fatal("first batch must set ShouldAppend=false to clear previous runtime rules")
+		}
+		if i > 0 && !req.ShouldAppend {
+			t.Fatalf("batch %d must set ShouldAppend=true", i)
+		}
+		if sz := proto.Size(req); sz > defaultXrayRoutingAddRuleMaxBytes {
+			t.Fatalf("batch %d exceeded limit: %d > %d", i, sz, defaultXrayRoutingAddRuleMaxBytes)
+		}
+		inst, err := req.Config.GetInstance()
+		if err != nil {
+			t.Fatalf("decode batch %d: %v", i, err)
+		}
+		cfg := inst.(*xrouter.Config)
+		if i == 0 {
+			activeBalancers += len(cfg.BalancingRule)
+		}
+		for _, r := range cfg.Rule {
+			totalDomains += len(r.Domain)
+			for _, g := range r.Geoip {
+				totalCIDRs += len(g.Cidr)
+			}
+			if r.GetBalancingTag() == "auto-balancer" {
+				sawBalancerRule = true
+				if len(r.InboundTag) != 1 || r.InboundTag[0] != "vless-in" {
+					t.Fatalf("split rule lost InboundTag constraint: %#v", r.InboundTag)
+				}
+			}
+		}
+	}
+	if activeBalancers != 1 || !sawBalancerRule {
+		t.Fatalf("expected balancer registered and preserved: balancers=%d sawRule=%t", activeBalancers, sawBalancerRule)
+	}
+	if totalDomains != 200000 || totalCIDRs != 420000 {
+		t.Fatalf("mismatch in applied matchers: domains=%d cidrs=%d", totalDomains, totalCIDRs)
+	}
+}
+
+func TestBuildRoutingHotRuleRequestsRejectsUnsafeSplits(t *testing.T) {
+	taggedOversized := &xrouter.Config{
+		Rule: []*xrouter.RoutingRule{
+			{
+				TargetTag: &xrouter.RoutingRule_Tag{Tag: "direct"},
+				RuleTag:   "unique-rule-tag",
+				Domain:    makeSyntheticDomainSlice("tagged", 120000),
+			},
+		},
+	}
+	if _, err := buildRoutingHotRuleRequests(taggedOversized, defaultXrayRoutingAddRuleMaxBytes); err == nil {
+		t.Fatal("expected error when oversized rule carries a ruleTag")
+	}
+
+	reverseOversized := &xrouter.Config{
+		Rule: []*xrouter.RoutingRule{
+			{
+				TargetTag: &xrouter.RoutingRule_Tag{Tag: "proxy"},
+				Geoip:     []*xrouter.GeoIP{{CountryCode: "CN", ReverseMatch: true, Cidr: makeSyntheticCIDRSlice(420000)}},
+			},
+		},
+	}
+	if _, err := buildRoutingHotRuleRequests(reverseOversized, defaultXrayRoutingAddRuleMaxBytes); err == nil {
+		t.Fatal("expected error instead of corrupting ReverseMatch geoip entry")
+	}
+}
+

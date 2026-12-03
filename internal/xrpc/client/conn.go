@@ -22,10 +22,13 @@ type Clients struct {
 }
 
 // 针对正在运行的 Xray API 端点建立不安全（明文）连接。
+const defaultMaxCallRecvMsgBytes = 64 * 1024 * 1024
+
 func New(ctx context.Context, addr string, port uint16, dialOpts ...grpc.DialOption) (*Clients, error) {
 	target := fmt.Sprintf("%s:%d", addr, port)
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(defaultMaxCallRecvMsgBytes)),
 	}
 	opts = append(opts, dialOpts...)
 

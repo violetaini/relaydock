@@ -22,7 +22,6 @@ import (
 
 	"github.com/xtls/xray-core/app/proxyman/command"
 	routercommand "github.com/xtls/xray-core/app/router/command"
-	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -3178,17 +3177,7 @@ func applyRoutingRulesHot(ctx context.Context, routingClient routercommand.Routi
 	if err != nil {
 		return fmt.Errorf("build routing config: %w", err)
 	}
-	message := xserial.ToTypedMessage(built)
-	if message == nil {
-		return errors.New("build routing typed message")
-	}
-	if _, err := routingClient.AddRule(ctx, &routercommand.AddRuleRequest{
-		Config:       message,
-		ShouldAppend: false,
-	}); err != nil {
-		return fmt.Errorf("replace runtime routing rules: %w", err)
-	}
-	return nil
+	return applyBuiltRoutingConfigHot(ctx, routingClient, built, defaultXrayRoutingAddRuleMaxBytes)
 }
 
 type routingHotUpdateError struct {
@@ -3380,7 +3369,7 @@ func (h *ChildManageHandler) manageRouting(w http.ResponseWriter, r *http.Reques
 			func(routing map[string]interface{}) error {
 				// Give candidate and rollback calls independent windows. In particular,
 				// a timed-out candidate must not make the rollback context unusable.
-				applyCtx, cancelApply := context.WithTimeout(context.Background(), 10*time.Second)
+				applyCtx, cancelApply := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancelApply()
 				return applyRoutingRulesHot(applyCtx, clients.Routing, routing)
 			},
