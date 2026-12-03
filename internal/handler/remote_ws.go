@@ -86,6 +86,7 @@ type WSAuthPayload struct {
 // 新增字段时 master 老二进制反序列化忽略未知字段,agent 老二进制不发字段 = false,
 // 因此该结构可以前向兼容地扩展。
 type AgentCapabilities struct {
+	WebSSH bool `json:"webssh_v1,omitempty"`
 	// RPC 表示 agent 实现了 WSMsgTypeRPCCall handler — master 可以用 WS 通道
 	// 替代反向 HTTP 调用 /api/child/* 系列 endpoint。
 	RPC bool `json:"rpc,omitempty"`
@@ -325,12 +326,25 @@ type RemoteWSConnection struct {
 	// Capabilities 从 auth payload 读到的 agent 能力位。RPC=true 时 forwardToRemoteServer 走 WS RPC,
 	// 否则走 HTTP(老 agent 兼容)。
 	Capabilities AgentCapabilities
+	webSSHLocal  string // protected by mu, updated only over the encrypted control channel
 	// IPAddress 本连接 auth 时刻确定的 agent IP(PublicIPv4 优先,fallback RemoteAddr)。
 	// 留作 cleanup 时离线通知用 — agent 换 IP 重连时,DB.ip_address 已被新 conn 改成新 IP,
 	// 但旧 conn 自己记得旧 IP,用 wsConn.IPAddress 才能让"离线通知=旧 IP, 上线通知=新 IP"。
 	IPAddress string
 	// AgentVersion auth 上报的 agent 版本号;版本展示/升级前后对比走这里,不依赖反向 HTTP 端口。
 	AgentVersion string
+}
+
+func (c *RemoteWSConnection) webSSHState() string {
+	if !c.Encrypted || c.session == nil || !c.Capabilities.WebSSH {
+		return "unsupported"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.webSSHLocal == "" {
+		return "checking"
+	}
+	return c.webSSHLocal
 }
 
 // upgradeWindows 记录每台 server 的"升级抑制窗口"截止时间。
@@ -692,6 +706,7 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 		}
 
 		// 加密/明文检测：首字节 0x01 = 加密信封，'{' = 明文 JSON
+		encrypted := false
 		if len(message) > 0 && message[0] == securechan.EnvelopeVersion && wsConn != nil && wsConn.session != nil {
 			plaintext, err := wsConn.session.Decrypt(message)
 			if err != nil {
@@ -699,6 +714,7 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 				continue
 			}
 			message = plaintext
+			encrypted = true
 		}
 
 		var msg WSMessage
@@ -733,6 +749,16 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 			}
 			h.handleHeartbeat(wsConn, msg.Payload, remoteAddr)
 			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
+
+		case "webssh_status_v1":
+			if authenticated && encrypted && wsConn.Capabilities.WebSSH {
+				var state string
+				if json.Unmarshal(msg.Payload, &state) == nil && (state == "ready" || state == "disabled" || state == "unsupported") {
+					wsConn.mu.Lock()
+					wsConn.webSSHLocal = state
+					wsConn.mu.Unlock()
+				}
+			}
 
 		case WSMsgTypePing:
 			if wsConn != nil {

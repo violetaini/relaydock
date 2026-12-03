@@ -2712,6 +2712,9 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	if err := r.ensureRemoteServerColumn("auto_update_agent", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
+	if err := r.migrateWebSSH(); err != nil {
+		return err
+	}
 
 	// 套餐总限速/总流量列保留用于数据库和旧客户端兼容，但产品模型已改为
 	// 资源明细额度。启动迁移会清除历史聚合值，避免旧值继续被误展示或执行。

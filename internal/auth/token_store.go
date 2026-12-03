@@ -317,6 +317,15 @@ func (s *TokenStore) ConsumeWebSocketTicket(ticket string) (username, sessionTok
 
 // 如果会话有效，查找将返回与所提供的令牌关联的用户名。
 func (s *TokenStore) Lookup(token string) (string, bool) {
+	return s.lookup(token, false)
+}
+
+// LookupInteractive excludes service credentials used by background integrations.
+func (s *TokenStore) LookupInteractive(token string) (string, bool) {
+	return s.lookup(token, true)
+}
+
+func (s *TokenStore) lookup(token string, interactive bool) (string, bool) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return "", false
@@ -340,7 +349,7 @@ func (s *TokenStore) Lookup(token string) (string, bool) {
 	defer s.mu.Unlock()
 
 	session, ok := s.tokens[token]
-	if !ok {
+	if !ok || (interactive && session.service) {
 		return "", false
 	}
 

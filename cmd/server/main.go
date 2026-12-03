@@ -68,6 +68,8 @@ func isLongLivedRequestPath(requestPath string) bool {
 		"/api/ws/dashboard",
 		"/api/public/probe-ws",
 		"/api/remote/ws",
+		"/api/plugins/webssh/browser",
+		"/api/plugins/webssh/agent",
 		"/api/speedtest/tester/ws":
 		return true
 	default:
@@ -428,8 +430,6 @@ func main() {
 	mux.Handle("/api/admin/templates/", auth.RequireToken(tokenStore, userRepo, handler.NewTemplateHandler(repo)))
 	mux.Handle("/api/admin/templates/convert", auth.RequireToken(tokenStore, userRepo, handler.NewTemplateConvertHandler()))
 	mux.Handle("/api/admin/templates/fetch-source", auth.RequireToken(tokenStore, userRepo, handler.NewTemplateFetchSourceHandler()))
-	mux.Handle("/api/admin/backup/download", auth.RequireAdmin(tokenStore, userRepo, handler.NewBackupDownloadHandler(repo)))
-	mux.Handle("/api/admin/backup/restore", auth.RequireAdmin(tokenStore, userRepo, handler.NewBackupRestoreHandler(repo)))
 	mux.Handle("/api/admin/update/status", auth.RequireAdmin(tokenStore, userRepo, handler.NewUpdateStatusHandler()))
 	mux.Handle("/api/admin/update/check", auth.RequireAdmin(tokenStore, userRepo, handler.NewUpdateCheckHandler()))
 	mux.Handle("/api/admin/update/apply", auth.RequireAdmin(tokenStore, userRepo, handler.NewUpdateApplyHandler()))
@@ -585,6 +585,16 @@ func main() {
 	remoteWSHandler.SetCrypto(cryptoConfig)
 	remoteWSHandler.SetProbeMetricsStore(probeMetricsStore)
 	mux.Handle("/api/remote/ws", remoteWSHandler)
+	webSSH := handler.NewWebSSHHandler(tokenStore, repo, remoteWSHandler)
+	mux.Handle("/api/admin/backup/download", webSSH.RequireFounder(handler.NewBackupDownloadHandler(repo)))
+	mux.Handle("/api/admin/backup/restore", webSSH.RequireFounder(handler.NewBackupRestoreHandler(repo)))
+	mux.HandleFunc("GET /api/admin/plugins", webSSH.Catalog)
+	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", webSSH.Discovery)
+	mux.HandleFunc("PUT /api/admin/plugins/webssh", webSSH.Configure)
+	mux.HandleFunc("PUT /api/admin/plugins/webssh/{id}", webSSH.Configure)
+	mux.HandleFunc("POST /api/admin/plugins/webssh/{id}/sessions", webSSH.Issue)
+	mux.HandleFunc("GET /api/plugins/webssh/browser", webSSH.Browser)
+	mux.HandleFunc("GET /api/plugins/webssh/agent", webSSH.Agent)
 
 	// 限速配置推送器
 	limiterPusher := handler.NewLimiterConfigPusher(repo, remoteWSHandler)

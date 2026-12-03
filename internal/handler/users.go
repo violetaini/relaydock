@@ -915,6 +915,16 @@ func NewUserUpdateEmailHandler(repo *storage.TrafficRepository) http.Handler {
 		}
 
 		ctx := r.Context()
+		req.Username = strings.TrimSpace(req.Username)
+		founder, err := repo.IsInstallationFounder(ctx, req.Username)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if founder && auth.UsernameFromContext(ctx) != req.Username {
+			writeError(w, http.StatusForbidden, errors.New("仅创始管理员可以修改自己的邮箱"))
+			return
+		}
 		if err := repo.UpdateUserEmail(ctx, req.Username, req.Email); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return

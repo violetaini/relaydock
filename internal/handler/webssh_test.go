@@ -1,0 +1,254 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pquerna/otp/totp"
+	"github.com/violetaini/relaydock/internal/auth"
+	"github.com/violetaini/relaydock/internal/storage"
+)
+
+const webSSHTestSecret = "JBSWY3DPEHPK3PXP"
+
+func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T) {
+	h := newWebSSHHandler()
+	var enabled atomic.Bool
+	enabled.Store(true)
+	h.enabled = func(_ context.Context, id int64) (bool, bool, error) {
+		return true, id == 7 && enabled.Load(), nil
+	}
+	h.identity = func(_ context.Context, token string) (storage.User, bool) {
+		return storage.User{Username: "operator", TOTPEnabled: true, TOTPSecret: webSSHTestSecret}, token == "interactive"
+	}
+	agentTicket := make(chan string, 1)
+	h.peer = func(_ context.Context, id int64) (webSSHPeer, bool) {
+		return webSSHPeer{current: func() bool { return true }, invite: func(_ string, ticket string) error {
+			agentTicket <- ticket
+			return nil
+		}}, id == 7
+	}
+	h.audit = func(string, *webSSHSession) {}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/admin/plugins/webssh/{id}/sessions", h.Issue)
+	mux.HandleFunc("GET /api/plugins/webssh/browser", h.Browser)
+	mux.HandleFunc("GET /api/plugins/webssh/agent", h.Agent)
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	transport := server.Client().Transport.(*http.Transport)
+	dialer := websocket.Dialer{TLSClientConfig: transport.TLSClientConfig.Clone(), HandshakeTimeout: time.Second}
+	wss := strings.Replace(server.URL, "https://", "wss://", 1)
+	post := func(id, origin, token string) (int, string) {
+		t.Helper()
+		code, err := totp.GenerateCode(webSSHTestSecret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/admin/plugins/webssh/"+id+"/sessions", strings.NewReader(`{"code":"`+code+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var reply struct{ Ticket string }
+		if res.StatusCode == http.StatusCreated {
+			if err := json.NewDecoder(res.Body).Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return res.StatusCode, reply.Ticket
+	}
+	for _, test := range []struct{ id, origin, token string }{
+		{"9", server.URL, "interactive"}, {"7", "https://other.example", "interactive"}, {"7", server.URL, "api-or-service"},
+	} {
+		if status, _ := post(test.id, test.origin, test.token); status != http.StatusForbidden {
+			t.Fatalf("unexpected access: %d", status)
+		}
+	}
+	status, ticket := post("7", server.URL, "interactive")
+	if status != http.StatusCreated || len(ticket) != 64 {
+		t.Fatalf("ticket was not issued: %d", status)
+	}
+	assertDenied := func(path string, header http.Header) {
+		t.Helper()
+		conn, resp, err := dialer.Dial(wss+path, header)
+		if conn != nil {
+			conn.Close()
+		}
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("unexpected upgrade result for %s: %v", path, err)
+		}
+	}
+	assertDenied("/api/plugins/webssh/browser", http.Header{"Origin": {"https://other.example"}})
+	assertDenied("/api/plugins/webssh/agent", http.Header{"Authorization": {"Bearer " + ticket}})
+	connect := func(path string, header http.Header) *websocket.Conn {
+		t.Helper()
+		c, _, err := dialer.Dial(wss+path, header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetReadDeadline(time.Now().Add(8 * time.Second))
+		return c
+	}
+	write := func(c *websocket.Conn, kind int, data string) {
+		t.Helper()
+		if err := c.WriteMessage(kind, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(c *websocket.Conn, kind int, value string) {
+		t.Helper()
+		got, body, err := c.ReadMessage()
+		if err != nil || got != kind || string(body) != value {
+			t.Fatalf("expected frame %d %q: %d %q %v", kind, value, got, body, err)
+		}
+	}
+	br := connect("/api/plugins/webssh/browser", http.Header{"Origin": {server.URL}})
+	defer br.Close()
+	write(br, websocket.TextMessage, ticket)
+	var invitation string
+	select {
+	case invitation = <-agentTicket:
+	case <-time.After(time.Second):
+		t.Fatal("Agent invitation not sent")
+	}
+	assertDenied("/api/plugins/webssh/agent", http.Header{"Authorization": {"Bearer " + invitation}, "Origin": {server.URL}})
+	agent := connect("/api/plugins/webssh/agent", http.Header{"Authorization": {"Bearer " + invitation}})
+	defer agent.Close()
+	read(agent, websocket.TextMessage, "start")
+	assertDenied("/api/plugins/webssh/agent", http.Header{"Authorization": {"Bearer " + invitation}})
+	replay := connect("/api/plugins/webssh/browser", http.Header{"Origin": {server.URL}})
+	defer replay.Close()
+	write(replay, websocket.TextMessage, ticket)
+	if _, _, err := replay.ReadMessage(); err == nil {
+		t.Fatal("browser ticket was reusable")
+	}
+	write(agent, websocket.TextMessage, "ready")
+	read(br, websocket.TextMessage, "ready")
+	write(br, websocket.TextMessage, `{"rows":32,"cols":104}`)
+	read(agent, websocket.TextMessage, `{"rows":32,"cols":104}`)
+	write(br, websocket.BinaryMessage, "test input")
+	read(agent, websocket.BinaryMessage, "test input")
+	write(agent, websocket.BinaryMessage, "test output")
+	read(br, websocket.BinaryMessage, "test output")
+	enabled.Store(false)
+	if _, _, err := br.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+		t.Fatalf("revocation did not close browser: %v", err)
+	}
+	if _, _, err := agent.ReadMessage(); err == nil {
+		t.Fatal("revocation did not close Agent connection")
+	}
+}
+
+func TestWebSSHTOTPIsOneTimeAndThrottled(t *testing.T) {
+	h := newWebSSHHandler()
+	user := storage.User{Username: "operator", TOTPSecret: webSSHTestSecret}
+	now := time.Now()
+	code, err := totp.GenerateCode(webSSHTestSecret, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, session, status := h.issue(user, "browser", 1, webSSHPeer{}, code, now)
+	if status != http.StatusCreated {
+		t.Fatalf("could not use valid code: %d", status)
+	}
+	h.release(ticket, session)
+	for i := 0; i < 5; i++ {
+		if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, code, now); status != http.StatusForbidden {
+			t.Fatalf("unexpected code replay result: %d", status)
+		}
+	}
+	if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, code, now); status != http.StatusTooManyRequests {
+		t.Fatalf("no OTP rate limit: %d", status)
+	}
+}
+
+func TestWebSSHBoundsFrames(t *testing.T) {
+	if webSSHInput(websocket.TextMessage, []byte(`{"rows":1024,"cols":84}`)) ||
+		webSSHInput(websocket.TextMessage, []byte(`{"cmd":"ignored"}`)) ||
+		webSSHInput(websocket.BinaryMessage, make([]byte, webSSHFrameLimit+1)) ||
+		!webSSHInput(websocket.TextMessage, []byte(`{"rows":24,"cols":80}`)) {
+		t.Fatal("terminal accepted unsupported or unbounded frames")
+	}
+}
+
+func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
+	ctx := context.Background()
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	for _, user := range []string{"founder", "other-admin"} {
+		if err := repo.CreateUser(ctx, user, "", "", "unused", storage.RoleAdmin, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := storage.RemoteServer{Name: "fixture", Token: "node-fixture"}
+	if err := repo.CreateRemoteServer(ctx, &node); err != nil {
+		t.Fatal(err)
+	}
+	tokens := auth.NewTokenStore(time.Hour)
+	founder, _, _ := tokens.Issue("founder")
+	admin, _, _ := tokens.Issue("other-admin")
+	service, _, _ := tokens.IssueServiceWithTTL("founder", time.Hour)
+	h := NewWebSSHHandler(tokens, repo, &RemoteWSHandler{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/admin/plugins", h.Catalog)
+	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", h.Discovery)
+	mux.HandleFunc("PUT /api/admin/plugins/webssh", h.Configure)
+	mux.HandleFunc("PUT /api/admin/plugins/webssh/{id}", h.Configure)
+	mux.HandleFunc("POST /api/admin/plugins/webssh/{id}/sessions", h.Issue)
+	nodePath := fmt.Sprintf("/api/admin/plugins/webssh/%d", node.ID)
+	call := func(method, path, token, origin, body string, status int, contains string) {
+		t.Helper()
+		req := httptest.NewRequest(method, "https://panel.example"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != status || !strings.Contains(rec.Body.String(), contains) {
+			t.Fatalf("%s %s: got %d %s, expected %d containing %q", method, path, rec.Code, rec.Body.String(), status, contains)
+		}
+	}
+	origin := "https://panel.example"
+	call("GET", "/api/admin/plugins", admin, "", "", 200, `"can_manage":false`)
+	call("GET", "/api/admin/plugins", founder, "", "", 200, `"can_manage":true`)
+	call("GET", nodePath, founder, "", "", 200, `"enabled":true`)
+	for _, token := range []string{admin, service, ""} {
+		call("GET", nodePath, token, "", "", 403, "")
+		call("PUT", nodePath, token, origin, `{"enabled":false}`, 403, "")
+		call("POST", nodePath+"/sessions", token, origin, `{"code":"123456"}`, 403, "")
+	}
+	call("PUT", nodePath, founder, "https://other.example", `{"enabled":false}`, 403, "")
+	call("PUT", nodePath, founder, origin, `{"enabled":null}`, 400, "")
+	session := &webSSHSession{server: node.ID, done: make(chan struct{})}
+	h.sessions["fixture"] = session
+	call("PUT", nodePath, founder, origin, `{"enabled":false}`, 200, `"enabled":false`)
+	select {
+	case <-session.done:
+	default:
+		t.Fatal("panel switch did not immediately revoke the existing session")
+	}
+	call("PUT", "/api/admin/plugins/webssh", founder, origin, `{"enabled":false}`, 200, `"enabled":false`)
+	call("PUT", nodePath, founder, origin, `{"enabled":true}`, 200, `"plugin_enabled":false`)
+	call("POST", nodePath+"/sessions", founder, origin, `{"code":"123456"}`, 403, "")
+}

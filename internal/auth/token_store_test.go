@@ -209,6 +209,27 @@ func TestRequireTokenIgnoresQuerySessionToken(t *testing.T) {
 	}
 }
 
+func TestLookupInteractiveExcludesServiceSessions(t *testing.T) {
+	store := NewTokenStore(time.Hour)
+	service, _, err := store.IssueServiceWithTTL("operator", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, _, err := store.Issue("operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Lookup(service); !ok {
+		t.Fatal("normal service token behavior changed")
+	}
+	if _, ok := store.LookupInteractive(service); ok {
+		t.Fatal("a service session could pass browser authorization")
+	}
+	if username, ok := store.LookupInteractive(login); !ok || username != "operator" {
+		t.Fatal("an interactive login did not pass browser authorization")
+	}
+}
+
 func TestWebSocketTicketIsOneTimeCredential(t *testing.T) {
 	store := NewTokenStore(time.Hour)
 	sessionToken, _, err := store.Issue("active")
