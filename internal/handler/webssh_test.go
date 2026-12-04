@@ -215,9 +215,9 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 	archive := func(version string) []byte {
 		return []byte(fmt.Sprintf("{\"id\":\"webssh\",\"version\":%q,\"capability\":\"webssh.v1\",\"script\":\"/* %s */\",\"style\":\"body{}\"}", version, version))
 	}
-	old, upgraded := archive("1.0.0"), archive(webSSHVersion)
+	old, upgraded := archive("1.0.1"), archive(webSSHVersion)
 	if ok, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{
-		ID: id, Version: "1.0.0", Name: "Agent WebSSH", Capability: "webssh.v1",
+		ID: id, Version: "1.0.1", Name: "Agent WebSSH", Capability: "webssh.v1",
 	}, old); err != nil || !ok {
 		t.Fatalf("install old plugin: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 			t.Fatalf("expected %s renderer, got %+v (%v)", expected, renderer, err)
 		}
 	}
-	assertVersion("1.0.0")
+	assertVersion("1.0.1")
 	bundle = upgraded
 	market.nextRendererUpgrade = time.Time{}
 	assertVersion(webSSHVersion)
