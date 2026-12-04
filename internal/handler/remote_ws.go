@@ -327,6 +327,7 @@ type RemoteWSConnection struct {
 	// 否则走 HTTP(老 agent 兼容)。
 	Capabilities AgentCapabilities
 	webSSHLocal  string // protected by mu, updated only over the encrypted control channel
+	webSSHDetail string // protected by mu, optional diagnostic reason from encrypted control channel
 	// IPAddress 本连接 auth 时刻确定的 agent IP(PublicIPv4 优先,fallback RemoteAddr)。
 	// 留作 cleanup 时离线通知用 — agent 换 IP 重连时,DB.ip_address 已被新 conn 改成新 IP,
 	// 但旧 conn 自己记得旧 IP,用 wsConn.IPAddress 才能让"离线通知=旧 IP, 上线通知=新 IP"。
@@ -336,15 +337,23 @@ type RemoteWSConnection struct {
 }
 
 func (c *RemoteWSConnection) webSSHState() string {
-	if !c.Encrypted || c.session == nil || !c.Capabilities.WebSSH {
-		return "unsupported"
+	state, _ := c.webSSHStatusDetail()
+	return state
+}
+
+func (c *RemoteWSConnection) webSSHStatusDetail() (string, string) {
+	if !c.Encrypted || c.session == nil {
+		return "unsupported", "channel_not_encrypted"
+	}
+	if !c.Capabilities.WebSSH {
+		return "unsupported", "agent_upgrade_required"
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.webSSHLocal == "" {
-		return "checking"
+		return "checking", ""
 	}
-	return c.webSSHLocal
+	return c.webSSHLocal, c.webSSHDetail
 }
 
 // upgradeWindows 记录每台 server 的"升级抑制窗口"截止时间。
@@ -756,6 +765,23 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 				if json.Unmarshal(msg.Payload, &state) == nil && (state == "ready" || state == "disabled" || state == "unsupported") {
 					wsConn.mu.Lock()
 					wsConn.webSSHLocal = state
+					if state == "ready" {
+						wsConn.webSSHDetail = ""
+					}
+					wsConn.mu.Unlock()
+				}
+			}
+
+		case "webssh_detail_v1":
+			if authenticated && encrypted && wsConn.Capabilities.WebSSH {
+				var detail struct {
+					State  string `json:"state"`
+					Reason string `json:"reason"`
+				}
+				if json.Unmarshal(msg.Payload, &detail) == nil && (detail.State == "ready" || detail.State == "disabled" || detail.State == "unsupported") {
+					wsConn.mu.Lock()
+					wsConn.webSSHLocal = detail.State
+					wsConn.webSSHDetail = detail.Reason
 					wsConn.mu.Unlock()
 				}
 			}

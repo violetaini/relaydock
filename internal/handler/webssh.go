@@ -59,9 +59,10 @@ type webSSHAttempts struct {
 }
 
 type WebSSHHandler struct {
-	enabled    func(context.Context, int64) (bool, bool, error)
-	setEnabled func(context.Context, string, int64, bool) (bool, error)
-	agentState func(int64) string
+	enabled     func(context.Context, int64) (bool, bool, error)
+	setEnabled  func(context.Context, string, int64, bool) (bool, error)
+	agentState  func(int64) string
+	agentDetail func(int64) string
 	admin      func(context.Context, string) (storage.User, bool)
 	identity   func(context.Context, string) (storage.User, bool)
 	peer       func(context.Context, int64) (webSSHPeer, bool)
@@ -104,6 +105,14 @@ func NewWebSSHHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, 
 			return "offline"
 		}
 		return conn.webSSHState()
+	}
+	h.agentDetail = func(id int64) string {
+		conn, ok := remote.GetConnectionByServerID(id)
+		if !ok {
+			return ""
+		}
+		_, detail := conn.webSSHStatusDetail()
+		return detail
 	}
 	h.peer = func(ctx context.Context, id int64) (webSSHPeer, bool) {
 		conn, ok := remote.GetConnectionByServerID(id)
@@ -191,9 +200,13 @@ func (h *WebSSHHandler) writeNodeStatus(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	state := h.agentState(id)
+	detail := ""
+	if h.agentDetail != nil {
+		detail = h.agentDetail(id)
+	}
 	totpEnabled := user.TOTPEnabled && user.TOTPSecret != ""
 	respondJSON(w, http.StatusOK, map[string]any{
-		"enabled": node, "plugin_enabled": global, "agent_state": state,
+		"enabled": node, "plugin_enabled": global, "agent_state": state, "agent_detail": detail,
 		"ready": global && node && state == "ready" && totpEnabled, "totp_enabled": totpEnabled,
 	})
 }
