@@ -272,6 +272,14 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	call("GET", nodePath, founder, "", "", 404, "")
 	tampered = false
 	call("POST", installPath, founder, origin, "", 201, `"installed":true`)
+	market.nextRead = time.Time{}
+	prevFetch := market.fetch
+	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		t.Fatalf("unexpected catalog fetch %q on ?installed=1", path)
+		return nil, nil
+	}
+	call("GET", "/api/admin/plugins?installed=1", founder, "", "", 200, `"installed":true`)
+	market.fetch = prevFetch
 	call("POST", installPath, founder, origin, "", 409, "")
 	render := call("GET", renderPath, "", "", "", 200, "console.log('fixture')")
 	if csp := render.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts; default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {

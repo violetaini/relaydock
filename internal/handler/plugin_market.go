@@ -186,7 +186,11 @@ func (m *PluginMarket) Catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, founder := m.webSSH.identity(r.Context(), token)
-	entries, stale := m.entries(r.Context())
+	var entries []pluginCatalogEntry
+	var stale bool
+	if r.URL.Query().Get("installed") != "1" {
+		entries, stale = m.entries(r.Context())
+	}
 	installed, err := m.repo.InstalledPlugins(r.Context())
 	if err != nil {
 		http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
