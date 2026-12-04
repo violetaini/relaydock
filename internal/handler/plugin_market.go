@@ -25,7 +25,9 @@ import (
 const (
 	pluginRepositoryURL = "https://raw.githubusercontent.com/violetaini/relaydock-plugins/main/"
 	maxPluginArchive    = 2 << 20
-	webSSHArchiveDigest = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
+	webSSHArchiveV100   = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
+	webSSHArchiveV101   = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
+	webSSHVersion       = "1.0.1"
 )
 
 var pluginName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
@@ -70,9 +72,10 @@ type PluginMarket struct {
 	stale    bool
 	nextRead time.Time
 
-	installMu sync.Mutex
-	renderMu  sync.Mutex
-	renderer  *verifiedRenderer
+	installMu           sync.Mutex
+	renderMu            sync.Mutex
+	renderer            *verifiedRenderer
+	nextRendererUpgrade time.Time
 }
 
 func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *PluginMarket {
@@ -83,8 +86,13 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 		},
 	}
 	return &PluginMarket{repo: repo, webSSH: webSSH, approvedDigest: func(id, version string) string {
-		if id == "webssh" && version == "1.0.0" {
-			return webSSHArchiveDigest
+		if id == "webssh" {
+			switch version {
+			case "1.0.0":
+				return webSSHArchiveV100
+			case webSSHVersion:
+				return webSSHArchiveV101
+			}
 		}
 		return ""
 	}, fetch: func(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -317,10 +325,40 @@ func (m *PluginMarket) Uninstall(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (m *PluginMarket) upgradeWebSSHRenderer(ctx context.Context, installed string) (string, error) {
+	digest := m.approvedDigest("webssh", webSSHVersion)
+	if installed != "1.0.0" || digest == "" || time.Now().Before(m.nextRendererUpgrade) {
+		return installed, nil
+	}
+	m.nextRendererUpgrade = time.Now().Add(time.Minute)
+	download, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	raw, err := m.fetch(download, "packages/webssh-"+webSSHVersion+".json", maxPluginArchive)
+	if err != nil {
+		return installed, nil
+	}
+	if _, err := verifyPluginArchive("webssh", webSSHVersion, digest, raw); err != nil {
+		return installed, nil
+	}
+	upgraded, err := m.repo.ReplaceInstalledPluginArchive(ctx, "webssh", installed, webSSHVersion, raw)
+	if err != nil {
+		return installed, nil
+	}
+	if upgraded {
+		logger.Info("Plugin upgraded", "plugin", "webssh", "version", webSSHVersion)
+		return webSSHVersion, nil
+	}
+	return m.repo.InstalledPluginVersion(ctx, "webssh")
+}
+
 func (m *PluginMarket) webSSHRenderer(ctx context.Context) (*verifiedRenderer, error) {
 	m.renderMu.Lock()
 	defer m.renderMu.Unlock()
 	version, err := m.repo.InstalledPluginVersion(ctx, "webssh")
+	if err != nil {
+		return nil, err
+	}
+	version, err = m.upgradeWebSSHRenderer(ctx, version)
 	if err != nil {
 		return nil, err
 	}

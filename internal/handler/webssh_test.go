@@ -201,6 +201,62 @@ func TestWebSSHBoundsFrames(t *testing.T) {
 	}
 }
 
+func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) {
+	ctx := context.Background()
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if err := repo.CreateUser(ctx, "founder", "", "", "unused", storage.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	const id = "webssh"
+	archive := func(version string) []byte {
+		return []byte(fmt.Sprintf("{\"id\":\"webssh\",\"version\":%q,\"capability\":\"webssh.v1\",\"script\":\"/* %s */\",\"style\":\"body{}\"}", version, version))
+	}
+	old, upgraded := archive("1.0.0"), archive(webSSHVersion)
+	if ok, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{
+		ID: id, Version: "1.0.0", Name: "Agent WebSSH", Capability: "webssh.v1",
+	}, old); err != nil || !ok {
+		t.Fatalf("install old plugin: %v", err)
+	}
+	if _, err := repo.SetWebSSHEnabled(ctx, "founder", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	bundle := []byte("tampered plugin")
+	market := NewPluginMarket(repo, nil)
+	market.approvedDigest = func(_ string, version string) string {
+		return fmt.Sprintf("%x", sha256.Sum256(archive(version)))
+	}
+	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		if path != "packages/webssh-"+webSSHVersion+".json" {
+			t.Fatalf("unexpected download: %s", path)
+		}
+		return bundle, nil
+	}
+	assertVersion := func(expected string) {
+		t.Helper()
+		renderer, err := market.webSSHRenderer(ctx)
+		if err != nil || renderer.version != expected {
+			t.Fatalf("expected %s renderer, got %+v (%v)", expected, renderer, err)
+		}
+	}
+	assertVersion("1.0.0")
+	bundle = upgraded
+	market.nextRendererUpgrade = time.Time{}
+	assertVersion(webSSHVersion)
+	if global, _, err := repo.WebSSHEnabled(ctx, 0); err != nil || global {
+		t.Fatalf("plugin upgrade changed the global switch: %t, %v", global, err)
+	}
+	if removed, err := repo.RemovePlugin(ctx, "founder", id); err != nil || !removed {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if renderer, err := market.webSSHRenderer(ctx); err == nil || renderer != nil {
+		t.Fatal("loading the renderer restored an uninstalled plugin")
+	}
+}
+
 func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	ctx := context.Background()
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "test.db"))

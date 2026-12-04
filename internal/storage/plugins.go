@@ -56,6 +56,17 @@ func (r *TrafficRepository) InstalledPluginArchive(ctx context.Context, id strin
 	return
 }
 
+func (r *TrafficRepository) ReplaceInstalledPluginArchive(ctx context.Context, id, previous, version string, archive []byte) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE installed_plugins SET version = ?, archive = ? WHERE id = ? AND version = ?",
+		version, archive, id, previous)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (r *TrafficRepository) InstalledPluginVersion(ctx context.Context, id string) (version string, err error) {
 	err = r.db.QueryRowContext(ctx, `SELECT version FROM installed_plugins WHERE id = ?`, id).Scan(&version)
 	return
