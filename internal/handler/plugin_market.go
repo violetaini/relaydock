@@ -28,7 +28,8 @@ const (
 	webSSHArchiveV100   = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101   = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
 	webSSHArchiveV102   = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
-	webSSHVersion       = "1.0.2"
+	webSSHArchiveV103   = "2c47f1f56a9a2aec06aa5c75f246ec92d77b4fbd95daf6f39490648bb3a8f551"
+	webSSHVersion       = "1.0.3"
 )
 
 var pluginName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
@@ -93,8 +94,10 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return webSSHArchiveV100
 			case "1.0.1":
 				return webSSHArchiveV101
-			case webSSHVersion:
+			case "1.0.2":
 				return webSSHArchiveV102
+			case webSSHVersion:
+				return webSSHArchiveV103
 			}
 		}
 		return ""
@@ -330,7 +333,7 @@ func (m *PluginMarket) Uninstall(w http.ResponseWriter, r *http.Request) {
 
 func (m *PluginMarket) upgradeWebSSHRenderer(ctx context.Context, installed string) (string, error) {
 	digest := m.approvedDigest("webssh", webSSHVersion)
-	if (installed != "1.0.0" && installed != "1.0.1") || digest == "" || time.Now().Before(m.nextRendererUpgrade) {
+	if (installed == "" || installed == webSSHVersion) || digest == "" || time.Now().Before(m.nextRendererUpgrade) {
 		return installed, nil
 	}
 	m.nextRendererUpgrade = time.Now().Add(time.Minute)
