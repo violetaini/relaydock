@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS webssh_installation (
     enabled INTEGER NOT NULL DEFAULT 1
 );
 INSERT OR IGNORE INTO webssh_installation (id) VALUES (1);
+CREATE TABLE IF NOT EXISTS installed_plugins (
+    id TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    name TEXT NOT NULL,
+    publisher TEXT NOT NULL,
+    description TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    archive BLOB NOT NULL
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_installation_founder ON users (installation_founder) WHERE installation_founder = 1;
 UPDATE users SET installation_founder = 1
 WHERE rowid = (SELECT rowid FROM users WHERE role = 'admin' ORDER BY created_at, rowid LIMIT 1)
@@ -61,11 +70,13 @@ func (r *TrafficRepository) IsInstallationFounder(ctx context.Context, username 
 
 func (r *TrafficRepository) WebSSHEnabled(ctx context.Context, serverID int64) (global, node bool, err error) {
 	if serverID == 0 {
-		err = r.db.QueryRowContext(ctx, `SELECT enabled FROM webssh_installation WHERE id = 1`).Scan(&global)
+		err = r.db.QueryRowContext(ctx, `SELECT w.enabled FROM webssh_installation w
+			CROSS JOIN installed_plugins p WHERE w.id = 1 AND p.id = 'webssh'`).Scan(&global)
 		return
 	}
 	err = r.db.QueryRowContext(ctx, `SELECT w.enabled, s.webssh_enabled
-		FROM webssh_installation w CROSS JOIN remote_servers s WHERE w.id = 1 AND s.id = ?`, serverID).Scan(&global, &node)
+		FROM webssh_installation w CROSS JOIN remote_servers s CROSS JOIN installed_plugins p
+		WHERE w.id = 1 AND p.id = 'webssh' AND s.id = ?`, serverID).Scan(&global, &node)
 	return
 }
 
@@ -77,8 +88,8 @@ func (r *TrafficRepository) SetWebSSHEnabled(ctx context.Context, founder string
 		serverID = 1
 	}
 	result, err := r.db.ExecContext(ctx, query+` AND EXISTS (
-		SELECT 1 FROM users WHERE username = ? AND installation_founder = 1 AND is_active = 1 AND role = 'admin'
-	)`, enabled, serverID, founder)
+		SELECT 1 FROM installed_plugins WHERE id = 'webssh'
+	) AND EXISTS (`+activeFounderSQL+`)`, enabled, serverID, founder)
 	if err != nil {
 		return false, err
 	}

@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -77,8 +79,8 @@ func TestWebSSHMigrationPinsEarliestExistingAdminAndPersistsNodeOverride(t *test
 	if got, err := repo.IsInstallationFounder(ctx, "earliest"); err != nil || !got {
 		t.Fatalf("legacy founder = %v, %v", got, err)
 	}
-	if enabled, nodeEnabled, err := repo.WebSSHEnabled(ctx, node.ID); err != nil || !enabled || !nodeEnabled || node.ID <= 0 {
-		t.Fatalf("legacy node defaults = %v, %v, %v (id %d)", enabled, nodeEnabled, err, node.ID)
+	if enabled, _, err := repo.WebSSHEnabled(ctx, node.ID); !errors.Is(err, sql.ErrNoRows) || enabled || node.ID <= 0 {
+		t.Fatalf("legacy node with no plugin = %v, %v (id %d)", enabled, err, node.ID)
 	}
 	if updated, err := repo.SetWebSSHEnabled(ctx, "later", node.ID, false); err != nil || updated {
 		t.Fatalf("ordinary admin changed the node setting: %v, %v", updated, err)
@@ -88,6 +90,13 @@ func TestWebSSHMigrationPinsEarliestExistingAdminAndPersistsNodeOverride(t *test
 	}
 	if err := repo.UpdateUserStatus(ctx, "earliest", true); err != nil {
 		t.Fatal(err)
+	}
+	plugin := InstalledPlugin{ID: "webssh", Version: "1.0.0", Capability: "webssh.v1", Name: "fixture"}
+	if created, err := repo.InstallPlugin(ctx, "earliest", plugin, []byte("fixture archive")); err != nil || !created {
+		t.Fatalf("active founder could not install: %v, %v", created, err)
+	}
+	if enabled, nodeEnabled, err := repo.WebSSHEnabled(ctx, node.ID); err != nil || !enabled || !nodeEnabled {
+		t.Fatalf("installed plugin node defaults = %v, %v, %v", enabled, nodeEnabled, err)
 	}
 	if updated, err := repo.SetWebSSHEnabled(ctx, "earliest", node.ID, false); err != nil || !updated {
 		t.Fatalf("active founder could not disable WebSSH: %v, %v", updated, err)

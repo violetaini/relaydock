@@ -1,12 +1,12 @@
 package version
 
 // 版本是当前应用程序版本
-const Version = "0.6.57"
+const Version = "0.6.58"
 
 // APIContract is the compatibility level shared by the control-plane HTTP API
 // and externally deployed frontend bundles. It changes only when a frontend
 // cannot safely run against the immediately preceding API contract.
-const APIContract = 3
+const APIContract = 4
 
 const AgentUserAgent = "relaydock-agent/0.1"
 

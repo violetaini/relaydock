@@ -66,6 +66,7 @@ type WebSSHHandler struct {
 	identity   func(context.Context, string) (storage.User, bool)
 	peer       func(context.Context, int64) (webSSHPeer, bool)
 	audit      func(event string, s *webSSHSession)
+	lifecycle  sync.Mutex // serializes new session issuance with package and switch changes
 	mu         sync.Mutex
 	sessions   map[string]*webSSHSession // browser tickets remain reserved until cleanup
 	attempts   map[string]webSSHAttempts
@@ -197,25 +198,6 @@ func (h *WebSSHHandler) writeNodeStatus(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-func (h *WebSSHHandler) Catalog(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	_, ok := h.admin(r.Context(), auth.BearerToken(r))
-	if !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	_, founder := h.identity(r.Context(), auth.BearerToken(r))
-	global, _, err := h.enabled(r.Context(), 0)
-	if err != nil {
-		http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	respondJSON(w, http.StatusOK, map[string]any{"plugins": []map[string]any{{
-		"id": "webssh", "name": "Agent WebSSH", "version": "1.0.0", "publisher": "RelayDock",
-		"enabled": global, "can_manage": founder,
-	}}})
-}
-
 func (h *WebSSHHandler) Configure(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	user, ok := h.identity(r.Context(), auth.BearerToken(r))
@@ -241,6 +223,8 @@ func (h *WebSSHHandler) Configure(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid WebSSH setting", http.StatusBadRequest)
 		return
 	}
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
 	saved, err := h.setEnabled(r.Context(), user.Username, id, *body.Enabled)
 	if err != nil {
 		http.Error(w, "WebSSH settings unavailable", http.StatusServiceUnavailable)
@@ -251,14 +235,7 @@ func (h *WebSSHHandler) Configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !*body.Enabled {
-		h.mu.Lock()
-		for ticket, session := range h.sessions {
-			if id == 0 || session.server == id {
-				delete(h.sessions, ticket)
-				close(session.done)
-			}
-		}
-		h.mu.Unlock()
+		h.revokeSessions(id)
 	}
 	logger.Info("WebSSH setting changed", "operator", user.Username, "server_id", id, "enabled", *body.Enabled)
 	if id > 0 {
@@ -266,6 +243,17 @@ func (h *WebSSHHandler) Configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]bool{"enabled": *body.Enabled})
+}
+
+func (h *WebSSHHandler) revokeSessions(id int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ticket, session := range h.sessions {
+		if id == 0 || session.server == id {
+			delete(h.sessions, ticket)
+			close(session.done)
+		}
+	}
 }
 
 func webSSHRandom() string {
@@ -347,6 +335,12 @@ func (h *WebSSHHandler) Issue(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
 		http.Error(w, "invalid verification request", http.StatusBadRequest)
+		return
+	}
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+	if !h.allows(r.Context(), id) {
+		http.Error(w, "WebSSH is not authorized", http.StatusForbidden)
 		return
 	}
 	peer, ok := h.peer(r.Context(), id)

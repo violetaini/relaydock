@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -211,14 +212,41 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	admin, _, _ := tokens.Issue("other-admin")
 	service, _, _ := tokens.IssueServiceWithTTL("founder", time.Hour)
 	h := NewWebSSHHandler(tokens, repo, &RemoteWSHandler{})
+	market := NewPluginMarket(repo, h)
+	bundle := []byte(`{"id":"webssh","version":"1.0.0","capability":"webssh.v1","script":"console.log('fixture')","style":"body{margin:0}","notices":"fixture"}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(bundle))
+	market.approvedDigest = func(id, version string) string {
+		if id == "webssh" && version == "1.0.0" {
+			return digest
+		}
+		return ""
+	}
+	tampered := true
+	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		switch path {
+		case "catalog.json":
+			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"1.0.0","capability":"webssh.v1","name":"Agent WebSSH","publisher":"RelayDock","description":"Fixture","sha256":"%s"}]}`, digest)), nil
+		case "packages/webssh-1.0.0.json":
+			if tampered {
+				return []byte("tampered"), nil
+			}
+			return bundle, nil
+		default:
+			t.Fatalf("unexpected plugin source path %q", path)
+			return nil, nil
+		}
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/admin/plugins", h.Catalog)
+	mux.HandleFunc("GET /api/admin/plugins", market.Catalog)
+	mux.HandleFunc("POST /api/admin/plugins/{plugin}/install", market.Install)
+	mux.HandleFunc("DELETE /api/admin/plugins/{plugin}/installation", market.Uninstall)
+	mux.HandleFunc("GET /api/plugins/webssh/renderer", market.WebSSHRenderer)
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", h.Discovery)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh", h.Configure)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh/{id}", h.Configure)
 	mux.HandleFunc("POST /api/admin/plugins/webssh/{id}/sessions", h.Issue)
 	nodePath := fmt.Sprintf("/api/admin/plugins/webssh/%d", node.ID)
-	call := func(method, path, token, origin, body string, status int, contains string) {
+	call := func(method, path, token, origin, body string, status int, contains string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "https://panel.example"+path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -228,10 +256,27 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 		if rec.Code != status || !strings.Contains(rec.Body.String(), contains) {
 			t.Fatalf("%s %s: got %d %s, expected %d containing %q", method, path, rec.Code, rec.Body.String(), status, contains)
 		}
+		return rec
 	}
 	origin := "https://panel.example"
 	call("GET", "/api/admin/plugins", admin, "", "", 200, `"can_manage":false`)
-	call("GET", "/api/admin/plugins", founder, "", "", 200, `"can_manage":true`)
+	call("GET", "/api/admin/plugins", founder, "", "", 200, `"can_install":true`)
+	installPath := "/api/admin/plugins/webssh/install"
+	uninstallPath := "/api/admin/plugins/webssh/installation"
+	renderPath := "/api/plugins/webssh/renderer"
+	call("POST", installPath, admin, origin, "", 403, "")
+	call("POST", installPath, founder, "https://other.example", "", 403, "")
+	call("GET", nodePath, founder, "", "", 404, "")
+	call("GET", renderPath, "", "", "", 404, "")
+	call("POST", installPath, founder, origin, "", 502, "plugin verification failed")
+	call("GET", nodePath, founder, "", "", 404, "")
+	tampered = false
+	call("POST", installPath, founder, origin, "", 201, `"installed":true`)
+	call("POST", installPath, founder, origin, "", 409, "")
+	render := call("GET", renderPath, "", "", "", 200, "console.log('fixture')")
+	if csp := render.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts; default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {
+		t.Fatalf("renderer CSP = %q", csp)
+	}
 	call("GET", nodePath, founder, "", "", 200, `"enabled":true`)
 	for _, token := range []string{admin, service, ""} {
 		call("GET", nodePath, token, "", "", 403, "")
@@ -251,4 +296,18 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	call("PUT", "/api/admin/plugins/webssh", founder, origin, `{"enabled":false}`, 200, `"enabled":false`)
 	call("PUT", nodePath, founder, origin, `{"enabled":true}`, 200, `"plugin_enabled":false`)
 	call("POST", nodePath+"/sessions", founder, origin, `{"code":"123456"}`, 403, "")
+	pending := &webSSHSession{server: node.ID, done: make(chan struct{})}
+	h.sessions["pending"] = pending
+	call("DELETE", uninstallPath, admin, origin, "", 403, "")
+	call("DELETE", uninstallPath, founder, origin, "", 204, "")
+	select {
+	case <-pending.done:
+	default:
+		t.Fatal("uninstall did not revoke the session")
+	}
+	call("DELETE", uninstallPath, founder, origin, "", 204, "")
+	call("GET", "/api/admin/plugins", founder, "", "", 200, `"installed":false`)
+	call("GET", renderPath, "", "", "", 404, "")
+	call("GET", nodePath, founder, "", "", 404, "")
+	call("POST", installPath, founder, origin, "", 201, `"enabled":false`)
 }
