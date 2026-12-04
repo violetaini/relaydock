@@ -14,12 +14,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pquerna/otp/totp"
 	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/storage"
 )
-
-const webSSHTestSecret = "JBSWY3DPEHPK3PXP"
 
 func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T) {
 	h := newWebSSHHandler()
@@ -29,7 +26,7 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 		return true, id == 7 && enabled.Load(), nil
 	}
 	h.identity = func(_ context.Context, token string) (storage.User, bool) {
-		return storage.User{Username: "operator", TOTPEnabled: true, TOTPSecret: webSSHTestSecret}, token == "interactive"
+		return storage.User{Username: "operator"}, token == "interactive"
 	}
 	agentTicket := make(chan string, 1)
 	h.peer = func(_ context.Context, id int64) (webSSHPeer, bool) {
@@ -50,11 +47,7 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 	wss := strings.Replace(server.URL, "https://", "wss://", 1)
 	post := func(id, origin, token string) (int, string) {
 		t.Helper()
-		code, err := totp.GenerateCode(webSSHTestSecret, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/admin/plugins/webssh/"+id+"/sessions", strings.NewReader(`{"code":"`+code+`"}`))
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/admin/plugins/webssh/"+id+"/sessions", strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,26 +152,26 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 	}
 }
 
-func TestWebSSHTOTPIsOneTimeAndThrottled(t *testing.T) {
+func TestWebSSHSessionLimitsWithoutTOTP(t *testing.T) {
 	h := newWebSSHHandler()
-	user := storage.User{Username: "operator", TOTPSecret: webSSHTestSecret}
+	user := storage.User{Username: "operator"}
 	now := time.Now()
-	code, err := totp.GenerateCode(webSSHTestSecret, now)
-	if err != nil {
-		t.Fatal(err)
+	ticket, session, status := h.issue(user, "browser", 1, webSSHPeer{}, now)
+	if status != http.StatusCreated || ticket == "" || session == nil {
+		t.Fatalf("could not issue session without TOTP: %d", status)
 	}
-	ticket, session, status := h.issue(user, "browser", 1, webSSHPeer{}, code, now)
-	if status != http.StatusCreated {
-		t.Fatalf("could not use valid code: %d", status)
+	if _, _, status := h.issue(user, "browser", 1, webSSHPeer{}, now); status != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate server session, got %d", status)
+	}
+	if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, now); status != http.StatusCreated {
+		t.Fatalf("expected second server session allowed, got %d", status)
+	}
+	if _, _, status := h.issue(user, "browser", 3, webSSHPeer{}, now); status != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 per-operator session limit, got %d", status)
 	}
 	h.release(ticket, session)
-	for i := 0; i < 5; i++ {
-		if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, code, now); status != http.StatusForbidden {
-			t.Fatalf("unexpected code replay result: %d", status)
-		}
-	}
-	if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, code, now); status != http.StatusTooManyRequests {
-		t.Fatalf("no OTP rate limit: %d", status)
+	if _, _, status := h.issue(user, "browser", 1, webSSHPeer{}, now); status != http.StatusCreated {
+		t.Fatalf("expected session allowed after release, got %d", status)
 	}
 }
 
@@ -289,7 +282,7 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	for _, token := range []string{admin, service, ""} {
 		call("GET", nodePath, token, "", "", 403, "")
 		call("PUT", nodePath, token, origin, `{"enabled":false}`, 403, "")
-		call("POST", nodePath+"/sessions", token, origin, `{"code":"123456"}`, 403, "")
+		call("POST", nodePath+"/sessions", token, origin, `{}`, 403, "")
 	}
 	call("PUT", nodePath, founder, "https://other.example", `{"enabled":false}`, 403, "")
 	call("PUT", nodePath, founder, origin, `{"enabled":null}`, 400, "")
@@ -303,7 +296,7 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	}
 	call("PUT", "/api/admin/plugins/webssh", founder, origin, `{"enabled":false}`, 200, `"enabled":false`)
 	call("PUT", nodePath, founder, origin, `{"enabled":true}`, 200, `"plugin_enabled":false`)
-	call("POST", nodePath+"/sessions", founder, origin, `{"code":"123456"}`, 403, "")
+	call("POST", nodePath+"/sessions", founder, origin, `{}`, 403, "")
 	pending := &webSSHSession{server: node.ID, done: make(chan struct{})}
 	h.sessions["pending"] = pending
 	call("DELETE", uninstallPath, admin, origin, "", 403, "")

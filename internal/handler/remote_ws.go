@@ -86,7 +86,8 @@ type WSAuthPayload struct {
 // 新增字段时 master 老二进制反序列化忽略未知字段,agent 老二进制不发字段 = false,
 // 因此该结构可以前向兼容地扩展。
 type AgentCapabilities struct {
-	WebSSH bool `json:"webssh_v1,omitempty"`
+	WebSSH      bool `json:"webssh_v1,omitempty"`
+	WebSSHFiles bool `json:"webssh_files_v1,omitempty"`
 	// RPC 表示 agent 实现了 WSMsgTypeRPCCall handler — master 可以用 WS 通道
 	// 替代反向 HTTP 调用 /api/child/* 系列 endpoint。
 	RPC bool `json:"rpc,omitempty"`

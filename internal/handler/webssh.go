@@ -3,8 +3,6 @@ package handler
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pquerna/otp/totp"
 	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/logger"
 	"github.com/violetaini/relaydock/internal/storage"
@@ -39,44 +36,40 @@ type webSSHPeer struct {
 }
 
 type webSSHSession struct {
-	id          string
-	user        string
-	login       string
-	server      int64
-	peer        webSSHPeer
-	factor      [sha256.Size]byte
-	expires     time.Time
+	id      string
+	user    string
+	login   string
+	server  int64
+	peer    webSSHPeer
+	expires time.Time
 	agentTicket string
 	agent       chan *websocket.Conn
 	done        chan struct{}
 	claimed     bool
 }
 
-type webSSHAttempts struct {
-	start        time.Time
-	count        int
-	lastUsedStep int64
-}
-
 type WebSSHHandler struct {
-	enabled     func(context.Context, int64) (bool, bool, error)
-	setEnabled  func(context.Context, string, int64, bool) (bool, error)
-	agentState  func(int64) string
-	agentDetail func(int64) string
-	admin      func(context.Context, string) (storage.User, bool)
-	identity   func(context.Context, string) (storage.User, bool)
-	peer       func(context.Context, int64) (webSSHPeer, bool)
-	audit      func(event string, s *webSSHSession)
-	lifecycle  sync.Mutex // serializes new session issuance with package and switch changes
-	mu         sync.Mutex
-	sessions   map[string]*webSSHSession // browser tickets remain reserved until cleanup
-	attempts   map[string]webSSHAttempts
-	handshakes chan struct{}
+	enabled      func(context.Context, int64) (bool, bool, error)
+	setEnabled   func(context.Context, string, int64, bool) (bool, error)
+	agentState   func(int64) string
+	agentDetail  func(int64) string
+	filesCapable func(int64) bool
+	callAgent    func(context.Context, int64, string, string, string, []byte, time.Duration) (int, []byte, error)
+	admin        func(context.Context, string) (storage.User, bool)
+	identity     func(context.Context, string) (storage.User, bool)
+	peer         func(context.Context, int64) (webSSHPeer, bool)
+	audit        func(event string, s *webSSHSession)
+	lifecycle    sync.Mutex // serializes new session issuance with package and switch changes
+	mu           sync.Mutex
+	sessions     map[string]*webSSHSession // browser tickets remain reserved until cleanup
+	handshakes   chan struct{}
 }
 
 func newWebSSHHandler() *WebSSHHandler {
-	return &WebSSHHandler{sessions: make(map[string]*webSSHSession), attempts: make(map[string]webSSHAttempts),
-		handshakes: make(chan struct{}, 32)}
+	return &WebSSHHandler{
+		sessions:   make(map[string]*webSSHSession),
+		handshakes: make(chan struct{}, 32),
+	}
 }
 
 func NewWebSSHHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, remote *RemoteWSHandler) *WebSSHHandler {
@@ -114,6 +107,11 @@ func NewWebSSHHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, 
 		_, detail := conn.webSSHStatusDetail()
 		return detail
 	}
+	h.filesCapable = func(id int64) bool {
+		conn, ok := remote.GetConnectionByServerID(id)
+		return ok && conn.Capabilities.RPC && conn.Capabilities.WebSSHFiles
+	}
+	h.callAgent = remote.CallAgent
 	h.peer = func(ctx context.Context, id int64) (webSSHPeer, bool) {
 		conn, ok := remote.GetConnectionByServerID(id)
 		if !ok || conn.webSSHState() != "ready" {
@@ -152,7 +150,7 @@ func (h *WebSSHHandler) authorization(ctx context.Context, s *webSSHSession) boo
 		return false
 	}
 	user, ok := h.identity(ctx, s.login)
-	return ok && user.Username == s.user && user.TOTPEnabled && sha256.Sum256([]byte(user.TOTPSecret)) == s.factor
+	return ok && user.Username == s.user
 }
 
 func (h *WebSSHHandler) allows(ctx context.Context, id int64) bool {
@@ -204,10 +202,10 @@ func (h *WebSSHHandler) writeNodeStatus(w http.ResponseWriter, r *http.Request, 
 	if h.agentDetail != nil {
 		detail = h.agentDetail(id)
 	}
-	totpEnabled := user.TOTPEnabled && user.TOTPSecret != ""
+	filesSupported := h.filesCapable != nil && h.filesCapable(id)
 	respondJSON(w, http.StatusOK, map[string]any{
 		"enabled": node, "plugin_enabled": global, "agent_state": state, "agent_detail": detail,
-		"ready": global && node && state == "ready" && totpEnabled, "totp_enabled": totpEnabled,
+		"ready": global && node && state == "ready", "files_supported": filesSupported,
 	})
 }
 
@@ -275,28 +273,9 @@ func webSSHRandom() string {
 	return hex.EncodeToString(key[:])
 }
 
-func (h *WebSSHHandler) issue(user storage.User, login string, id int64, peer webSSHPeer, code string, now time.Time) (string, *webSSHSession, int) {
+func (h *WebSSHHandler) issue(user storage.User, login string, id int64, peer webSSHPeer, now time.Time) (string, *webSSHSession, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for name, attempt := range h.attempts {
-		if now.Sub(attempt.start) >= 5*time.Minute {
-			delete(h.attempts, name)
-		}
-	}
-	attempt := h.attempts[user.Username]
-	if attempt.start.IsZero() {
-		attempt.start = now
-	}
-	if attempt.count >= 5 {
-		return "", nil, http.StatusTooManyRequests
-	}
-	attempt.count++
-	h.attempts[user.Username] = attempt
-	valid, err := totp.GenerateCode(user.TOTPSecret, now)
-	step := now.Unix() / 30
-	if err != nil || subtle.ConstantTimeCompare([]byte(code), []byte(valid)) != 1 || step <= attempt.lastUsedStep {
-		return "", nil, http.StatusForbidden
-	}
 	count := 0
 	for _, session := range h.sessions {
 		if session.server == id {
@@ -309,13 +288,17 @@ func (h *WebSSHHandler) issue(user storage.User, login string, id int64, peer we
 	if len(h.sessions) >= 16 || count >= 2 {
 		return "", nil, http.StatusTooManyRequests
 	}
-	attempt.lastUsedStep = step
-	attempt.count = 0
-	h.attempts[user.Username] = attempt
 	ticket := webSSHRandom()
-	s := &webSSHSession{id: webSSHRandom()[:24], user: user.Username, login: login, server: id, peer: peer,
-		factor:  sha256.Sum256([]byte(user.TOTPSecret)),
-		expires: now.Add(webSSHTicketTTL), agent: make(chan *websocket.Conn, 1), done: make(chan struct{})}
+	s := &webSSHSession{
+		id:      webSSHRandom()[:24],
+		user:    user.Username,
+		login:   login,
+		server:  id,
+		peer:    peer,
+		expires: now.Add(webSSHTicketTTL),
+		agent:   make(chan *websocket.Conn, 1),
+		done:    make(chan struct{}),
+	}
 	h.sessions[ticket] = s
 	time.AfterFunc(webSSHTicketTTL, func() {
 		h.mu.Lock()
@@ -337,18 +320,18 @@ func (h *WebSSHHandler) Issue(w http.ResponseWriter, r *http.Request) {
 	login := auth.BearerToken(r)
 	user, ok := h.identity(r.Context(), login)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if !ok || !user.TOTPEnabled || user.TOTPSecret == "" || !h.allows(r.Context(), id) {
+	if !ok || !h.allows(r.Context(), id) {
 		http.Error(w, "WebSSH is not authorized", http.StatusForbidden)
 		return
 	}
-	var body struct {
-		Code string `json:"code"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || len(body.Code) != 6 {
-		http.Error(w, "invalid verification request", http.StatusBadRequest)
-		return
+	if r.Body != nil {
+		var body struct{}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid session request", http.StatusBadRequest)
+			return
+		}
 	}
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
@@ -361,9 +344,9 @@ func (h *WebSSHHandler) Issue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "WebSSH Agent is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ticket, s, status := h.issue(user, login, id, peer, body.Code, time.Now())
+	ticket, s, status := h.issue(user, login, id, peer, time.Now())
 	if s == nil {
-		http.Error(w, "verification failed or a terminal is already active", status)
+		http.Error(w, "a terminal session is already active or limit reached", status)
 		return
 	}
 	h.audit("authorized", s)
