@@ -36,15 +36,16 @@ type webSSHPeer struct {
 }
 
 type webSSHSession struct {
-	id      string
-	user    string
-	login   string
-	server  int64
-	peer    webSSHPeer
-	expires time.Time
+	id          string
+	user        string
+	login       string
+	server      int64
+	peer        webSSHPeer
+	expires     time.Time
 	agentTicket string
 	agent       chan *websocket.Conn
 	done        chan struct{}
+	stopReason  string // Written before closing done.
 	claimed     bool
 }
 
@@ -281,21 +282,14 @@ func (h *WebSSHHandler) issue(user storage.User, login string, id int64, peer we
 			continue
 		}
 		if session.user == user.Username {
-			// Supersede this operator's previous session/ticket on the same server
-			// so reconnects, page reloads, or rapid modal reopens never fail with 409.
 			delete(h.sessions, oldTicket)
+			session.stopReason = "terminal session replaced"
 			close(session.done)
-			continue
+			break
 		}
 		return "", nil, http.StatusConflict
 	}
-	count := 0
-	for _, session := range h.sessions {
-		if session.user == user.Username {
-			count++
-		}
-	}
-	if len(h.sessions) >= 16 || count >= 2 {
+	if len(h.sessions) >= 16 {
 		return "", nil, http.StatusTooManyRequests
 	}
 	ticket := webSSHRandom()
@@ -356,7 +350,11 @@ func (h *WebSSHHandler) Issue(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket, s, status := h.issue(user, login, id, peer, time.Now())
 	if s == nil {
-		http.Error(w, "a terminal session is already active or limit reached", status)
+		message := "all 16 terminal sessions are in use"
+		if status == http.StatusConflict {
+			message = "this Agent already has an active terminal session"
+		}
+		respondJSON(w, status, map[string]string{"error": message})
 		return
 	}
 	h.audit("authorized", s)
@@ -426,6 +424,17 @@ func webSSHClose(conn *websocket.Conn, message string) {
 	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, message), time.Now().Add(time.Second))
 }
 
+func (s *webSSHSession) revokedReason(fallback string) string {
+	select {
+	case <-s.done:
+		if s.stopReason != "" {
+			return s.stopReason
+		}
+	default:
+	}
+	return fallback
+}
+
 func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 	if !webSSHSameOrigin(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -460,17 +469,17 @@ func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.release(ticket, s)
 	if !h.authorization(r.Context(), s) || s.peer.invite(s.id, agentTicket) != nil {
-		webSSHClose(conn, "Agent is unavailable")
+		webSSHClose(conn, s.revokedReason("Agent is unavailable"))
 		return
 	}
 	timer := time.NewTimer(webSSHAttachTTL)
 	defer timer.Stop()
 	select {
 	case <-s.done:
-		webSSHClose(conn, "authorization revoked")
+		webSSHClose(conn, s.revokedReason("authorization revoked"))
 	case agent := <-s.agent:
 		if !h.authorization(r.Context(), s) {
-			webSSHClose(conn, "authorization revoked")
+			webSSHClose(conn, s.revokedReason("authorization revoked"))
 			return
 		}
 		_ = agent.SetWriteDeadline(time.Now().Add(3 * time.Second))
@@ -557,10 +566,10 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession)
 	for {
 		select {
 		case <-s.done:
-			webSSHClose(browser, "authorization revoked")
+			webSSHClose(browser, s.revokedReason("authorization revoked"))
 			return
 		case <-stop:
-			webSSHClose(browser, "terminal disconnected")
+			webSSHClose(browser, s.revokedReason("terminal disconnected"))
 			return
 		case <-lease.C:
 			webSSHClose(browser, "session expired")
@@ -574,7 +583,7 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession)
 			allowed := h.authorization(ctx, s)
 			cancel()
 			if !allowed || time.Since(time.Unix(lastInput.Load(), 0)) >= webSSHIdleTimeout {
-				webSSHClose(browser, "authorization revoked or idle timeout")
+				webSSHClose(browser, s.revokedReason("authorization revoked or idle timeout"))
 				return
 			}
 		case <-ping.C:

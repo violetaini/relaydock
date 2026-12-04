@@ -175,11 +175,16 @@ func TestWebSSHSessionLimitsWithoutTOTP(t *testing.T) {
 	default:
 		t.Fatal("expected superseded session done channel to close")
 	}
-	if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, now); status != http.StatusCreated {
-		t.Fatalf("expected second server session allowed, got %d", status)
+	if reason := session.revokedReason("authorization revoked"); reason != "terminal session replaced" {
+		t.Fatalf("expected a replacement reason, got %q", reason)
 	}
-	if _, _, status := h.issue(user, "browser", 3, webSSHPeer{}, now); status != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 per-operator session limit, got %d", status)
+	for id := int64(2); id <= 16; id++ {
+		if _, _, status := h.issue(user, "browser", id, webSSHPeer{}, now); status != http.StatusCreated {
+			t.Fatalf("expected separate session for node %d, got %d", id, status)
+		}
+	}
+	if _, _, status := h.issue(user, "browser", 17, webSSHPeer{}, now); status != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 at the panel-wide capacity, got %d", status)
 	}
 	h.release(ticket2, session2)
 	if _, _, status := h.issue(user, "browser", 1, webSSHPeer{}, now); status != http.StatusCreated {
