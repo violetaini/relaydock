@@ -276,11 +276,21 @@ func webSSHRandom() string {
 func (h *WebSSHHandler) issue(user storage.User, login string, id int64, peer webSSHPeer, now time.Time) (string, *webSSHSession, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for oldTicket, session := range h.sessions {
+		if session.server != id {
+			continue
+		}
+		if session.user == user.Username {
+			// Supersede this operator's previous session/ticket on the same server
+			// so reconnects, page reloads, or rapid modal reopens never fail with 409.
+			delete(h.sessions, oldTicket)
+			close(session.done)
+			continue
+		}
+		return "", nil, http.StatusConflict
+	}
 	count := 0
 	for _, session := range h.sessions {
-		if session.server == id {
-			return "", nil, http.StatusConflict
-		}
 		if session.user == user.Username {
 			count++
 		}

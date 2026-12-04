@@ -155,13 +155,25 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 func TestWebSSHSessionLimitsWithoutTOTP(t *testing.T) {
 	h := newWebSSHHandler()
 	user := storage.User{Username: "operator"}
+	other := storage.User{Username: "other-operator"}
 	now := time.Now()
 	ticket, session, status := h.issue(user, "browser", 1, webSSHPeer{}, now)
 	if status != http.StatusCreated || ticket == "" || session == nil {
 		t.Fatalf("could not issue session without TOTP: %d", status)
 	}
-	if _, _, status := h.issue(user, "browser", 1, webSSHPeer{}, now); status != http.StatusConflict {
-		t.Fatalf("expected 409 for duplicate server session, got %d", status)
+	// Different operator on same server hits 409 Conflict
+	if _, _, status := h.issue(other, "browser", 1, webSSHPeer{}, now); status != http.StatusConflict {
+		t.Fatalf("expected 409 for competing operator on same server, got %d", status)
+	}
+	// Same operator on same server supersedes prior session cleanly
+	ticket2, session2, status := h.issue(user, "browser", 1, webSSHPeer{}, now)
+	if status != http.StatusCreated || ticket2 == ticket || session2 == nil {
+		t.Fatalf("expected same operator reconnect to supersede previous session, got %d", status)
+	}
+	select {
+	case <-session.done:
+	default:
+		t.Fatal("expected superseded session done channel to close")
 	}
 	if _, _, status := h.issue(user, "browser", 2, webSSHPeer{}, now); status != http.StatusCreated {
 		t.Fatalf("expected second server session allowed, got %d", status)
@@ -169,7 +181,7 @@ func TestWebSSHSessionLimitsWithoutTOTP(t *testing.T) {
 	if _, _, status := h.issue(user, "browser", 3, webSSHPeer{}, now); status != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 per-operator session limit, got %d", status)
 	}
-	h.release(ticket, session)
+	h.release(ticket2, session2)
 	if _, _, status := h.issue(user, "browser", 1, webSSHPeer{}, now); status != http.StatusCreated {
 		t.Fatalf("expected session allowed after release, got %d", status)
 	}
