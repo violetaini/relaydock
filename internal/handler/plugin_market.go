@@ -528,5 +528,7 @@ func (m *PluginMarket) WebSSHRenderer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", renderer.csp)
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	_, _ = io.WriteString(w, renderer.html)
 }

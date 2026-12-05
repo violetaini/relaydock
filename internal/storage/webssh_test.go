@@ -109,4 +109,17 @@ func TestWebSSHMigrationPinsEarliestExistingAdminAndPersistsNodeOverride(t *test
 	if enabled, nodeEnabled, err := repo.WebSSHEnabled(ctx, node.ID); err != nil || !enabled || nodeEnabled {
 		t.Fatalf("node override lost after restart: %v, %v, %v", enabled, nodeEnabled, err)
 	}
+	federated := RemoteServer{Name: "shared-node", Token: "shared-tok"}
+	if err := repo.CreateRemoteServer(ctx, &federated); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetFederatedServer(ctx, federated.ID, "https://owner.example", "share-tok", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.WebSSHEnabled(ctx, federated.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows for federated server WebSSH lookup, got %v", err)
+	}
+	if updated, err := repo.SetWebSSHEnabled(ctx, "earliest", federated.ID, false); err != nil || updated {
+		t.Fatalf("federated server should not be writable by WebSSH toggle: %v, %v", updated, err)
+	}
 }

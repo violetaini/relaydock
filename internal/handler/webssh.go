@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -387,7 +388,7 @@ func (h *WebSSHHandler) claimAgent(ticket string) *webSSHSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, s := range h.sessions {
-		if s.claimed && s.agentTicket != "" && s.agentTicket == ticket && time.Now().Before(s.expires) {
+		if s.claimed && s.agentTicket != "" && subtle.ConstantTimeCompare([]byte(s.agentTicket), []byte(ticket)) == 1 && time.Now().Before(s.expires) {
 			s.agentTicket = ""
 			return s
 		}

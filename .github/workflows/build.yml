@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_SOURCE_SHA: b4070bbc9774022e9f3af5ce4383d65e0bc295fc
+  AGENT_SOURCE_SHA: cd7b69815ba418cd178d727aa74ccea6bfd13cd4
 
 jobs:
   verify:

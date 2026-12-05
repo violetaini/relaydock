@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -78,6 +79,9 @@ func (r *TrafficRepository) WebSSHEnabled(ctx context.Context, serverID int64) (
 			CROSS JOIN installed_plugins p WHERE w.id = 1 AND p.id = 'webssh'`).Scan(&global)
 		return
 	}
+	if serverID > 0 && r.IsFederatedServer(ctx, serverID) {
+		return false, false, sql.ErrNoRows
+	}
 	err = r.db.QueryRowContext(ctx, `SELECT w.enabled, s.webssh_enabled
 		FROM webssh_installation w CROSS JOIN remote_servers s CROSS JOIN installed_plugins p
 		WHERE w.id = 1 AND p.id = 'webssh' AND s.id = ?`, serverID).Scan(&global, &node)
@@ -86,6 +90,9 @@ func (r *TrafficRepository) WebSSHEnabled(ctx context.Context, serverID int64) (
 
 // Apply the authorization condition in the same write as the switch.
 func (r *TrafficRepository) SetWebSSHEnabled(ctx context.Context, founder string, serverID int64, enabled bool) (bool, error) {
+	if serverID > 0 && r.IsFederatedServer(ctx, serverID) {
+		return false, nil
+	}
 	query := `UPDATE remote_servers SET webssh_enabled = ? WHERE id = ?`
 	if serverID == 0 {
 		query = `UPDATE webssh_installation SET enabled = ? WHERE id = ?`

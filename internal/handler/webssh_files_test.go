@@ -120,19 +120,32 @@ func TestWebSSHFilesHandlerSecurityAndChunkTransfers(t *testing.T) {
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}/files/download", h.FilesDownload)
 	mux.HandleFunc("POST /api/admin/plugins/webssh/{id}/files/upload", h.FilesUpload)
 
-	// 1. Non-founder & bad-origin checks
-	req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/plugins/webssh/7/files", nil)
-	req.Header.Set("Authorization", "Bearer other")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-founder, got %d", rec.Code)
+	// 1. Non-founder, empty/anonymous & bad-origin checks
+	for _, tok := range []string{"other", "", "service-tok"} {
+		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/plugins/webssh/7/files", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for token %q, got %d", tok, rec.Code)
+		}
+		dlReq := httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/plugins/webssh/7/files/download?path=/etc/relaydock/big.bin", nil)
+		if tok != "" {
+			dlReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+		dlRec := httptest.NewRecorder()
+		mux.ServeHTTP(dlRec, dlReq)
+		if dlRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for download token %q, got %d", tok, dlRec.Code)
+		}
 	}
 
 	// 2. Directory listing succeeds for founder
-	req = httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/plugins/webssh/7/files?path=/etc/relaydock", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/plugins/webssh/7/files?path=/etc/relaydock", nil)
 	req.Header.Set("Authorization", "Bearer founder-tok")
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"big.bin"`) {
 		t.Fatalf("list dir failed: %d %s", rec.Code, rec.Body.String())
