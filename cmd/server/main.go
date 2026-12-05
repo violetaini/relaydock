@@ -591,6 +591,7 @@ func main() {
 	mux.Handle("/api/admin/backup/restore", webSSH.RequireFounder(handler.NewBackupRestoreHandler(repo)))
 	mux.HandleFunc("GET /api/admin/plugins", pluginMarket.Catalog)
 	mux.HandleFunc("POST /api/admin/plugins/{plugin}/install", pluginMarket.Install)
+	mux.HandleFunc("POST /api/admin/plugins/{plugin}/upgrade", pluginMarket.Upgrade)
 	mux.HandleFunc("DELETE /api/admin/plugins/{plugin}/installation", pluginMarket.Uninstall)
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", webSSH.Discovery)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh", webSSH.Configure)

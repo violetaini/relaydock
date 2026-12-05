@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS installed_plugins (
     publisher TEXT NOT NULL,
     description TEXT NOT NULL,
     capability TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
     archive BLOB NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_installation_founder ON users (installation_founder) WHERE installation_founder = 1;
@@ -57,7 +58,10 @@ END;
 	if err != nil {
 		return fmt.Errorf("initialize WebSSH settings: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return r.ensureTableColumn("installed_plugins", "sha256", "TEXT NOT NULL DEFAULT ''")
 }
 
 func (r *TrafficRepository) IsInstallationFounder(ctx context.Context, username string) (bool, error) {

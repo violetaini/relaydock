@@ -1,6 +1,10 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+)
 
 type InstalledPlugin struct {
 	ID          string `json:"id"`
@@ -30,11 +34,17 @@ func (r *TrafficRepository) InstalledPlugins(ctx context.Context) ([]InstalledPl
 	return plugins, rows.Err()
 }
 
+func archiveSHA256(archive []byte) string {
+	sum := sha256.Sum256(archive)
+	return hex.EncodeToString(sum[:])
+}
+
 func (r *TrafficRepository) InstallPlugin(ctx context.Context, founder string, plugin InstalledPlugin, archive []byte) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `INSERT INTO installed_plugins
-		(id, version, name, publisher, description, capability, archive)
-		SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (`+activeFounderSQL+`)
-		ON CONFLICT(id) DO NOTHING`, plugin.ID, plugin.Version, plugin.Name, plugin.Publisher, plugin.Description, plugin.Capability, archive, founder)
+		(id, version, name, publisher, description, capability, sha256, archive)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (`+activeFounderSQL+`)
+		ON CONFLICT(id) DO NOTHING`,
+		plugin.ID, plugin.Version, plugin.Name, plugin.Publisher, plugin.Description, plugin.Capability, archiveSHA256(archive), archive, founder)
 	if err != nil {
 		return false, err
 	}
@@ -51,15 +61,17 @@ func (r *TrafficRepository) RemovePlugin(ctx context.Context, founder, id string
 	return n == 1, err
 }
 
-func (r *TrafficRepository) InstalledPluginArchive(ctx context.Context, id string) (version string, archive []byte, err error) {
-	err = r.db.QueryRowContext(ctx, `SELECT version, archive FROM installed_plugins WHERE id = ?`, id).Scan(&version, &archive)
+func (r *TrafficRepository) InstalledPluginArchive(ctx context.Context, id string) (version, digest string, archive []byte, err error) {
+	err = r.db.QueryRowContext(ctx, `SELECT version, sha256, archive FROM installed_plugins WHERE id = ?`, id).Scan(&version, &digest, &archive)
 	return
 }
 
-func (r *TrafficRepository) ReplaceInstalledPluginArchive(ctx context.Context, id, previous, version string, archive []byte) (bool, error) {
+func (r *TrafficRepository) ReplaceInstalledPlugin(ctx context.Context, previous string, plugin InstalledPlugin, archive []byte) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
-		"UPDATE installed_plugins SET version = ?, archive = ? WHERE id = ? AND version = ?",
-		version, archive, id, previous)
+		`UPDATE installed_plugins
+		SET version = ?, name = ?, publisher = ?, description = ?, capability = ?, sha256 = ?, archive = ?
+		WHERE id = ? AND version = ?`,
+		plugin.Version, plugin.Name, plugin.Publisher, plugin.Description, plugin.Capability, archiveSHA256(archive), archive, plugin.ID, previous)
 	if err != nil {
 		return false, err
 	}

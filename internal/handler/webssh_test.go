@@ -212,10 +212,11 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 		t.Fatal(err)
 	}
 	const id = "webssh"
-	archive := func(version string) []byte {
-		return []byte(fmt.Sprintf("{\"id\":\"webssh\",\"version\":%q,\"capability\":\"webssh.v1\",\"script\":\"/* %s */\",\"style\":\"body{}\"}", version, version))
+	archive := func(version, capability string) []byte {
+		return []byte(fmt.Sprintf("{\"id\":\"webssh\",\"version\":%q,\"capability\":%q,\"script\":\"/* %s */\",\"style\":\"body{}\"}", version, capability, version))
 	}
-	old, upgraded := archive("1.0.1"), archive(webSSHVersion)
+	old, upgraded := archive("1.0.1", "webssh.v1"), archive("2.0.0", "webssh.v2")
+	upgradedDigest := fmt.Sprintf("%x", sha256.Sum256(upgraded))
 	if ok, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{
 		ID: id, Version: "1.0.1", Name: "Agent WebSSH", Capability: "webssh.v1",
 	}, old); err != nil || !ok {
@@ -226,14 +227,17 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 	}
 	bundle := []byte("tampered plugin")
 	market := NewPluginMarket(repo, nil)
-	market.approvedDigest = func(_ string, version string) string {
-		return fmt.Sprintf("%x", sha256.Sum256(archive(version)))
-	}
+	market.approvedDigest = nil
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
-		if path != "packages/webssh-"+webSSHVersion+".json" {
+		switch path {
+		case "catalog.json":
+			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"2.0.0","capability":"webssh.v2","name":"Agent WebSSH","publisher":"RelayDock","description":"Dynamic","sha256":"%s"}]}`, upgradedDigest)), nil
+		case "packages/webssh-2.0.0.json":
+			return bundle, nil
+		default:
 			t.Fatalf("unexpected download: %s", path)
+			return nil, nil
 		}
-		return bundle, nil
 	}
 	assertVersion := func(expected string) {
 		t.Helper()
@@ -245,9 +249,13 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 	assertVersion("1.0.1")
 	bundle = upgraded
 	market.nextRendererUpgrade = time.Time{}
-	assertVersion(webSSHVersion)
+	assertVersion("2.0.0")
 	if global, _, err := repo.WebSSHEnabled(ctx, 0); err != nil || global {
 		t.Fatalf("plugin upgrade changed the global switch: %t, %v", global, err)
+	}
+	installed, err := repo.InstalledPlugins(ctx)
+	if err != nil || len(installed) != 1 || installed[0].Capability != "webssh.v2" {
+		t.Fatalf("expected upgraded capability webssh.v2, got %+v (%v)", installed, err)
 	}
 	if removed, err := repo.RemovePlugin(ctx, "founder", id); err != nil || !removed {
 		t.Fatalf("uninstall: %v", err)
@@ -305,6 +313,7 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/plugins", market.Catalog)
 	mux.HandleFunc("POST /api/admin/plugins/{plugin}/install", market.Install)
+	mux.HandleFunc("POST /api/admin/plugins/{plugin}/upgrade", market.Upgrade)
 	mux.HandleFunc("DELETE /api/admin/plugins/{plugin}/installation", market.Uninstall)
 	mux.HandleFunc("GET /api/plugins/webssh/renderer", market.WebSSHRenderer)
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", h.Discovery)
@@ -347,7 +356,31 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	call("GET", "/api/admin/plugins?installed=1", founder, "", "", 200, `"installed":true`)
 	market.fetch = prevFetch
 	call("POST", installPath, founder, origin, "", 409, "")
-	render := call("GET", renderPath, "", "", "", 200, "console.log('fixture')")
+
+	// Manual catalog upgrade from 1.0.0 -> 2.0.0 without changing hardcoded digests
+	v2Bundle := []byte(`{"id":"webssh","version":"2.0.0","capability":"webssh.v2","script":"console.log('komari v2')","style":"body{margin:0}","notices":"v2"}`)
+	v2Digest := fmt.Sprintf("%x", sha256.Sum256(v2Bundle))
+	market.approvedDigest = nil
+	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		switch path {
+		case "catalog.json":
+			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"2.0.0","capability":"webssh.v2","name":"Agent WebSSH","publisher":"RelayDock","description":"Komari UI","sha256":"%s"}]}`, v2Digest)), nil
+		case "packages/webssh-2.0.0.json":
+			return v2Bundle, nil
+		default:
+			t.Fatalf("unexpected upgrade path %q", path)
+			return nil, nil
+		}
+	}
+	market.nextRead = time.Time{}
+	call("GET", "/api/admin/plugins", founder, "", "", 200, `"update_available":true`)
+	call("POST", "/api/admin/plugins/webssh/upgrade", admin, origin, "", 403, "")
+	call("POST", "/api/admin/plugins/webssh/upgrade", founder, origin, "", 200, `"version":"2.0.0"`)
+	call("GET", renderPath, "", "", "", 200, "console.log('komari v2')")
+
+	market.fetch = prevFetch
+	market.nextRead = time.Time{}
+	render := call("GET", renderPath, "", "", "", 200, "console.log('komari v2')")
 	if csp := render.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts; default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {
 		t.Fatalf("renderer CSP = %q", csp)
 	}
