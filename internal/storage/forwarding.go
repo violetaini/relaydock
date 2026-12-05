@@ -892,7 +892,7 @@ func validateTunnelServersTx(ctx context.Context, tx *sql.Tx, hops []TunnelTempl
 		err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(xray_running, 0),
        COALESCE(NULLIF(ip_address, ''), NULLIF(ip_address_v6, ''), ''),
        NOT EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=remote_servers.id)
-FROM remote_servers WHERE id = ?`, hop.ServerID).Scan(&status, &xrayRunning, &host, &locallyOwned)
+FROM remote_servers WHERE id = ? AND xray_mode <> ?`, hop.ServerID, XrayModeProbe).Scan(&status, &xrayRunning, &host, &locallyOwned)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForwardingInvalid
 		}

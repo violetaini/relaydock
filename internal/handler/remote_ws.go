@@ -80,6 +80,7 @@ type WSAuthPayload struct {
 	// XrayMode agent 当前实际运行模式(embedded/external),随 auth 上报。master 仅据此
 	// 记录模式漂移，不会自动切换 Agent 的运行拓扑。老 agent 不发 = 空串 → 跳过检测。
 	XrayMode string `json:"xray_mode,omitempty"`
+	XrayReady bool `json:"xray_ready,omitempty"`
 }
 
 // AgentCapabilities 描述 agent 端支持的扩展能力位。
@@ -88,6 +89,7 @@ type WSAuthPayload struct {
 type AgentCapabilities struct {
 	WebSSH      bool `json:"webssh_v1,omitempty"`
 	WebSSHFiles bool `json:"webssh_files_v1,omitempty"`
+	ProbeSwitch bool `json:"probe_switch_v1,omitempty"`
 	// RPC 表示 agent 实现了 WSMsgTypeRPCCall handler — master 可以用 WS 通道
 	// 替代反向 HTTP 调用 /api/child/* 系列 endpoint。
 	RPC bool `json:"rpc,omitempty"`
@@ -313,6 +315,9 @@ type WSKeyExchangeRespPayload struct {
 
 // RemoteWSConnection 表示来自子服务器的活动 WebSocket 连接
 type RemoteWSConnection struct {
+	probe      bool
+	xrayMode   string
+	xrayReady  bool
 	ServerID   int64
 	ServerName string
 	Token      string
@@ -733,13 +738,24 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 			continue
 		}
 
+		if authenticated && wsConn.probe {
+			if !encrypted {
+				continue
+			}
+			switch msg.Type {
+			case WSMsgTypeTraffic, WSMsgTypeHeartbeat, WSMsgTypeSpeed, WSMsgTypePing, "webssh_status_v1", "webssh_detail_v1":
+			default:
+				continue
+			}
+		}
+
 		switch msg.Type {
 		case WSMsgTypeKeyExchange:
 			h.handleKeyExchange(conn, remoteAddr, msg.Payload, &wsConn)
 			conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 
 		case WSMsgTypeAuth:
-			wsConn, authenticated = h.handleAuth(conn, wsConn, remoteAddr, msg.Payload)
+			wsConn, authenticated = h.handleAuth(conn, wsConn, remoteAddr, msg.Payload, encrypted)
 			if authenticated {
 				conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 			}
@@ -1005,7 +1021,7 @@ func (h *RemoteWSHandler) scheduleInstallationSafeAutoAction(serverID int64, sou
 }
 
 // 处理认证消息
-func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWSConnection, remoteAddr string, payload json.RawMessage) (*RemoteWSConnection, bool) {
+func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWSConnection, remoteAddr string, payload json.RawMessage, encrypted bool) (*RemoteWSConnection, bool) {
 	var authPayload WSAuthPayload
 	if err := json.Unmarshal(payload, &authPayload); err != nil {
 		log.Printf("[Remote WS] Invalid auth payload from %s: %v", remoteAddr, err)
@@ -1041,6 +1057,19 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 		h.sendAuthResult(conn, false, "Invalid token")
 		return nil, false
 	}
+	probe := authPayload.XrayMode == storage.XrayModeProbe
+	if probe != (server.XrayMode == storage.XrayModeProbe) {
+		job, err := h.repo.GetRemoteProbeSwitch(ctx, server.ID)
+		if err != nil || !encrypted || !job.Active() || !job.Downloaded || job.Target != authPayload.XrayMode || job.From != server.XrayMode || !authPayload.Capabilities.ProbeSwitch {
+			h.sendAuthResult(conn, false, "Agent deployment mode mismatch")
+			return nil, false
+		}
+	}
+	if probe && !encrypted {
+		h.sendAuthResult(conn, false, "An encrypted connection is required")
+		return nil, false
+	}
+
 	// auth 通过 → 清掉该 IP 的失败记录,合法 agent 永远不进 cooldown
 	h.markAuthSuccess(remoteAddr)
 
@@ -1117,7 +1146,13 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 	}
 
 	// 创建新连接，继承密钥交换阶段的 session
+	if probe {
+		authPayload.Capabilities = AgentCapabilities{WebSSH: authPayload.Capabilities.WebSSH, ProbeSwitch: authPayload.Capabilities.ProbeSwitch}
+	}
 	wsConn := &RemoteWSConnection{
+		probe:        probe,
+		xrayMode:     authPayload.XrayMode,
+		xrayReady:    authPayload.XrayReady,
 		ServerID:     server.ID,
 		ServerName:   server.Name,
 		Token:        authPayload.Token,
@@ -1160,7 +1195,7 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 			}
 		}
 		// DDNS:agent 换 IP 后把新 IP 同步到 pull_address 域名的 A/AAAA 记录
-		if h.ddnsManager != nil && latest.DDNSEnabled {
+		if !probe && h.ddnsManager != nil && latest.DDNSEnabled {
 			go h.ddnsManager.Trigger(context.Background(), latest)
 		}
 		// 隧道转发: 同步更新以此服务器为跳点或目标的转发生效 IP
@@ -1237,7 +1272,7 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 	// xray 配置 snapshot 同步: server.Status 在 UpdateRemoteServerHeartbeat 之前抓取的就是上次状态
 	// (上面 644 行 update 实际是异步,但 server 这个对象是 GetRemoteServerByToken 拿到的快照,字段不会被改写)。
 	// prevStatus == "offline" → 写 pending_recovery(VPS 跑路换机场景);其它 → upsert current(SSH 修复 / 首连)
-	if h.xrayConfigSyncCallback != nil {
+	if !probe && h.xrayConfigSyncCallback != nil {
 		h.scheduleInstallationSafeAutoAction(server.ID, "Xray snapshot sync", func(ctx context.Context) {
 			h.xrayConfigSyncCallback(ctx, server.ID, server.Status)
 		})
@@ -1245,7 +1280,7 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 
 	// Agent 随 auth 上报当前实际 xray_mode。漂移只记录供管理员排查，绝不自动改变
 	// embedded/external 拓扑，避免一次重连意外中断代理。
-	if h.xrayModeCorrectCallback != nil && authPayload.XrayMode != "" {
+	if !probe && h.xrayModeCorrectCallback != nil && authPayload.XrayMode != "" {
 		go h.xrayModeCorrectCallback(context.Background(), server.ID, authPayload.XrayMode)
 	}
 
@@ -1270,6 +1305,13 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 	// the authority for server identity.
 	if h.probeStore != nil && trafficPayload.Sysmetrics != nil {
 		h.probeStore.IngestSys(wsConn.ServerID, *trafficPayload.Sysmetrics)
+	}
+
+	if wsConn.probe {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		h.recordSystemTraffic(ctx, wsConn, trafficPayload.System)
+		return
 	}
 
 	if trafficPayload.Stats == nil {
@@ -1301,12 +1343,7 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 	// 系统级网卡累计 — 同 HTTP path 的 RemoteTrafficHandler 处理。WS path 之前漏了这段,
 	// 导致 source=system 的 server 在 WS 连接模式下 system_*_cycle 永远不动 → traffic_used 静止。
 	// 失败只 log 不阻塞(跟 HTTP path 一致);老 agent payload.System==nil → 自动跳过。
-	if trafficPayload.System != nil {
-		if err := h.repo.UpsertRemoteServerSystemTraffic(ctx, wsConn.ServerID,
-			trafficPayload.System.RxTotal, trafficPayload.System.TxTotal, trafficPayload.System.BootTimeUnix); err != nil {
-			log.Printf("[Remote WS] Failed to upsert system traffic for server %s: %v", wsConn.ServerName, err)
-		}
-	}
+	h.recordSystemTraffic(ctx, wsConn, trafficPayload.System)
 
 	if len(trafficPayload.UserSpeeds) > 0 {
 		serverID := wsConn.ServerID
@@ -1322,11 +1359,24 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 		len(trafficPayload.Stats.User))
 }
 
-// 处理心跳消息
+func (h *RemoteWSHandler) recordSystemTraffic(ctx context.Context, wsConn *RemoteWSConnection, system *RemoteSystemTraffic) {
+	if system == nil {
+		return
+	}
+	if err := h.repo.UpsertRemoteServerSystemTraffic(ctx, wsConn.ServerID, system.RxTotal, system.TxTotal, system.BootTimeUnix); err != nil {
+		log.Printf("[Remote WS] Failed to upsert system traffic for server %s: %v", wsConn.ServerName, err)
+	}
+}
+
 func (h *RemoteWSHandler) handleHeartbeat(wsConn *RemoteWSConnection, payload json.RawMessage, remoteAddr string) {
 	var hbPayload WSHeartbeatPayload
 	if err := json.Unmarshal(payload, &hbPayload); err != nil {
 		log.Printf("[Remote WS] Invalid heartbeat payload from server %s: %v", wsConn.ServerName, err)
+	}
+	if wsConn.probe {
+		hbPayload.ListenPort = 0
+		hbPayload.XrayBootTime = nil
+		hbPayload.WarpInstalled = false
 	}
 
 	wsConn.mu.Lock()
@@ -1410,7 +1460,7 @@ func (h *RemoteWSHandler) handleHeartbeat(wsConn *RemoteWSConnection, payload js
 			}
 		}
 		// DDNS:同步新 IP 到域名 A/AAAA 记录
-		if h.ddnsManager != nil && hbResult.Server.DDNSEnabled {
+		if !wsConn.probe && h.ddnsManager != nil && hbResult.Server.DDNSEnabled {
 			go h.ddnsManager.Trigger(context.Background(), hbResult.Server)
 		}
 		// 隧道转发: 同步更新以此服务器为跳点或目标的转发生效 IP

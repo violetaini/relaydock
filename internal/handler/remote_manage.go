@@ -1724,6 +1724,13 @@ func (h *RemoteManageHandler) forwardToRemoteServerLeased(ctx context.Context, s
 	} else if !errors.Is(ferr, storage.ErrFederatedServerNotFound) {
 		return nil, fmt.Errorf("resolve federated server: %w", ferr)
 	}
+	server, err := h.repo.GetRemoteServer(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("server not found: %v", err)
+	}
+	if server.XrayMode == storage.XrayModeProbe {
+		return nil, errors.New("monitoring probe does not support remote management")
+	}
 	cleanPath := strings.TrimSuffix(strings.SplitN(path, "?", 2)[0], "/")
 	if (method == http.MethodPost || method == http.MethodPut) && cleanPath == "/api/child/xray/config" {
 		body, err = h.canonicalizeDatabaseXrayConfigRequest(ctx, serverID, body)
@@ -1766,11 +1773,6 @@ func (h *RemoteManageHandler) forwardToRemoteServerLeased(ctx context.Context, s
 	// cancellation through the shared parent context.
 	fallbackCtx, cancelFallback := remoteTransportContext(ctx, path)
 	defer cancelFallback()
-
-	server, err := h.repo.GetRemoteServer(fallbackCtx, serverID)
-	if err != nil {
-		return nil, fmt.Errorf("server not found: %v", err)
-	}
 
 	if server.Status != "connected" {
 		return nil, fmt.Errorf("server not connected (status: %s)", server.Status)

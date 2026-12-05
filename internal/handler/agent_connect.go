@@ -603,6 +603,23 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	job, err := h.repo.GetRemoteProbeSwitch(r.Context(), server.ID)
+	if err != nil || job.Active() {
+		http.Error(w, "A probe switch is in progress", http.StatusConflict)
+		return
+	}
+	if server.XrayMode == storage.XrayModeProbe {
+		if !strings.HasPrefix(presentedCredential, remoteInstallTicketPrefix) {
+			http.Error(w, "A fresh install ticket is required", http.StatusUnauthorized)
+			return
+		}
+		h.writeProbeInstallScript(w, r, server)
+		return
+	}
+	h.writeManagedInstallScript(w, r, server, "")
+}
+
+func (h *XrayServerHandler) writeManagedInstallScript(w http.ResponseWriter, r *http.Request, server *storage.RemoteServer, installationNonce string) {
 	token := server.Token
 	guardSecret, err := h.repo.GetOrCreateRemoteServerGuardSecret(r.Context(), server.ID)
 	if err != nil {
@@ -690,10 +707,12 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		http.Error(w, "Remote installation policy is invalid", http.StatusConflict)
 		return
 	}
-	installationNonce, err := generateSecureToken()
-	if err != nil {
-		http.Error(w, "Unable to initialize installation transaction", http.StatusInternalServerError)
-		return
+	if installationNonce == "" {
+		installationNonce, err = generateSecureToken()
+		if err != nil {
+			http.Error(w, "Unable to initialize installation transaction", http.StatusInternalServerError)
+			return
+		}
 	}
 	releaseAssetBaseURL := fmt.Sprintf("https://github.com/%s/releases/download/v%s", githubRepo, version.Version)
 
@@ -929,6 +948,7 @@ download_verified_asset() {
     echo "Downloading $label from master fallback..."
     if ! curl -fsSL --connect-timeout 10 --max-time 180 \
         -H @"$CURL_AUTH_HEADER_FILE" \
+        -H @"$CURL_INSTALL_NONCE_HEADER_FILE" \
         -o "$candidate" "$master_url"; then
         echo "ERROR: unable to download $label from GitHub or master; check network and temporary storage" >&2
         rm -f "$candidate"

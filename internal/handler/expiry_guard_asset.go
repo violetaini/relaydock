@@ -85,7 +85,14 @@ func (h *XrayServerHandler) GetExpiryGuardAsset(w http.ResponseWriter, r *http.R
 		return
 	}
 	server, err := h.repo.GetRemoteServerByToken(r.Context(), token)
-	if err != nil || (server.TokenExpiresAt != nil && !server.TokenExpiresAt.After(time.Now())) {
+	if err == nil && server.TokenExpiresAt != nil && !server.TokenExpiresAt.After(time.Now()) {
+		nonce, valid := remoteInstallationNonce(r)
+		matched, switchErr := h.repo.IsRemoteProbeSwitchInstaller(r.Context(), server.ID, nonce)
+		if !valid || switchErr != nil || !matched {
+			err = storage.ErrRemoteInstallationInvalid
+		}
+	}
+	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="remote-server"`)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -218,7 +225,13 @@ func (h *XrayServerHandler) authenticatedRemoteInstallation(w http.ResponseWrite
 		return nil, "", false
 	}
 	server, err := h.repo.GetRemoteServerByToken(r.Context(), token)
-	if err != nil || (server.TokenExpiresAt != nil && !server.TokenExpiresAt.After(time.Now())) {
+	if err == nil && server.TokenExpiresAt != nil && !server.TokenExpiresAt.After(time.Now()) {
+		matched, switchErr := h.repo.IsRemoteProbeSwitchInstaller(r.Context(), server.ID, nonce)
+		if switchErr != nil || !matched {
+			err = storage.ErrRemoteInstallationInvalid
+		}
+	}
+	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "unauthorized"})
 		return nil, "", false

@@ -36,7 +36,7 @@ func StartAgentAutoUpdater(ctx context.Context, vh *AgentVersionHandler, rm *Rem
 
 		for _, s := range servers {
 			// 仅针对开启了自动更新、状态为 connected、且非联邦分享的受管服务器
-			if !s.AutoUpdateAgent || s.Status != storage.RemoteServerStatusConnected || s.IsFederated {
+			if !s.AutoUpdateAgent || s.Status != storage.RemoteServerStatusConnected || s.IsFederated || s.XrayMode == storage.XrayModeProbe {
 				continue
 			}
 

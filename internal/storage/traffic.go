@@ -1014,6 +1014,9 @@ type BatchOutbound struct {
 	CreatedAt time.Time
 }
 
+// XrayModeProbe collects host telemetry over an outbound connection.
+const XrayModeProbe = "probe"
+
 // RemoteServer 代表远程服务器配置。
 type RemoteServer struct {
 	ID            int64      `json:"id"`
@@ -2499,6 +2502,10 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 `
 	if _, err := r.db.Exec(remoteServerInstallTicketsSchema); err != nil {
 		return fmt.Errorf("migrate remote_server_install_tickets: %w", err)
+	}
+
+	if _, err := r.db.Exec(remoteProbeSwitchSchema); err != nil {
+		return fmt.Errorf("migrate probe switches: %w", err)
 	}
 
 	// 添加新列以进行重启检测和令牌刷新
@@ -8476,7 +8483,7 @@ func getServerTrafficUsed(ctx context.Context, q trafficQueryRower, serverID int
 		sysTx  int64
 	)
 	if err := q.QueryRowContext(ctx, `
-		SELECT COALESCE(traffic_stats_mode, 'both'), COALESCE(traffic_source, 'xray'),
+		SELECT COALESCE(traffic_stats_mode, 'both'), CASE WHEN xray_mode = 'probe' THEN 'system' ELSE COALESCE(traffic_source, 'xray') END,
 		       COALESCE(system_rx_cycle, 0), COALESCE(system_tx_cycle, 0)
 		FROM remote_servers WHERE id = ?`, serverID).Scan(&mode, &source, &sysRx, &sysTx); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -12779,6 +12786,19 @@ func (r *TrafficRepository) BeginRemoteServerInstallationWithPolicyContext(ctx c
 		return err
 	}
 	defer release()
+	job, err := r.GetRemoteProbeSwitch(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	if job.Active() {
+		matched, err := r.IsRemoteProbeSwitchInstaller(ctx, serverID, nonce)
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return ErrRemoteInstallationActive
+		}
+	}
 	if err := r.validateRemoteServerInstallationPolicyContextLocked(ctx, serverID, policyFingerprint, policy); err != nil {
 		return err
 	}
@@ -13118,7 +13138,11 @@ func (r *TrafficRepository) IsRemoteServerInstallationActive(ctx context.Context
 	if err != nil {
 		return false, err
 	}
-	return installation != nil && !installation.completedAt.Valid && !installation.abortedAt.Valid && installation.expiresAt > time.Now().UnixNano(), nil
+	if installation != nil && !installation.completedAt.Valid && !installation.abortedAt.Valid && installation.expiresAt > time.Now().UnixNano() {
+		return true, nil
+	}
+	switchJob, err := r.GetRemoteProbeSwitch(ctx, serverID)
+	return switchJob.Active(), err
 }
 
 // 远程服务器CRUD操作
@@ -13574,7 +13598,7 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 		nginxMode = "managed"
 	}
 	xrayMode := strings.TrimSpace(server.XrayMode)
-	if xrayMode != "external" {
+	if xrayMode != "external" && xrayMode != XrayModeProbe {
 		xrayMode = "embedded"
 	}
 	statsMode := strings.TrimSpace(server.TrafficStatsMode)
@@ -13584,6 +13608,13 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 	trafficSource := strings.TrimSpace(server.TrafficSource)
 	if trafficSource != "system" {
 		trafficSource = "xray"
+	}
+	if xrayMode == XrayModeProbe {
+		server.ConnectionMode = ConnectionModeWebSocket
+		server.ListenPort = 0
+		server.StealSelf, server.Use443 = false, false
+		server.DDNSEnabled, server.AutoUpdateAgent = false, false
+		trafficSource = "system"
 	}
 	ddnsEnabledInt := 0
 	if server.DDNSEnabled {
