@@ -646,10 +646,7 @@ func (h *XrayServerHandler) writeManagedInstallScript(w http.ResponseWriter, r *
 	if stealSelf && (server.StealMode == "tunnel" || server.StealMode == "fallback") {
 		stealMode = server.StealMode
 	}
-	xrayMode := strings.TrimSpace(server.XrayMode)
-	if xrayMode != "external" {
-		xrayMode = "embedded"
-	}
+	xrayMode := "embedded"
 	nginxMode := strings.TrimSpace(server.NginxMode)
 	if nginxMode != "reuse_existing" {
 		nginxMode = "managed"
@@ -1196,21 +1193,6 @@ start_install_renewal
 
 XRAY_BIN=""
 XRAY_REQUIRED_AFTER_INSTALL=1
-if [ "$XRAY_MODE" != "embedded" ]; then
-    XRAY_REQUIRED_AFTER_INSTALL=0
-    for CANDIDATE in "$(command -v xray 2>/dev/null || true)" /usr/local/bin/xray /usr/bin/xray /opt/xray/xray; do
-        if [ -n "$CANDIDATE" ] && [ -e "$CANDIDATE" ] && [ ! -x "$CANDIDATE" ]; then
-            echo "ERROR: existing external Xray binary is not executable: $CANDIDATE" >&2
-            exit 1
-        fi
-        if [ -n "$CANDIDATE" ] && [ -x "$CANDIDATE" ]; then XRAY_BIN="$CANDIDATE"; break; fi
-    done
-    if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" version >/dev/null 2>&1; then
-        echo "ERROR: existing external Xray binary failed its version check: $XRAY_BIN" >&2
-        exit 1
-    fi
-    if [ -n "$XRAY_BIN" ]; then XRAY_REQUIRED_AFTER_INSTALL=1; fi
-fi
 
 NGINX_BIN=""
 if [ "$AUTO_STEAL_SELF" = "1" ]; then
@@ -1255,14 +1237,6 @@ if [ "$XRAY_UNIT_PRESENT" = "1" ] && ! reversible_systemd_enable_state "$OLD_XRA
 fi
 if [ "$NGINX_MODE" = "managed" ] && [ "$NGINX_UNIT_PRESENT" = "1" ] && ! reversible_systemd_enable_state "$OLD_NGINX_ENABLE_STATE"; then
     echo "ERROR: nginx.service has unsupported enable state '$OLD_NGINX_ENABLE_STATE'; normalize it before installing" >&2
-    exit 1
-fi
-if [ "$XRAY_MODE" != "embedded" ] && [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ] && { [ "$XRAY_UNIT_PRESENT" != "1" ] || [ "$OLD_XRAY_ACTIVE" != "1" ]; }; then
-    echo "ERROR: external Xray mode requires an active systemd xray service so installation can be rolled back safely" >&2
-    exit 1
-fi
-if [ "$XRAY_MODE" != "embedded" ] && [ "$XRAY_REQUIRED_AFTER_INSTALL" != "1" ] && [ "$XRAY_UNIT_PRESENT" = "1" ]; then
-    echo "ERROR: xray.service exists but no working external Xray binary was found; repair or remove the partial installation first" >&2
     exit 1
 fi
 if [ "$AUTO_STEAL_SELF" = "1" ] && [ "$NGINX_MODE" = "managed" ] && { [ "$NGINX_UNIT_PRESENT" != "1" ] || [ "$OLD_NGINX_ACTIVE" != "1" ]; }; then
@@ -3015,21 +2989,6 @@ fi
 
 # Management readiness covers the control plane. Validate selected data-plane
 # prerequisites separately so a healthy Agent cannot mask a stopped Xray/Nginx.
-if [ "$XRAY_MODE" != "embedded" ] && [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ]; then
-    if ! "$XRAY_BIN" version >/dev/null 2>&1; then
-        echo "ERROR: external Xray became unavailable during installation" >&2
-        exit 1
-    fi
-    if [ "$HAS_SYSTEMD" = "1" ] && systemctl cat xray >/dev/null 2>&1; then
-        if ! systemctl is-active --quiet xray; then
-            echo "ERROR: external Xray systemd service is not active" >&2
-            exit 1
-        fi
-    elif ! pgrep -x xray >/dev/null 2>&1; then
-        echo "ERROR: external Xray process is not running" >&2
-        exit 1
-    fi
-fi
 if [ "$AUTO_STEAL_SELF" = "1" ]; then
     if ! "$NGINX_BIN" -t >/dev/null 2>&1; then
         echo "ERROR: Nginx configuration is invalid after enabling takeover mode" >&2
@@ -3155,10 +3114,6 @@ echo "  journalctl -u relaydock-agent -f"
 echo ""
 
 echo ""
-if [ "$XRAY_MODE" != "embedded" ] && [ "$XRAY_REQUIRED_AFTER_INSTALL" != "1" ]; then
-    echo "External Xray is not installed; install it from this server's Service Control panel."
-    echo ""
-fi
 echo "=========================================="
 echo "  Installation Complete!"
 echo "=========================================="

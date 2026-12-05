@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -144,5 +146,74 @@ func TestProbeSwitchRoundTrip(t *testing.T) {
 			t.Fatalf("mode switch did not preserve node identity and settings: %+v, %v", stored, err)
 		}
 		server = stored
+	}
+}
+
+func TestHandleProbeSwitchReportsDiagnosticReasons(t *testing.T) {
+	ctx := context.Background()
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	identity, err := securechan.LoadOrGenerate(filepath.Join(t.TempDir(), "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &storage.RemoteServer{
+		Name: "node", Token: "test-diag", XrayMode: "embedded",
+		ConnectionMode: storage.ConnectionModeWebSocket, ListenPort: 24889,
+	}
+	if err := repo.CreateRemoteServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	ws := NewRemoteWSHandler(repo, nil)
+	handler := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
+	handler.SetWSHandler(ws)
+
+	query := func(serverID int64) (bool, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/admin/remote-servers/probe-switch?server_id="+strconv.FormatInt(serverID, 10), nil)
+		rec := httptest.NewRecorder()
+		handler.HandleProbeSwitch(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Supported bool   `json:"supported"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Supported, body.Reason
+	}
+
+	if ok, reason := query(server.ID); ok || !strings.Contains(reason, "离线") {
+		t.Fatalf("offline expected reason, got ok=%v reason=%q", ok, reason)
+	}
+
+	ws.conns.Store(server.Token, &RemoteWSConnection{
+		ServerID: server.ID, Encrypted: false, xrayMode: "embedded",
+	})
+	if ok, reason := query(server.ID); ok || !strings.Contains(reason, "加密") {
+		t.Fatalf("unencrypted expected reason, got ok=%v reason=%q", ok, reason)
+	}
+
+	ws.conns.Store(server.Token, &RemoteWSConnection{
+		ServerID: server.ID, Encrypted: true, xrayMode: "embedded",
+		probeSwitchDetail: "master_url_not_https",
+	})
+	if ok, reason := query(server.ID); ok || !strings.Contains(reason, "HTTPS") {
+		t.Fatalf("master_url_not_https expected reason, got ok=%v reason=%q", ok, reason)
+	}
+
+	ws.conns.Store(server.Token, &RemoteWSConnection{
+		ServerID: server.ID, Encrypted: true, xrayMode: "embedded",
+		Capabilities: AgentCapabilities{ProbeSwitch: true},
+	})
+	if ok, reason := query(server.ID); !ok || reason != "" {
+		t.Fatalf("ready expected supported=true, got ok=%v reason=%q", ok, reason)
 	}
 }

@@ -822,7 +822,7 @@ func TestXrayModeCorrectionSkipsDuringInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	NewRemoteManageHandler(repo, nil).CorrectXrayModeDrift(context.Background(), server.ID, "external")
+	NewRemoteManageHandler(repo, nil).CorrectXrayModeDrift(context.Background(), server.ID, "probe")
 	select {
 	case <-requested:
 		t.Fatal("active installation allowed xray mode correction")

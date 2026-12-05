@@ -126,7 +126,7 @@ type RemoteServerCreateRequest struct {
 	NginxMode         string `json:"nginx_mode"`          // "managed" | "reuse_existing"
 	SiteType          string `json:"site_type"`           // "static" | "proxy"
 	SiteValue         string `json:"site_value"`          // 静态路径或反向代理地址
-	XrayMode          string `json:"xray_mode"`           // "embedded"(默认全托管) 或 "external"(接管现有环境)
+	XrayMode          string `json:"xray_mode"`           // "embedded"(默认 Agent 全托管) 或 "probe"(纯探针)
 	TrafficStatsMode  string `json:"traffic_stats_mode"`  // "both"(默认) | "upload" | "download" — 节点流量统计方向
 	TrafficSource     string `json:"traffic_source"`      // "xray"(默认,聚合 node_traffic) | "system"(用 agent 上报系统级网卡累计)
 	IPv6Enabled       *bool  `json:"ipv6_enabled"`        // 指针:nil=默认启用;false=创建时即关闭 v6
@@ -767,6 +767,15 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	}
 
 	xrayMode := strings.TrimSpace(req.XrayMode)
+	if strings.EqualFold(xrayMode, "external") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(stdhttp.StatusBadRequest)
+		json.NewEncoder(w).Encode(RemoteServerResponse{
+			Success: false,
+			Message: "接管模式已关闭，仅支持 Agent 全托管（embedded）与纯探针（probe）",
+		})
+		return
+	}
 	if xrayMode == storage.XrayModeProbe {
 		req.ConnectionMode = storage.ConnectionModeWebSocket
 		req.ListenPort, req.PullPort = 0, 0
@@ -778,7 +787,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.TrafficSource = "system"
 		disabled := false
 		req.AutoUpdateAgent = &disabled
-	} else if xrayMode != "external" {
+	} else {
 		xrayMode = "embedded"
 	}
 	if err := validateSiteValue(req.SiteType, req.SiteValue); err != nil {
@@ -1960,10 +1969,16 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		return
 	}
 	probe := oldServer.XrayMode == storage.XrayModeProbe
-	if req.XrayMode != "" && req.XrayMode != oldServer.XrayMode && (probe || req.XrayMode == storage.XrayModeProbe) {
+	if strings.EqualFold(strings.TrimSpace(req.XrayMode), "external") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(stdhttp.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(RemoteServerResponse{Success: false, Message: "接管模式已关闭，仅支持 Agent 全托管与纯探针模式"})
+		return
+	}
+	if req.XrayMode != "" && req.XrayMode != oldServer.XrayMode {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(stdhttp.StatusConflict)
-		_ = json.NewEncoder(w).Encode(RemoteServerResponse{Success: false, Message: "已部署节点请通过服务器概览的切换按钮更改探针类型"})
+		_ = json.NewEncoder(w).Encode(RemoteServerResponse{Success: false, Message: "已部署节点请通过服务器概览的运行模式切换功能更改 Agent / 纯探针模式"})
 		return
 	}
 	if probe {
@@ -2299,34 +2314,6 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		}
 	}
 
-	// Keep the database and Agent mode in one installation-safe transaction.
-	// The request already holds the server mutation lease, so a new installer
-	// cannot begin between the database write and the remote restart.
-	newXrayMode := req.XrayMode
-	if newXrayMode == "" {
-		newXrayMode = oldServer.XrayMode
-	}
-	if newXrayMode != oldServer.XrayMode {
-		var switchErr error
-		if h.remoteManager == nil {
-			switchErr = errors.New("remote deployment manager is unavailable")
-		} else {
-			switchErr = h.switchRemoteXrayMode(ctx, req.ID, newXrayMode)
-		}
-		if switchErr != nil {
-			if rollbackErr := h.repo.UpdateRemoteServerXrayMode(ctx, req.ID, oldServer.XrayMode); rollbackErr != nil {
-				log.Printf("[Remote Server] CRITICAL: failed to restore xray_mode for server %d after Agent rejection: %v", req.ID, rollbackErr)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(stdhttp.StatusConflict)
-			_ = json.NewEncoder(w).Encode(RemoteServerResponse{
-				Success: false,
-				Message: fmt.Sprintf("其他服务器信息已保存，但 Xray 模式切换失败并已回滚: %v", switchErr),
-			})
-			return
-		}
-	}
-
 	respMsg := "服务器信息已更新"
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2365,18 +2352,6 @@ func normalizeRemoteServerAddressUpdate(oldServer *storage.RemoteServer, req *Re
 	next.Domain = newDomain
 	next.PullAddress = newPull
 	return oldHost, chooseClashServerHost(&next)
-}
-
-// switchRemoteXrayMode 通知远程 Agent 切换 xray_mode 并重启。
-func (h *XrayServerHandler) switchRemoteXrayMode(ctx context.Context, serverID int64, newMode string) error {
-	body, _ := json.Marshal(map[string]string{"xray_mode": newMode})
-	result, err := h.remoteManager.ForwardToServer(ctx, serverID, "POST", "/api/child/agent/switch-xray-mode", body)
-	if err != nil {
-		log.Printf("[Remote Server] Failed to switch xray_mode to %s for server %d: %v", newMode, serverID, err)
-		return err
-	}
-	log.Printf("[Remote Server] Xray mode switch to %s for server %d: %s", newMode, serverID, string(result))
-	return nil
 }
 
 func resolveIPs(address string) []string {

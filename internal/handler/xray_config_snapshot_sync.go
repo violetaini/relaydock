@@ -291,7 +291,7 @@ func (h *RemoteManageHandler) CorrectXrayModeDrift(ctx context.Context, serverID
 		ctx = context.Background()
 	}
 	reportedMode := strings.ToLower(strings.TrimSpace(agentMode))
-	if reportedMode != "embedded" && reportedMode != "external" {
+	if reportedMode != "embedded" && reportedMode != storage.XrayModeProbe {
 		return
 	}
 	server, err := h.repo.GetRemoteServer(ctx, serverID)
@@ -303,7 +303,7 @@ func (h *RemoteManageHandler) CorrectXrayModeDrift(ctx context.Context, serverID
 	}
 	expectedMode := strings.ToLower(strings.TrimSpace(server.XrayMode))
 	if expectedMode == "" {
-		expectedMode = "external"
+		expectedMode = "embedded"
 	}
 	if expectedMode == reportedMode {
 		return

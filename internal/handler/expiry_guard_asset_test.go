@@ -198,11 +198,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		"existing Arcway services did not stop",
 		"rollback backup retained at $BACKUP_DIR",
 		"automatic rollback was incomplete",
-		"XRAY_REQUIRED_AFTER_INSTALL=0",
-		`if [ "$XRAY_MODE" != "embedded" ] && [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ]`,
 		`if [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ] && ! printf`,
-		"xray.service exists but no working external Xray binary was found",
-		"External Xray is not installed; install it from this server's Service Control panel.",
 		"takeover mode requires a working Nginx installation",
 		"/var/lib/relaydock-agent",
 		"/var/lib/arcway-expiry-guard",
@@ -1164,12 +1160,12 @@ func TestRemoteInstallScriptIgnoresPolicyQueryOverrides(t *testing.T) {
 	t.Cleanup(func() { _ = repo.Close() })
 	server := &storage.RemoteServer{
 		Name: "stored-policy", Token: "stored-policy-token", ConnectionMode: storage.ConnectionModePush,
-		ListenPort: 25000, XrayMode: "external", StealSelf: false, StealMode: "default",
+		ListenPort: 25000, XrayMode: "embedded", StealSelf: false, StealMode: "default",
 	}
 	if err := repo.CreateRemoteServer(context.Background(), server); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?steal_self=1&xray_mode=embedded&connection_mode=websocket&listen_port=26000", nil)
+	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?steal_self=1&xray_mode=probe&connection_mode=websocket&listen_port=26000", nil)
 	request.Header.Set("Authorization", "Bearer "+server.Token)
 	response := httptest.NewRecorder()
 	NewXrayServerHandler(repo, nil, nil).GetRemoteInstallScript(response, request)
@@ -1179,7 +1175,7 @@ func TestRemoteInstallScriptIgnoresPolicyQueryOverrides(t *testing.T) {
 	script := response.Body.String()
 	for _, expected := range []string{
 		"AUTO_STEAL_SELF='0'",
-		"XRAY_MODE='external'",
+		"XRAY_MODE='embedded'",
 		"CONNECTION_MODE='http'",
 		"LISTEN_PORT='25000'",
 	} {
@@ -1187,7 +1183,7 @@ func TestRemoteInstallScriptIgnoresPolicyQueryOverrides(t *testing.T) {
 			t.Errorf("generated script missing stored policy %q", expected)
 		}
 	}
-	for _, forbidden := range []string{"AUTO_STEAL_SELF='1'", "XRAY_MODE='embedded'", "LISTEN_PORT='26000'", "INSTALL_ARGUMENT"} {
+	for _, forbidden := range []string{"AUTO_STEAL_SELF='1'", "XRAY_MODE='probe'", "LISTEN_PORT='26000'", "INSTALL_ARGUMENT"} {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("generated script accepted query override %q", forbidden)
 		}

@@ -797,7 +797,6 @@ func main() {
 	mux.Handle("/api/admin/migrate/import-legacy-backup", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(migrateHandler.ImportLegacyBackup)))
 	mux.Handle("/api/admin/migrate/distinct-node-servers", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(migrateHandler.DistinctNodeServers)))
 	mux.Handle("/api/admin/migrate/patch-client-emails", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(migrateHandler.PatchClientEmails)))
-	mux.Handle("/api/admin/migrate/takeover-external-xray", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(migrateHandler.TakeoverExternalXray)))
 
 	// 3x-ui 深度评估、预检审计与平滑导入接管
 	xuiMigrateHandler := handler.NewXUIMigrateHandler(repo, remoteManageHandler)

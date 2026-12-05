@@ -79,8 +79,9 @@ type WSAuthPayload struct {
 	AgentVersion string `json:"agent_version,omitempty"`
 	// XrayMode agent 当前实际运行模式(embedded/external),随 auth 上报。master 仅据此
 	// 记录模式漂移，不会自动切换 Agent 的运行拓扑。老 agent 不发 = 空串 → 跳过检测。
-	XrayMode string `json:"xray_mode,omitempty"`
-	XrayReady bool `json:"xray_ready,omitempty"`
+	XrayMode          string `json:"xray_mode,omitempty"`
+	XrayReady         bool   `json:"xray_ready,omitempty"`
+	ProbeSwitchDetail string `json:"probe_switch_detail,omitempty"`
 }
 
 // AgentCapabilities 描述 agent 端支持的扩展能力位。
@@ -331,9 +332,10 @@ type RemoteWSConnection struct {
 	sendMu sync.Mutex
 	// Capabilities 从 auth payload 读到的 agent 能力位。RPC=true 时 forwardToRemoteServer 走 WS RPC,
 	// 否则走 HTTP(老 agent 兼容)。
-	Capabilities AgentCapabilities
-	webSSHLocal  string // protected by mu, updated only over the encrypted control channel
-	webSSHDetail string // protected by mu, optional diagnostic reason from encrypted control channel
+	Capabilities      AgentCapabilities
+	webSSHLocal       string // protected by mu, updated only over the encrypted control channel
+	webSSHDetail      string // protected by mu, optional diagnostic reason from encrypted control channel
+	probeSwitchDetail string
 	// IPAddress 本连接 auth 时刻确定的 agent IP(PublicIPv4 优先,fallback RemoteAddr)。
 	// 留作 cleanup 时离线通知用 — agent 换 IP 重连时,DB.ip_address 已被新 conn 改成新 IP,
 	// 但旧 conn 自己记得旧 IP,用 wsConn.IPAddress 才能让"离线通知=旧 IP, 上线通知=新 IP"。
@@ -1158,9 +1160,10 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 		Token:        authPayload.Token,
 		Conn:         conn,
 		LastPing:     time.Now(),
-		Capabilities: authPayload.Capabilities,
-		AgentVersion: authPayload.AgentVersion,
-		IPAddress:    ip,
+		Capabilities:      authPayload.Capabilities,
+		probeSwitchDetail: strings.TrimSpace(authPayload.ProbeSwitchDetail),
+		AgentVersion:      authPayload.AgentVersion,
+		IPAddress:         ip,
 	}
 	if preAuthConn != nil && preAuthConn.session != nil {
 		wsConn.session = preAuthConn.session

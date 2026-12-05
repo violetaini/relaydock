@@ -61,17 +61,97 @@ func (h *XrayServerHandler) HandleProbeSwitch(w http.ResponseWriter, r *http.Req
 				status = "timeout"
 			}
 		}
-		supported := false
-		if h.wsHandler != nil {
-			peer, online := h.wsHandler.GetConnectionByServerID(id)
-			supported = online && peer.Encrypted && peer.Capabilities.ProbeSwitch
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "status": status, "supported": supported})
+		supported, reason := h.probeSwitchSupport(r.Context(), r, id)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":   true,
+			"status":    status,
+			"supported": supported,
+			"reason":    reason,
+		})
 	case http.MethodPost:
 		h.beginProbeSwitch(w, r)
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (h *XrayServerHandler) probeSwitchSupport(ctx context.Context, r *http.Request, id int64) (bool, string) {
+	server, err := h.repo.GetRemoteServer(ctx, id)
+	if err != nil {
+		return false, "服务器不存在"
+	}
+	_, fedErr := h.repo.GetFederatedServer(ctx, id)
+	if !errors.Is(fedErr, storage.ErrFederatedServerNotFound) {
+		return false, "联邦节点不支持模式切换"
+	}
+	if server.XrayMode != "embedded" && server.XrayMode != storage.XrayModeProbe {
+		return false, "接管模式已下线，仅 Agent 全托管与纯探针节点支持互切"
+	}
+	if server.ConnectionMode != storage.ConnectionModeWebSocket {
+		return false, "仅标准 WebSocket 接入节点支持切换（当前：" + server.ConnectionMode + "）"
+	}
+	if server.StealSelf || server.Use443 {
+		return false, "已启用防探测复用或 443 共用端口的节点暂不支持切换"
+	}
+	if server.XrayMode == storage.XrayModeProbe {
+		if _, err := configuredPanelSourceIPs(); err != nil {
+			return false, "切换到全托管前需在主控配置出口 IP"
+		}
+	}
+	if h.masterPublicKeyBase64() == "" {
+		return false, "主控未配置加密公钥，暂不支持签名切换"
+	}
+	if masterURL, _, urlErr := h.effectiveRemoteInstallMasterURL(ctx, r); urlErr != nil || !strings.HasPrefix(masterURL, "https://") {
+		return false, "主控需使用 HTTPS 地址才支持切换"
+	}
+	if h.wsHandler == nil {
+		return false, "Agent WebSocket 服务未就绪"
+	}
+	peer, online := h.wsHandler.GetConnectionByServerID(id)
+	if !online {
+		return false, "Agent 当前离线，请等待 WebSocket 重连"
+	}
+	if !peer.Encrypted {
+		return false, "Agent 未启用加密 WebSocket（请检查节点 config.yaml 中的 master_public_key 或重新安装 Agent）"
+	}
+	if peer.xrayMode != server.XrayMode {
+		return false, "Agent 运行模式与面板记录不一致，请刷新节点状态后重试"
+	}
+	if !peer.Capabilities.ProbeSwitch {
+		return false, probeSwitchDetailReason(peer.probeSwitchDetail, peer.AgentVersion)
+	}
+	return true, ""
+}
+
+func probeSwitchDetailReason(detail, agentVersion string) string {
+	if unit, ok := strings.CutPrefix(detail, "service_unit_mismatch:"); ok {
+		return "当前服务单元为 " + unit + "（仅支持标准 relaydock-agent / relaydock-probe 服务）"
+	}
+	switch detail {
+	case "not_root":
+		return "Agent 未以 root 权限运行，无法切换系统服务"
+	case "master_public_key_missing":
+		return "节点 config.yaml 缺少 master_public_key，无法校验签名脚本"
+	case "master_url_not_https":
+		return "节点 config.yaml 中的 master_url 不是 HTTPS 地址"
+	case "unsupported_xray_mode":
+		return "Agent 当前运行模式不支持切换"
+	case "connection_mode_not_websocket":
+		return "节点 config.yaml 中的 connection_mode 需设为 websocket"
+	case "config_path_mismatch":
+		return "Agent 配置文件路径非标准路径（/etc/relaydock-agent/config.yaml 或 /opt/relaydock-probe/config.yaml）"
+	case "systemd_not_running", "systemd_unit_unknown", "systemd_unit_mismatch":
+		return "仅 Linux systemd 标准服务部署支持自动切换"
+	case "missing_systemd_run", "missing_bash":
+		return "目标主机缺少 systemd-run 或 bash，无法执行切换脚本"
+	case "unsupported_platform":
+		return "当前主机系统不支持自动切换"
+	default:
+		if trimmed := strings.TrimSpace(agentVersion); trimmed == "" || compareSemver(trimmed, "0.4.24") < 0 {
+			return "请先将 Agent 升级到支持模式切换的最新版本并重连"
+		}
+		return "Agent 未上报切换支持（请升级 Agent 并确认通过标准 HTTPS WebSocket + systemd 运行）"
 	}
 }
 
