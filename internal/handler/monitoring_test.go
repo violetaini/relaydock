@@ -184,3 +184,141 @@ func TestMonitoringCustomWindowIsBounded(t *testing.T) {
 		t.Fatal("custom window exceeded the history retention")
 	}
 }
+
+func TestMonitoringTasksAndRetentionPolicy(t *testing.T) {
+	ctx := context.Background()
+	repo, node := newProbePublicRepository(t)
+	enableProbeForServer(t, repo, node.ID)
+	if err := repo.CreateUser(ctx, "founder", "", "", "unused", storage.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	tokens := auth.NewTokenStore(time.Hour)
+	founder, _, err := tokens.Issue("founder")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewProbeMetricsStore()
+	collector := NewMonitoringCollector(repo, store)
+	store.SetMonitoringCollector(collector)
+	market := NewPluginMarket(repo, NewWebSSHHandler(tokens, repo, &RemoteWSHandler{}))
+	market.monitoring = collector
+	bundle := []byte(`{"id":"monitoring","version":"1.4.0","capability":"monitoring.v1","script":"void 0","style":"body{}","notices":""}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(bundle))
+	market.approvedDigest = func(id, version string) string {
+		if id == "monitoring" && version == "1.4.0" {
+			return digest
+		}
+		return ""
+	}
+	if _, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{
+		ID: "monitoring", Version: "1.4.0", Capability: "monitoring.v1", Name: "Monitoring", Publisher: "RelayDock",
+	}, bundle); err != nil {
+		t.Fatal(err)
+	}
+	collector.Refresh(ctx)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/admin/monitoring/tasks", market.AdminListMonitoringTasks)
+	mux.HandleFunc("POST /api/admin/monitoring/tasks", market.AdminCreateMonitoringTask)
+	mux.HandleFunc("PUT /api/admin/monitoring/tasks/{id}", market.AdminUpdateMonitoringTask)
+	mux.HandleFunc("DELETE /api/admin/monitoring/tasks/{id}", market.AdminDeleteMonitoringTask)
+	mux.HandleFunc("PUT /api/admin/monitoring/servers/{id}/tasks", market.AdminSetServerMonitoringTasks)
+	mux.HandleFunc("GET /api/admin/monitoring/retention", market.AdminGetMonitoringRetention)
+	mux.HandleFunc("PUT /api/admin/monitoring/retention", market.AdminUpdateMonitoringRetention)
+	mux.HandleFunc("POST /api/admin/monitoring/retention/compact", market.AdminCompactMonitoringDB)
+	mux.HandleFunc("GET /api/admin/plugins/monitoring", market.AdminMonitoring)
+	mux.HandleFunc("GET /api/public/probe-monitoring", market.PublicMonitoring)
+
+	call := func(method, path, token, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "https://panel.example"+path, strings.NewReader(body))
+		req.Header.Set("Origin", "https://panel.example")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec
+	}
+
+	// 1. Default tasks should be seeded and attached to existing node
+	listRec := call("GET", "/api/admin/monitoring/tasks", founder, "", 200)
+	var listResp struct {
+		Tasks   []storage.MonitoringPingTask `json:"tasks"`
+		Servers []monitoringServerSummary    `json:"servers"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Tasks) != 2 || len(listResp.Servers) != 1 {
+		t.Fatalf("expected 2 seeded tasks & 1 server, got tasks=%d servers=%d", len(listResp.Tasks), len(listResp.Servers))
+	}
+
+	// 2. Create a custom ICMP & HTTP task
+	createBody := fmt.Sprintf(`{"name":"Google ICMP","type":"icmp","target":"8.8.8.8","interval_sec":10,"default_enabled":true,"server_ids":[%d]}`, node.ID)
+	createRec := call("POST", "/api/admin/monitoring/tasks", founder, createBody, 201)
+	var created storage.MonitoringPingTask
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.ID <= 0 {
+		t.Fatalf("create failed: %s (%v)", createRec.Body, err)
+	}
+
+	// Verify agent updates contain the new task key & interval
+	updates := agentRuntimeConfigUpdates(ctx, repo, node.ID, AgentCapabilities{})
+	if updates["probe_collect_ping"] != "1" || !strings.Contains(updates["probe_ping_targets"], monitoringTaskKey(created.ID)) {
+		t.Fatalf("unexpected agent updates: %+v", updates)
+	}
+	if updates["probe_ping_interval_ms"] != "10000" {
+		t.Fatalf("expected min interval 10000ms, got %q", updates["probe_ping_interval_ms"])
+	}
+
+	// 3. Ingest latency samples for custom task (1 ok + 1 drop) and verify public API strips target
+	now := time.Now().Truncate(time.Minute)
+	store.ingestMonitoringLatency(node.ID, []monitoringLatency{
+		{Key: monitoringTaskKey(created.ID), Success: true, LatencyMs: 42, At: now.Unix()},
+		{Key: monitoringTaskKey(created.ID), Success: false, At: now.Unix() + 10},
+	})
+	if err := collector.collect(ctx, now.Add(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pubListRec := call("GET", "/api/public/probe-monitoring", "", "", 200)
+	var pubList struct{ Nodes []monitoringNode }
+	_ = json.Unmarshal(pubListRec.Body.Bytes(), &pubList)
+	pubHistRec := call("GET", "/api/public/probe-monitoring?node="+pubList.Nodes[0].Key+"&range=1h", "", "", 200)
+	if strings.Contains(pubHistRec.Body.String(), "8.8.8.8") {
+		t.Fatalf("public monitoring leaked target host: %s", pubHistRec.Body)
+	}
+	if !strings.Contains(pubHistRec.Body.String(), "Google ICMP") || !strings.Contains(pubHistRec.Body.String(), monitoringTaskKey(created.ID)) {
+		t.Fatalf("public monitoring missing custom ping task: %s", pubHistRec.Body)
+	}
+
+	// 4. Retention policy: disabling processes (0 days) prevents persisting processes and clears existing rows
+	store.IngestSys(node.ID, ProbeSysWire{HasCPU: true, CPUPct: 20, LoadAvg: "0.50 0.40 0.30 2/128 999"})
+	if err := collector.collect(ctx, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	retBody := `{"bucket_1m_minutes":600,"bucket_5m_minutes":3000,"bucket_1h_hours":600,"metrics":{"cpu":30,"memory":30,"disk":30,"network":30,"load":30,"processes":0,"ping":7}}`
+	call("PUT", "/api/admin/monitoring/retention", founder, retBody, 200)
+	adminHistRec := call("GET", "/api/admin/plugins/monitoring?node="+strconv.FormatInt(node.ID, 10)+"&range=1h", founder, "", 200)
+	var histResp struct{ Points []storage.MonitoringPoint }
+	if err := json.Unmarshal(adminHistRec.Body.Bytes(), &histResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range histResp.Points {
+		if pt.Processes != nil {
+			t.Fatalf("expected processes to be cleared when retention=0, got %+v", pt)
+		}
+	}
+
+	// 5. Compact DB endpoint works cleanly
+	compactRec := call("POST", "/api/admin/monitoring/retention/compact", founder, "", 200)
+	if !strings.Contains(compactRec.Body.String(), "db_size_bytes") {
+		t.Fatalf("unexpected compact response: %s", compactRec.Body)
+	}
+
+	// 6. Delete task works cleanly
+	call("DELETE", "/api/admin/monitoring/tasks/"+strconv.FormatInt(created.ID, 10), founder, "", 204)
+}

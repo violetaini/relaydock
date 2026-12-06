@@ -10,6 +10,13 @@ import (
 )
 
 func monitoringWindow(query url.Values, now time.Time) (from, to, step int64, valid bool) {
+	return monitoringWindowWithMax(query, now, monitoringRetention)
+}
+
+func monitoringWindowWithMax(query url.Values, now time.Time, maxRetention time.Duration) (from, to, step int64, valid bool) {
+	if maxRetention < monitoringRetention {
+		maxRetention = monitoringRetention
+	}
 	duration := time.Hour
 	step = 60
 	switch query.Get("range") {
@@ -21,15 +28,25 @@ func monitoringWindow(query url.Values, now time.Time) (from, to, step int64, va
 	case "24h":
 		duration, step = 24*time.Hour, 300
 	case "7d":
-		duration, step = monitoringRetention, 900
+		duration, step = 7*24*time.Hour, 900
+	case "14d":
+		duration, step = 14*24*time.Hour, 1800
+	case "30d":
+		duration, step = 30*24*time.Hour, 3600
+	case "365d":
+		duration, step = 365*24*time.Hour, 86400
 	case "custom":
 		start, startErr := strconv.ParseInt(query.Get("from"), 10, 64)
 		end, endErr := strconv.ParseInt(query.Get("to"), 10, 64)
-		if startErr != nil || endErr != nil || start < now.Add(-monitoringRetention).Unix()-60 ||
-			end > now.Unix()+60 || end <= start || end-start > int64(monitoringRetention.Seconds()) {
+		if startErr != nil || endErr != nil || start < now.Add(-maxRetention).Unix()-60 ||
+			end > now.Unix()+60 || end <= start || end-start > int64(maxRetention.Seconds()) {
 			return 0, 0, 0, false
 		}
 		switch {
+		case end-start > 30*24*3600:
+			step = 86400
+		case end-start > 7*24*3600:
+			step = 3600
 		case end-start > 24*3600:
 			step = 900
 		case end-start > 4*3600:

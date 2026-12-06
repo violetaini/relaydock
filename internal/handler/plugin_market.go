@@ -29,6 +29,7 @@ const (
 	monitoringArchiveV110 = "6eb7afc81f2acca0444ffde619d0380f79dde3c66f139879449405fb5029c387"
 	monitoringArchiveV120 = "16d386c14a4ad02c56be4e0a52053c6f1137ca1fca444099547e8453e5b13fe9"
 	monitoringArchiveV130 = "802d809041ebec233eeb0be22dce16509fa46801bdadf486d257342be6e76f78"
+	monitoringArchiveV140 = "ddf37557909432645ad091ab4afb8886b43c15bd870bfeb3d5cad327a3f3f87a"
 	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
 	webSSHArchiveV102     = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
@@ -106,6 +107,8 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return monitoringArchiveV120
 			case "1.3.0":
 				return monitoringArchiveV130
+			case "1.4.0":
+				return monitoringArchiveV140
 			}
 		}
 		if id == "webssh" {

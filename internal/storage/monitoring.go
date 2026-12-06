@@ -23,7 +23,7 @@ func (r *TrafficRepository) migrateMonitoring() error {
 	}
 	_, _ = r.db.Exec(`ALTER TABLE monitoring_history ADD COLUMN load1 REAL`)
 	_, _ = r.db.Exec(`ALTER TABLE monitoring_history ADD COLUMN processes REAL`)
-	return nil
+	return r.migrateMonitoringTasks()
 }
 
 func (r *TrafficRepository) MonitoringPublicKey(ctx context.Context) (string, error) {
@@ -133,6 +133,9 @@ func (r *TrafficRepository) MonitoringHistory(ctx context.Context, serverID, fro
 }
 
 func (r *TrafficRepository) PruneMonitoringHistory(ctx context.Context, before int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM monitoring_history WHERE at < ?`, before)
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM monitoring_history WHERE at < ?`, before); err != nil {
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, `DELETE FROM monitoring_ping_history WHERE at < ?`, before)
 	return err
 }

@@ -13690,6 +13690,9 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 
 	server.ID = id
 	server.TokenExpiresAt = &tokenExpiresAt
+	if !server.IsFederated {
+		_ = r.AttachDefaultMonitoringPingTasks(ctx, id)
+	}
 	return nil
 }
 

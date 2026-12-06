@@ -200,7 +200,8 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 		http.NotFound(w, r)
 		return
 	}
-	from, to, step, valid := monitoringWindow(query, time.Now())
+	retentionCfg, _ := m.repo.GetMonitoringRetentionConfig(ctx)
+	from, to, step, valid := monitoringWindowWithMax(query, time.Now(), retentionCfg.MaxRetentionDuration())
 	if !valid {
 		http.Error(w, "invalid monitoring range", http.StatusBadRequest)
 		return
@@ -209,6 +210,72 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 	if err != nil {
 		http.Error(w, "monitoring history unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	pingTasks, err := m.repo.ListMonitoringPingTasksForServer(ctx, match.server.ID)
+	if err != nil {
+		http.Error(w, "monitoring ping tasks unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	pingPoints, err := m.repo.MonitoringPingHistory(ctx, match.server.ID, from, to, step)
+	if err != nil {
+		http.Error(w, "monitoring ping history unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	type pingTaskPublic struct {
+		Key         string `json:"key"`
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		Target      string `json:"target,omitempty"`
+		IntervalSec int    `json:"interval_sec"`
+	}
+	taskList := make([]pingTaskPublic, 0, len(pingTasks))
+	taskKeyByID := make(map[int64]string, len(pingTasks))
+	for _, t := range pingTasks {
+		k := monitoringTaskKey(t.ID)
+		taskKeyByID[t.ID] = k
+		item := pingTaskPublic{
+			Key:         k,
+			Name:        t.Name,
+			Type:        t.Type,
+			IntervalSec: t.IntervalSec,
+		}
+		if !public {
+			item.Target = t.Target
+		}
+		taskList = append(taskList, item)
+	}
+	type pingBucketPoint struct {
+		At      int64              `json:"at"`
+		Latency map[string]float64 `json:"latency,omitempty"`
+		Failed  map[string]float64 `json:"failed,omitempty"`
+	}
+	pingByAt := make(map[int64]*pingBucketPoint)
+	pingAtOrder := make([]int64, 0)
+	for _, pp := range pingPoints {
+		k, ok := taskKeyByID[pp.TaskID]
+		if !ok {
+			continue
+		}
+		bucket, exists := pingByAt[pp.At]
+		if !exists {
+			bucket = &pingBucketPoint{At: pp.At}
+			pingByAt[pp.At] = bucket
+			pingAtOrder = append(pingAtOrder, pp.At)
+		}
+		if pp.LatencyMs != nil {
+			if bucket.Latency == nil {
+				bucket.Latency = map[string]float64{}
+			}
+			bucket.Latency[k] = *pp.LatencyMs
+		}
+		if bucket.Failed == nil {
+			bucket.Failed = map[string]float64{}
+		}
+		bucket.Failed[k] = pp.Failed
+	}
+	pingSeries := make([]pingBucketPoint, 0, len(pingAtOrder))
+	for _, ts := range pingAtOrder {
+		pingSeries = append(pingSeries, *pingByAt[ts])
 	}
 	visible := map[string]bool{"cpu": true, "memory": true, "disk": true, "speed": true, "load": true, "processes": true}
 	if public {
@@ -249,7 +316,15 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 		}
 		points = shown
 	}
-	payload := map[string]any{"points": points, "visible": visible, "from": from / step * step, "to": to, "step": step}
+	payload := map[string]any{
+		"points":      points,
+		"ping_tasks":  taskList,
+		"ping_points": pingSeries,
+		"visible":     visible,
+		"from":        from / step * step,
+		"to":          to,
+		"step":        step,
+	}
 	if query.Get("detail") == "1" {
 		detail, err := m.monitoringNodeDetail(ctx, *match, public, visible)
 		if err != nil {
