@@ -26,6 +26,7 @@ const (
 	pluginRepositoryURL   = "https://raw.githubusercontent.com/violetaini/relaydock-plugins/main/"
 	maxPluginArchive      = 4 << 20
 	monitoringArchiveV100 = "74e5ba2e2fbde54f975f0ce75f707a4fc85e4afa5974ab108f95a1973564b5e8"
+	monitoringArchiveV110 = "6eb7afc81f2acca0444ffde619d0380f79dde3c66f139879449405fb5029c387"
 	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
 	webSSHArchiveV102     = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
@@ -93,8 +94,13 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 		},
 	}
 	return &PluginMarket{repo: repo, webSSH: webSSH, approvedDigest: func(id, version string) string {
-		if id == storage.MonitoringPluginID && version == "1.0.0" {
-			return monitoringArchiveV100
+		if id == storage.MonitoringPluginID {
+			switch version {
+			case "1.0.0":
+				return monitoringArchiveV100
+			case "1.1.0":
+				return monitoringArchiveV110
+			}
 		}
 		if id == "webssh" {
 			switch version {

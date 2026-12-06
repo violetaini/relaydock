@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,12 +133,23 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	if len(key) != 32 || published.Nodes[0].Name == node.Name {
 		t.Fatalf("unexpected public identity %s", publicList.Body)
 	}
+	payload, err := NewProbePublicHandler(repo, nil, store).buildPayloadUncached(ctx)
+	if err != nil || len(payload["servers"].([]probeServer)) != 1 || payload["servers"].([]probeServer)[0].MonitoringKey != key {
+		t.Fatalf("public cards and monitoring history use different node keys: %v", err)
+	}
 	call("GET", "/public?node="+strconv.FormatInt(node.ID, 10), "", "", 404)
 	history := call("GET", "/public?node="+key+"&range=7d", "", "", 200)
 	result.Points = nil
 	if err := json.Unmarshal(history.Body.Bytes(), &result); err != nil || len(result.Points) != 1 ||
 		result.Points[0].CPU != nil || result.Points[0].Memory == nil {
 		t.Fatalf("unexpected public history %s: %v", history.Body, err)
+	}
+	setProbePublicSetting(t, repo, probeDisguiseMetricTrafficKey, "0")
+	detail := call("GET", "/public?node="+key+"&detail=1", "", "", 200)
+	var response struct{ Node monitoringDetail }
+	if err := json.Unmarshal(detail.Body.Bytes(), &response); err != nil || response.Node.Name != "节点 1" ||
+		response.Node.CPUPct != nil || response.Node.TrafficUsed != nil || response.Node.LastReport != nil || response.Node.MemUsed == nil {
+		t.Fatalf("public detail did not apply visibility settings: %s (%v)", detail.Body, err)
 	}
 	setProbePublicSetting(t, repo, probeDisguiseServerIDsKey, "[]")
 	call("GET", "/public?node="+key, "", "", 404)
@@ -156,5 +168,18 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	after := call("GET", "/admin?node="+strconv.FormatInt(node.ID, 10), admin, "", 200)
 	if err := json.Unmarshal(after.Body.Bytes(), &result); err != nil || len(result.Points) != 0 {
 		t.Fatalf("prune left records %s: %v", after.Body, err)
+	}
+}
+
+func TestMonitoringCustomWindowIsBounded(t *testing.T) {
+	now := time.Unix(1790000000, 0)
+	query := url.Values{"range": {"custom"}, "from": {strconv.FormatInt(now.Add(-3*time.Hour).Unix(), 10)}, "to": {strconv.FormatInt(now.Unix(), 10)}}
+	from, to, step, ok := monitoringWindow(query, now)
+	if !ok || from != now.Add(-3*time.Hour).Unix() || to != now.Unix() || step != 60 {
+		t.Fatalf("unexpected custom interval: %d %d %d %v", from, to, step, ok)
+	}
+	query.Set("from", strconv.FormatInt(now.Add(-8*24*time.Hour).Unix(), 10))
+	if _, _, _, ok := monitoringWindow(query, now); ok {
+		t.Fatal("custom window exceeded the history retention")
 	}
 }

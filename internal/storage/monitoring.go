@@ -14,8 +14,14 @@ func (r *TrafficRepository) migrateMonitoring() error {
 		cloudflare REAL, alidns REAL, cloudflare_failure REAL, alidns_failure REAL,
 		PRIMARY KEY (server_id, at)
 	) WITHOUT ROWID;
-	CREATE INDEX IF NOT EXISTS idx_monitoring_history_at ON monitoring_history(at);`)
+	CREATE INDEX IF NOT EXISTS idx_monitoring_history_at ON monitoring_history(at);
+	INSERT OR IGNORE INTO system_settings (key, value, updated_at)
+	VALUES ('monitoring_public_key', lower(hex(randomblob(32))), CURRENT_TIMESTAMP);`)
 	return err
+}
+
+func (r *TrafficRepository) MonitoringPublicKey(ctx context.Context) (string, error) {
+	return r.GetSystemSetting(ctx, "monitoring_public_key")
 }
 
 func (r *TrafficRepository) MonitoringSettings(ctx context.Context) (enabled, public bool, err error) {

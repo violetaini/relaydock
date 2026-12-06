@@ -61,6 +61,7 @@ func NewProbePublicHandler(repo *storage.TrafficRepository, ws *RemoteWSHandler,
 // when the Agent has not reported a fresh value.
 type probeServer struct {
 	Name          string `json:"name,omitempty"`
+	MonitoringKey string `json:"monitoring_key,omitempty"`
 	CountryCode   string `json:"country_code,omitempty"`
 	UploadSpeed   *int64 `json:"upload_speed,omitempty"`
 	DownloadSpeed *int64 `json:"download_speed,omitempty"`
@@ -152,6 +153,10 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 			selected[server.ID] = struct{}{}
 		}
 	}
+	publicKey := ""
+	if monitoringPublicEnabled(ctx, h.repo) {
+		publicKey, _ = h.repo.MonitoringPublicKey(ctx)
+	}
 	out := make([]probeServer, 0, len(selected))
 	for i := range servers {
 		server := &servers[i]
@@ -167,6 +172,9 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		probe.CountryCode = resolveServerCountryCode(ctx, h.repo, *server)
 		if showName {
 			probe.Name = server.Name
+		}
+		if publicKey != "" && !server.IsFederated {
+			probe.MonitoringKey = monitoringNodeKey(publicKey, server.ID)
 		}
 		if showSpeed {
 			up, down := server.CurrentUploadSpeed, server.CurrentDownloadSpeed
@@ -203,7 +211,7 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		"show_traffic": showTraffic,
 		"show_speed":   showSpeed,
 		"show_ping":       false,
-		"show_monitoring": monitoringPublicEnabled(ctx, h.repo),
+		"show_monitoring": publicKey != "",
 		"servers":         out,
 	}, nil
 }

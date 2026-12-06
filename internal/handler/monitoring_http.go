@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -20,7 +19,11 @@ import (
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
-var publicMonitoringKey = rand.Text()
+func monitoringNodeKey(secret string, id int64) string {
+	hash := hmac.New(sha256.New, []byte(secret))
+	_, _ = io.WriteString(hash, strconv.FormatInt(id, 10))
+	return hex.EncodeToString(hash.Sum(nil)[:16])
+}
 
 func monitoringPublicEnabled(ctx context.Context, repo *storage.TrafficRepository) bool {
 	enabled, public, err := repo.MonitoringSettings(ctx)
@@ -94,9 +97,9 @@ func (m *PluginMarket) ConfigureMonitoring(w http.ResponseWriter, r *http.Reques
 }
 
 type monitoringNode struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
-	id   int64
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	server storage.RemoteServer
 }
 
 func (m *PluginMarket) monitoringNodes(ctx context.Context, public bool) ([]monitoringNode, error) {
@@ -106,8 +109,13 @@ func (m *PluginMarket) monitoringNodes(ctx context.Context, public bool) ([]moni
 	}
 	var selected map[int64]struct{}
 	var filtered, named bool
+	var publicKey string
 	if public {
 		selected, filtered = probeDisguiseServerSelection(ctx, m.repo)
+		publicKey, err = m.repo.MonitoringPublicKey(ctx)
+		if err != nil || publicKey == "" {
+			return nil, errors.New("monitoring public key unavailable")
+		}
 		showName, err := m.repo.GetSystemSetting(ctx, probeDisguiseShowNameKey)
 		if err != nil {
 			return nil, err
@@ -124,14 +132,12 @@ func (m *PluginMarket) monitoringNodes(ctx context.Context, public bool) ([]moni
 		}
 		key, name := strconv.FormatInt(server.ID, 10), server.Name
 		if public {
-			keyHash := hmac.New(sha256.New, []byte(publicMonitoringKey))
-			_, _ = io.WriteString(keyHash, key)
-			key = hex.EncodeToString(keyHash.Sum(nil)[:16])
+			key = monitoringNodeKey(publicKey, server.ID)
 			if !named {
 				name = "节点 " + strconv.Itoa(len(nodes)+1)
 			}
 		}
-		nodes = append(nodes, monitoringNode{Key: key, Name: name, id: server.ID})
+		nodes = append(nodes, monitoringNode{Key: key, Name: name, server: server})
 	}
 	return nodes, nil
 }
@@ -183,32 +189,23 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 		respondJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
-	var id int64
-	for _, node := range nodes {
-		if node.Key == key {
-			id = node.id
+	var match *monitoringNode
+	for i := range nodes {
+		if nodes[i].Key == key {
+			match = &nodes[i]
 			break
 		}
 	}
-	if id == 0 {
+	if match == nil {
 		http.NotFound(w, r)
 		return
 	}
-	duration, step := time.Hour, int64(60)
-	switch query.Get("range") {
-	case "", "1h":
-	case "24h":
-		duration, step = 24*time.Hour, 300
-	case "7d":
-		duration, step = monitoringRetention, 900
-	default:
+	from, to, step, valid := monitoringWindow(query, time.Now())
+	if !valid {
 		http.Error(w, "invalid monitoring range", http.StatusBadRequest)
 		return
 	}
-	now := time.Now().Unix()
-	from := (now - int64(duration.Seconds())) / step * step
-	to := (now/step + 1) * step
-	points, err := m.repo.MonitoringHistory(ctx, id, from, to, step)
+	points, err := m.repo.MonitoringHistory(ctx, match.server.ID, from, to, step)
 	if err != nil {
 		http.Error(w, "monitoring history unavailable", http.StatusServiceUnavailable)
 		return
@@ -247,7 +244,16 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 		}
 		points = shown
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"points": points, "visible": visible, "from": from, "to": to, "step": step})
+	payload := map[string]any{"points": points, "visible": visible, "from": from / step * step, "to": to, "step": step}
+	if query.Get("detail") == "1" {
+		detail, err := m.monitoringNodeDetail(ctx, *match, public, visible)
+		if err != nil {
+			http.Error(w, "monitoring details unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		payload["node"] = detail
+	}
+	respondJSON(w, http.StatusOK, payload)
 }
 
 func (m *PluginMarket) MonitoringRenderer(w http.ResponseWriter, r *http.Request) {
