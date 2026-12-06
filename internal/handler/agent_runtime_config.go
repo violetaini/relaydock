@@ -29,6 +29,7 @@ func agentRuntimeConfigUpdates(ctx context.Context, repo *storage.TrafficReposit
 	}
 
 	updates := ProbeConfigUpdates(ctx, repo, serverID)
+	monitoringAgentUpdates(ctx, repo, serverID, updates)
 	if capabilities.XrayAuthorizationV2 {
 		updates[xrayAuthorizedConfigKey] = strconv.FormatBool(xrayAuthorizedForServer(ctx, repo, serverID))
 	}

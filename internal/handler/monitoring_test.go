@@ -1,0 +1,160 @@
+package handler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/violetaini/relaydock/internal/auth"
+	"github.com/violetaini/relaydock/internal/storage"
+)
+
+func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
+	ctx := context.Background()
+	repo, node := newProbePublicRepository(t)
+	enableProbeForServer(t, repo, node.ID)
+	for _, username := range []string{"founder", "admin"} {
+		if err := repo.CreateUser(ctx, username, "", "", "unused", storage.RoleAdmin, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens := auth.NewTokenStore(time.Hour)
+	founder, _, err := tokens.Issue("founder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, _, err := tokens.Issue("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewProbeMetricsStore()
+	collector := NewMonitoringCollector(repo, store)
+	store.SetMonitoringCollector(collector)
+	market := NewPluginMarket(repo, NewWebSSHHandler(tokens, repo, &RemoteWSHandler{}))
+	market.monitoring = collector
+	bundle := []byte(`{"id":"monitoring","version":"1.0.0","capability":"monitoring.v1","script":"void 0","style":"body{}","notices":""}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(bundle))
+	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		switch path {
+		case "catalog.json":
+			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"monitoring","version":"1.0.0","capability":"monitoring.v1","name":"Monitoring","publisher":"RelayDock","description":"Histories","sha256":"%s"}]}`, digest)), nil
+		case "packages/monitoring-1.0.0.json":
+			return bundle, nil
+		}
+		return nil, fmt.Errorf("unexpected repository path %s", path)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /plugins/{plugin}/install", market.Install)
+	mux.HandleFunc("DELETE /plugins/{plugin}/installation", market.Uninstall)
+	mux.HandleFunc("GET /admin", market.AdminMonitoring)
+	mux.HandleFunc("PUT /admin", market.ConfigureMonitoring)
+	mux.HandleFunc("GET /public", market.PublicMonitoring)
+	mux.HandleFunc("GET /renderer", market.MonitoringRenderer)
+	call := func(method, path, token, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "https://panel.example"+path, strings.NewReader(body))
+		req.Header.Set("Origin", "https://panel.example")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec
+	}
+	assertPing := func(want string) {
+		t.Helper()
+		if got := agentRuntimeConfigUpdates(ctx, repo, node.ID, AgentCapabilities{})["probe_collect_ping"]; got != want {
+			t.Fatalf("probe_collect_ping = %q, want %q", got, want)
+		}
+	}
+
+	assertPing("0")
+	call("GET", "/public", "", "", 404)
+	call("GET", "/renderer", "", "", 404)
+	call("POST", "/plugins/monitoring/install", founder, "", 404) // catalog hash is insufficient
+	market.approvedDigest = func(id, version string) string {
+		if id == "monitoring" && version == "1.0.0" {
+			return digest
+		}
+		return ""
+	}
+	call("POST", "/plugins/monitoring/install", admin, "", 403)
+	call("POST", "/plugins/monitoring/install", founder, "", 201)
+	assertPing("1")
+	call("GET", "/admin", "", "", 403)
+	call("GET", "/public", "", "", 404)
+	call("PUT", "/admin", admin, `{"public":true}`, 403)
+	renderer := call("GET", "/renderer", "", "", 200)
+	if !strings.Contains(renderer.Header().Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Fatal("missing renderer CSP")
+	}
+
+	now := time.Now()
+	store.IngestSys(node.ID, ProbeSysWire{HasCPU: true, CPUPct: 0, HasMem: true, MemUsed: 1, MemTotal: 4})
+	store.ingestMonitoringLatency(node.ID, []monitoringLatency{
+		{Key: "cloudflare", Success: true, LatencyMs: 31, At: now.Unix()},
+		{Key: "alidns", Success: false, At: now.Unix()},
+	})
+	if err := collector.collect(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	adminHistory := call("GET", "/admin?node="+strconv.FormatInt(node.ID, 10)+"&range=24h", admin, "", 200)
+	var result struct{ Points []storage.MonitoringPoint }
+	if err := json.Unmarshal(adminHistory.Body.Bytes(), &result); err != nil || len(result.Points) != 1 {
+		t.Fatalf("unexpected history %s: %v", adminHistory.Body, err)
+	}
+	p := result.Points[0]
+	if p.CPU == nil || *p.CPU != 0 || p.Memory == nil || *p.Memory != 25 || p.Cloudflare == nil ||
+		*p.Cloudflare != 31 || p.AliDNS != nil || p.AliDNSFailure == nil || *p.AliDNSFailure != 1 {
+		t.Fatalf("unexpected history point %+v", p)
+	}
+
+	call("PUT", "/admin", founder, `{"public":true}`, 200)
+	setProbePublicSetting(t, repo, probeDisguiseShowNameKey, "0")
+	setProbePublicSetting(t, repo, probeDisguiseMetricCPUKey, "0")
+	publicList := call("GET", "/public", "", "", 200)
+	var published struct{ Nodes []monitoringNode }
+	if err := json.Unmarshal(publicList.Body.Bytes(), &published); err != nil || len(published.Nodes) != 1 {
+		t.Fatalf("unexpected public list %s: %v", publicList.Body, err)
+	}
+	key := published.Nodes[0].Key
+	if len(key) != 32 || published.Nodes[0].Name == node.Name {
+		t.Fatalf("unexpected public identity %s", publicList.Body)
+	}
+	call("GET", "/public?node="+strconv.FormatInt(node.ID, 10), "", "", 404)
+	history := call("GET", "/public?node="+key+"&range=7d", "", "", 200)
+	result.Points = nil
+	if err := json.Unmarshal(history.Body.Bytes(), &result); err != nil || len(result.Points) != 1 ||
+		result.Points[0].CPU != nil || result.Points[0].Memory == nil {
+		t.Fatalf("unexpected public history %s: %v", history.Body, err)
+	}
+	setProbePublicSetting(t, repo, probeDisguiseServerIDsKey, "[]")
+	call("GET", "/public?node="+key, "", "", 404)
+
+	call("PUT", "/admin", founder, `{"enabled":false}`, 200)
+	assertPing("0")
+	call("GET", "/admin", admin, "", 404)
+	call("GET", "/renderer", "", "", 404)
+	call("DELETE", "/plugins/monitoring/installation", founder, "", 204)
+	call("POST", "/plugins/monitoring/install", founder, "", 201)
+	assertPing("1")
+	call("GET", "/public", "", "", 404)
+	if err := repo.PruneMonitoringHistory(ctx, now.Add(time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	after := call("GET", "/admin?node="+strconv.FormatInt(node.ID, 10), admin, "", 200)
+	if err := json.Unmarshal(after.Body.Bytes(), &result); err != nil || len(result.Points) != 0 {
+		t.Fatalf("prune left records %s: %v", after.Body, err)
+	}
+}

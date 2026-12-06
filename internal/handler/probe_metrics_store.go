@@ -51,8 +51,19 @@ const probeMetricsMaxAge = 90 * time.Second
 // associate an authenticated Agent report with the administrator-selected
 // server record.
 type ProbeMetricsStore struct {
-	mu   sync.RWMutex
-	data map[int64]ProbeSysSnapshot
+	monitoring *MonitoringCollector
+	mu         sync.RWMutex
+	data       map[int64]ProbeSysSnapshot
+}
+
+func (s *ProbeMetricsStore) SetMonitoringCollector(collector *MonitoringCollector) {
+	s.monitoring = collector
+}
+
+func (s *ProbeMetricsStore) ingestMonitoringLatency(serverID int64, samples []monitoringLatency) {
+	if s != nil {
+		s.monitoring.recordLatency(serverID, samples, time.Now())
+	}
 }
 
 func NewProbeMetricsStore() *ProbeMetricsStore {

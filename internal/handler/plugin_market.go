@@ -23,12 +23,13 @@ import (
 )
 
 const (
-	pluginRepositoryURL = "https://raw.githubusercontent.com/violetaini/relaydock-plugins/main/"
-	maxPluginArchive    = 4 << 20
-	webSSHArchiveV100   = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
-	webSSHArchiveV101   = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
-	webSSHArchiveV102   = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
-	webSSHArchiveV103   = "2c47f1f56a9a2aec06aa5c75f246ec92d77b4fbd95daf6f39490648bb3a8f551"
+	pluginRepositoryURL   = "https://raw.githubusercontent.com/violetaini/relaydock-plugins/main/"
+	maxPluginArchive      = 4 << 20
+	monitoringArchiveV100 = "74e5ba2e2fbde54f975f0ce75f707a4fc85e4afa5974ab108f95a1973564b5e8"
+	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
+	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
+	webSSHArchiveV102     = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
+	webSSHArchiveV103     = "2c47f1f56a9a2aec06aa5c75f246ec92d77b4fbd95daf6f39490648bb3a8f551"
 )
 
 var pluginName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
@@ -52,6 +53,7 @@ type pluginMarketCard struct {
 	storage.InstalledPlugin
 	Installed       bool   `json:"installed"`
 	Enabled         bool   `json:"enabled"`
+	Public          bool   `json:"public,omitempty"`
 	CanManage       bool   `json:"can_manage"`
 	CanInstall      bool   `json:"can_install"`
 	LatestVersion   string `json:"latest_version,omitempty"`
@@ -65,10 +67,12 @@ type verifiedRenderer struct {
 }
 
 type PluginMarket struct {
-	repo           *storage.TrafficRepository
-	webSSH         *WebSSHHandler
-	fetch          func(context.Context, string, int64) ([]byte, error)
-	approvedDigest func(id, version string) string
+	repo                 *storage.TrafficRepository
+	webSSH               *WebSSHHandler
+	fetch                func(context.Context, string, int64) ([]byte, error)
+	approvedDigest       func(id, version string) string
+	monitoring           *MonitoringCollector
+	pushMonitoringConfig func(context.Context)
 
 	mu       sync.Mutex
 	catalog  []pluginCatalogEntry
@@ -89,6 +93,9 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 		},
 	}
 	return &PluginMarket{repo: repo, webSSH: webSSH, approvedDigest: func(id, version string) string {
+		if id == storage.MonitoringPluginID && version == "1.0.0" {
+			return monitoringArchiveV100
+		}
 		if id == "webssh" {
 			switch version {
 			case "1.0.0":
@@ -161,26 +168,41 @@ func parsePluginCatalog(raw []byte) ([]pluginCatalogEntry, error) {
 	return file.Plugins, nil
 }
 
+func supportedPluginCapability(id, capability string) bool {
+	return (id == "webssh" && supportedWebSSHCapability(capability)) ||
+		(id == storage.MonitoringPluginID && capability == "monitoring.v1")
+}
+
 func (m *PluginMarket) installable(entry pluginCatalogEntry) bool {
-	if entry.ID != "webssh" || !supportedWebSSHCapability(entry.Capability) || len(entry.SHA256) != sha256.Size*2 {
+	if !supportedPluginCapability(entry.ID, entry.Capability) || len(entry.SHA256) != sha256.Size*2 {
 		return false
 	}
+	pinned := ""
 	if m.approvedDigest != nil {
-		if pinned := m.approvedDigest(entry.ID, entry.Version); pinned != "" && !strings.EqualFold(entry.SHA256, pinned) {
-			return false
-		}
+		pinned = m.approvedDigest(entry.ID, entry.Version)
+	}
+	if pinned != "" || entry.ID == storage.MonitoringPluginID {
+		return strings.EqualFold(entry.SHA256, pinned)
 	}
 	return true
+}
+
+func (m *PluginMarket) pluginSettings(ctx context.Context, id string) (enabled, public bool, err error) {
+	if id == storage.MonitoringPluginID {
+		return m.repo.MonitoringSettings(ctx)
+	}
+	enabled, _, err = m.repo.WebSSHEnabled(ctx, 0)
+	return
 }
 
 func verifyPluginArchive(id, version, digest string, raw []byte) (pluginArchive, error) {
 	var archive pluginArchive
 	sum := sha256.Sum256(raw)
-	if id != "webssh" || len(raw) > maxPluginArchive || !strings.EqualFold(digest, hex.EncodeToString(sum[:])) {
+	if len(raw) > maxPluginArchive || !strings.EqualFold(digest, hex.EncodeToString(sum[:])) {
 		return archive, errors.New("untrusted plugin archive")
 	}
 	if err := decodePluginJSON(raw, &archive); err != nil || archive.ID != id || archive.Version != version ||
-		!supportedWebSSHCapability(archive.Capability) || archive.Script == "" || archive.Style == "" ||
+		!supportedPluginCapability(id, archive.Capability) || archive.Script == "" || archive.Style == "" ||
 		strings.Contains(strings.ToLower(archive.Script), "</script") || strings.Contains(strings.ToLower(archive.Style), "</style") {
 		return archive, errors.New("invalid plugin renderer")
 	}
@@ -230,13 +252,13 @@ func (m *PluginMarket) Catalog(w http.ResponseWriter, r *http.Request) {
 	cards := make([]pluginMarketCard, 0, len(installed)+len(entries))
 	seen := make(map[string]bool, len(installed))
 	for _, plugin := range installed {
-		enabled, _, err := m.repo.WebSSHEnabled(r.Context(), 0)
+		enabled, public, err := m.pluginSettings(r.Context(), plugin.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if err == nil {
-			card := pluginMarketCard{InstalledPlugin: plugin, Installed: true, Enabled: enabled, CanManage: founder}
+			card := pluginMarketCard{InstalledPlugin: plugin, Installed: true, Enabled: enabled, Public: public, CanManage: founder}
 			if latest, ok := catalogByID[plugin.ID]; ok && !stale && m.installable(latest) {
 				card.LatestVersion = latest.Version
 				card.UpdateAvailable = compareSemver(latest.Version, plugin.Version) > 0
@@ -340,13 +362,16 @@ func (m *PluginMarket) Install(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "plugin is already installed", http.StatusConflict)
 			return
 		}
-		enabled, _, err := m.repo.WebSSHEnabled(r.Context(), 0)
+		if id == storage.MonitoringPluginID {
+			m.monitoringLifecycleChanged()
+		}
+		enabled, public, err := m.pluginSettings(r.Context(), id)
 		if err != nil {
 			http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		logger.Info("Plugin installed", "operator", user.Username, "plugin", id, "version", entry.Version, "capability", entry.Capability)
-		respondJSON(w, http.StatusCreated, pluginMarketCard{InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, CanManage: true})
+		respondJSON(w, http.StatusCreated, pluginMarketCard{InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, Public: public, CanManage: true})
 		return
 	}
 	http.Error(w, "plugin unavailable or incompatible", http.StatusNotFound)
@@ -420,13 +445,13 @@ func (m *PluginMarket) Upgrade(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if compareSemver(entry.Version, installed) <= 0 {
-			enabled, _, err := m.repo.WebSSHEnabled(r.Context(), 0)
+			enabled, public, err := m.pluginSettings(r.Context(), id)
 			if err != nil {
 				http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			respondJSON(w, http.StatusOK, pluginMarketCard{
-				InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, CanManage: true, LatestVersion: entry.Version,
+				InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, Public: public, CanManage: true, LatestVersion: entry.Version,
 			})
 			return
 		}
@@ -435,13 +460,13 @@ func (m *PluginMarket) Upgrade(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, errMsg, errStatus)
 			return
 		}
-		enabled, _, err := m.repo.WebSSHEnabled(r.Context(), 0)
+		enabled, public, err := m.pluginSettings(r.Context(), id)
 		if err != nil {
 			http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		respondJSON(w, http.StatusOK, pluginMarketCard{
-			InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, CanManage: true, LatestVersion: entry.Version,
+			InstalledPlugin: entry.InstalledPlugin, Installed: true, Enabled: enabled, Public: public, CanManage: true, LatestVersion: entry.Version,
 		})
 		return
 	}
@@ -473,6 +498,9 @@ func (m *PluginMarket) Uninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if removed {
+		if id == storage.MonitoringPluginID {
+			m.monitoringLifecycleChanged()
+		}
 		if id == "webssh" {
 			m.webSSH.revokeSessions(0)
 			m.renderMu.Lock()

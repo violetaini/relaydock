@@ -590,6 +590,9 @@ func main() {
 	webSSH := handler.NewWebSSHHandler(tokenStore, repo, remoteWSHandler)
 	mux.Handle("/api/admin/remote-servers/probe-switch", webSSH.RequireFounder(http.HandlerFunc(xrayServerHandler.HandleProbeSwitch)))
 	pluginMarket := handler.NewPluginMarket(repo, webSSH)
+	monitoringCollector := handler.NewMonitoringCollector(repo, probeMetricsStore)
+	probeMetricsStore.SetMonitoringCollector(monitoringCollector)
+	pluginMarket.SetMonitoringCollector(monitoringCollector, remoteWSHandler)
 	mux.Handle("/api/admin/backup/download", webSSH.RequireFounder(handler.NewBackupDownloadHandler(repo)))
 	mux.Handle("/api/admin/backup/restore", webSSH.RequireFounder(handler.NewBackupRestoreHandler(repo)))
 	mux.HandleFunc("GET /api/admin/plugins", pluginMarket.Catalog)
@@ -609,6 +612,10 @@ func main() {
 	mux.HandleFunc("GET /api/plugins/webssh/browser", webSSH.Browser)
 	mux.HandleFunc("GET /api/plugins/webssh/agent", webSSH.Agent)
 	mux.HandleFunc("GET /api/plugins/webssh/renderer", pluginMarket.WebSSHRenderer)
+	mux.HandleFunc("GET /api/admin/plugins/monitoring", pluginMarket.AdminMonitoring)
+	mux.HandleFunc("PUT /api/admin/plugins/monitoring", pluginMarket.ConfigureMonitoring)
+	mux.HandleFunc("GET /api/public/probe-monitoring", pluginMarket.PublicMonitoring)
+	mux.HandleFunc("GET /api/plugins/monitoring/renderer", pluginMarket.MonitoringRenderer)
 
 	// 限速配置推送器
 	limiterPusher := handler.NewLimiterConfigPusher(repo, remoteWSHandler)
@@ -1530,6 +1537,7 @@ func main() {
 	// 启动控制端面板与已安装插件后台自动更新任务
 	go handler.StartPanelAutoUpdater(collectorCtx, repo)
 	go pluginMarket.StartAutoUpdater(collectorCtx)
+	go monitoringCollector.Start(collectorCtx)
 
 	// 外部测速组件由当前后端的内置目录明确指定版本。启动时立即对比，
 	// 之后定期重试下载失败项；只更新已由 Arcway 管理的副本。

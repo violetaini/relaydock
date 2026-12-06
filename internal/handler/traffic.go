@@ -835,7 +835,8 @@ type RemoteTrafficRequest struct {
 	System *RemoteSystemTraffic `json:"system,omitempty"`
 	// Sysmetrics is a live host-health report for the public probe. It does not
 	// participate in traffic accounting and is never persisted to SQLite.
-	Sysmetrics *ProbeSysWire `json:"sysmetrics,omitempty"`
+	Sysmetrics *ProbeSysWire       `json:"sysmetrics,omitempty"`
+	Latency    []monitoringLatency `json:"latency,omitempty"`
 }
 
 // RemoteSystemTraffic 内嵌于 RemoteTrafficRequest,跟 agent 端 sendTrafficData / sendTrafficHTTP 的字段对齐。
@@ -950,6 +951,7 @@ func (h *RemoteTrafficHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	if h.probeStore != nil && req.Sysmetrics != nil {
 		h.probeStore.IngestSys(serverID, *req.Sysmetrics)
 	}
+	h.probeStore.ingestMonitoringLatency(serverID, req.Latency)
 
 	// 在 traffic 上报响应里捎带最新的 config 更新(HTTP-mode agent 没有持久连接,
 	// 走 traffic POST 的 response 把变化推回去,agent 收到后调 handleConfigUpdate 应用)。

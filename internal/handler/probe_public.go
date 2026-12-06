@@ -202,10 +202,9 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		"show_disk":    showDisk,
 		"show_traffic": showTraffic,
 		"show_speed":   showSpeed,
-		// Ping/series remain absent until the Agent has a bounded probe
-		// collector. Explicit false lets the frontend avoid feature guessing.
-		"show_ping": false,
-		"servers":   out,
+		"show_ping":       false,
+		"show_monitoring": monitoringPublicEnabled(ctx, h.repo),
+		"servers":         out,
 	}, nil
 }
 

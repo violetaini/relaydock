@@ -53,12 +53,26 @@ func (r *TrafficRepository) InstallPlugin(ctx context.Context, founder string, p
 }
 
 func (r *TrafficRepository) RemovePlugin(ctx context.Context, founder, id string) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM installed_plugins WHERE id = ? AND EXISTS (`+activeFounderSQL+`)`, id, founder)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM installed_plugins WHERE id = ? AND EXISTS (`+activeFounderSQL+`)`, id, founder)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	if id == MonitoringPluginID {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE key IN ('monitoring_enabled', 'monitoring_public')`); err != nil {
+			return false, err
+		}
+	}
+	err = tx.Commit()
+	return err == nil, err
 }
 
 func (r *TrafficRepository) InstalledPluginArchive(ctx context.Context, id string) (version, digest string, archive []byte, err error) {

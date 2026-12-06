@@ -165,7 +165,8 @@ type WSTrafficPayload struct {
 	System *RemoteSystemTraffic `json:"system,omitempty"`
 	// Sysmetrics is an optional, non-accounting payload for the public probe.
 	// Older Agents omit it; it is validated and retained in memory only.
-	Sysmetrics *ProbeSysWire `json:"sysmetrics,omitempty"`
+	Sysmetrics *ProbeSysWire       `json:"sysmetrics,omitempty"`
+	Latency    []monitoringLatency `json:"latency,omitempty"`
 }
 
 // connCountsByServer 存各 server 最近一次上报的 group→当前并发连接数(内存、非持久)。用户视图"当前连接数"用。
@@ -1309,6 +1310,7 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 	if h.probeStore != nil && trafficPayload.Sysmetrics != nil {
 		h.probeStore.IngestSys(wsConn.ServerID, *trafficPayload.Sysmetrics)
 	}
+	h.probeStore.ingestMonitoringLatency(wsConn.ServerID, trafficPayload.Latency)
 
 	if wsConn.probe {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
