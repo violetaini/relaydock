@@ -9,10 +9,20 @@ import (
 )
 
 const (
-	panelAutoUpdateInitialDelay = 3 * time.Minute
-	panelAutoUpdateInterval     = 30 * time.Minute
-	panelAutoUpdateFailCooldown = 6 * time.Hour
+	panelAutoUpdateInitialDelay = 1 * time.Minute
+	panelAutoUpdateInterval     = 5 * time.Minute
+	panelAutoUpdateFailCooldown = 15 * time.Minute
 )
+
+var panelAutoUpdateWakeCh = make(chan struct{}, 1)
+
+// TriggerPanelAutoUpdate 唤醒后台面板自动更新器立即执行一次检查与升级（并清除临时失败冷却）。
+func TriggerPanelAutoUpdate() {
+	select {
+	case panelAutoUpdateWakeCh <- struct{}{}:
+	default:
+	}
+}
 
 var (
 	panelAutoUpdateEnvironment    = currentUpdateEnvironment
@@ -40,6 +50,14 @@ func (s *panelAutoUpdaterState) isCoolingDown(target string, now time.Time) bool
 	return s != nil && target != "" && s.lastFailedTarget == target && now.Before(s.cooldownUntil)
 }
 
+func (s *panelAutoUpdaterState) reset() {
+	if s == nil {
+		return
+	}
+	s.lastFailedTarget = ""
+	s.cooldownUntil = time.Time{}
+}
+
 // StartPanelAutoUpdater 定期检查控制端正式发布，在启用自动更新且运行环境安全时于后台平滑升级面板。
 func StartPanelAutoUpdater(ctx context.Context, repo *storage.TrafficRepository) {
 	if repo == nil {
@@ -53,6 +71,9 @@ func StartPanelAutoUpdater(ctx context.Context, repo *storage.TrafficRepository)
 	select {
 	case <-ctx.Done():
 		return
+	case <-panelAutoUpdateWakeCh:
+		state.reset()
+		_ = runPanelAutoUpdateOnce(ctx, repo, &state)
 	case <-initialTimer.C:
 		_ = runPanelAutoUpdateOnce(ctx, repo, &state)
 	}
@@ -64,6 +85,9 @@ func StartPanelAutoUpdater(ctx context.Context, repo *storage.TrafficRepository)
 		select {
 		case <-ctx.Done():
 			return
+		case <-panelAutoUpdateWakeCh:
+			state.reset()
+			_ = runPanelAutoUpdateOnce(ctx, repo, &state)
 		case <-ticker.C:
 			_ = runPanelAutoUpdateOnce(ctx, repo, &state)
 		}

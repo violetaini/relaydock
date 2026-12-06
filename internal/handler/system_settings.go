@@ -903,6 +903,9 @@ func (h *SystemSettingsHandler) SetPanelAutoUpdateEnabled(w http.ResponseWriter,
 		return
 	}
 	logger.Info("Panel auto-update setting updated", "enabled", *req.AutoUpdatePanel)
+	if *req.AutoUpdatePanel {
+		TriggerPanelAutoUpdate()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"success":           true,

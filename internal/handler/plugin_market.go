@@ -282,6 +282,9 @@ func (m *PluginMarket) ConfigureAutoUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	logger.Info("Plugin auto-update setting updated", "operator", user.Username, "enabled", *req.Enabled)
+	if *req.Enabled {
+		go m.AutoUpgradeInstalled(context.Background())
+	}
 	respondJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled})
 }
 

@@ -179,3 +179,49 @@ func TestRunPanelAutoUpdateOnceRespectsSettingEnvironmentAndCooldown(t *testing.
 		t.Fatalf("expected apply for newer release, applied=%v applies=%d", applied, applies)
 	}
 }
+
+func TestStartPanelAutoUpdaterWakesImmediatelyOnTrigger(t *testing.T) {
+	t.Setenv("ARCWAY_INSTALL_LOCK_FILE", filepath.Join(t.TempDir(), "arcway-install.lock"))
+	dbPath := t.TempDir() + "/panel-auto-update-wake.db"
+	repo, err := storage.NewTrafficRepository(dbPath)
+	if err != nil {
+		t.Fatalf("NewTrafficRepository: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	origEnv := panelAutoUpdateEnvironment
+	origCheck := panelAutoUpdateCheckLatest
+	origTx := panelAutoUpdateTxStatusLookup
+	t.Cleanup(func() {
+		panelAutoUpdateEnvironment = origEnv
+		panelAutoUpdateCheckLatest = origCheck
+		panelAutoUpdateTxStatusLookup = origTx
+	})
+
+	checked := make(chan struct{}, 1)
+	panelAutoUpdateEnvironment = func() updateEnvironment {
+		return updateEnvironment{DeploymentMode: updateDeploymentStandalone, UpdateScope: updateScopeControlPlane, CanApply: true}
+	}
+	panelAutoUpdateTxStatusLookup = func(updateEnvironment) (string, string, bool, string, []ProductComponentStatus, string) {
+		return "", "", false, "", nil, ""
+	}
+	panelAutoUpdateCheckLatest = func() (*UpdateInfo, error) {
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+		return &UpdateInfo{CurrentVersion: version.Version, LatestVersion: version.Version, HasUpdate: false}, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go StartPanelAutoUpdater(ctx, repo)
+
+	TriggerPanelAutoUpdate()
+
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("context cancelled before wake check")
+	}
+}
