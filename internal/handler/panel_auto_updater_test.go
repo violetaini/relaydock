@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,6 +70,7 @@ func TestPanelAutoUpdateDefaultSettingAndHTTPToggle(t *testing.T) {
 }
 
 func TestRunPanelAutoUpdateOnceRespectsSettingEnvironmentAndCooldown(t *testing.T) {
+	t.Setenv("ARCWAY_INSTALL_LOCK_FILE", filepath.Join(t.TempDir(), "arcway-install.lock"))
 	dbPath := t.TempDir() + "/panel-auto-update-runner.db"
 	repo, err := storage.NewTrafficRepository(dbPath)
 	if err != nil {
