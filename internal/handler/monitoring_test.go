@@ -102,7 +102,7 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	}
 
 	now := time.Now()
-	store.IngestSys(node.ID, ProbeSysWire{HasCPU: true, CPUPct: 0, HasMem: true, MemUsed: 1, MemTotal: 4})
+	store.IngestSys(node.ID, ProbeSysWire{HasCPU: true, CPUPct: 0, LoadAvg: "0.07 0.05 0.02 3/334 58103", HasMem: true, MemUsed: 1, MemTotal: 4})
 	store.ingestMonitoringLatency(node.ID, []monitoringLatency{
 		{Key: "cloudflare", Success: true, LatencyMs: 31, At: now.Unix()},
 		{Key: "alidns", Success: false, At: now.Unix()},
@@ -116,7 +116,8 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 		t.Fatalf("unexpected history %s: %v", adminHistory.Body, err)
 	}
 	p := result.Points[0]
-	if p.CPU == nil || *p.CPU != 0 || p.Memory == nil || *p.Memory != 25 || p.Cloudflare == nil ||
+	if p.CPU == nil || *p.CPU != 0 || p.Memory == nil || *p.Memory != 25 || p.Load1 == nil || *p.Load1 != 0.07 ||
+		p.Processes == nil || *p.Processes != 334 || p.Cloudflare == nil ||
 		*p.Cloudflare != 31 || p.AliDNS != nil || p.AliDNSFailure == nil || *p.AliDNSFailure != 1 {
 		t.Fatalf("unexpected history point %+v", p)
 	}

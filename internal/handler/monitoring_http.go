@@ -210,7 +210,7 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 		http.Error(w, "monitoring history unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	visible := map[string]bool{"cpu": true, "memory": true, "disk": true, "speed": true}
+	visible := map[string]bool{"cpu": true, "memory": true, "disk": true, "speed": true, "load": true, "processes": true}
 	if public {
 		settings := map[string]string{"cpu": probeDisguiseMetricCPUKey, "memory": probeDisguiseMetricMemKey,
 			"disk": probeDisguiseMetricDiskKey, "speed": probeDisguiseMetricSpeedKey}
@@ -222,10 +222,14 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 			}
 			visible[field] = value != "0"
 		}
+		visible["load"] = visible["cpu"]
+		visible["processes"] = visible["cpu"]
 		shown := points[:0]
 		for i := range points {
 			if !visible["cpu"] {
 				points[i].CPU = nil
+				points[i].Load1 = nil
+				points[i].Processes = nil
 			}
 			if !visible["memory"] {
 				points[i].Memory = nil
@@ -238,6 +242,7 @@ func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, p
 			}
 			p := points[i]
 			if p.CPU != nil || p.Memory != nil || p.Disk != nil || p.Upload != nil || p.Download != nil ||
+				p.Load1 != nil || p.Processes != nil ||
 				p.CloudflareFailure != nil || p.AliDNSFailure != nil {
 				shown = append(shown, p)
 			}

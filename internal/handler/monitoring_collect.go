@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,6 +123,23 @@ func (c *MonitoringCollector) recordLatency(id int64, samples []monitoringLatenc
 	}
 }
 
+func parseLoadAvgMetrics(raw string) (load1, processes *float64) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) >= 1 {
+		if v, err := strconv.ParseFloat(fields[0], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+			load1 = monitoringValue(v)
+		}
+	}
+	if len(fields) >= 4 {
+		if _, totalStr, ok := strings.Cut(fields[3], "/"); ok {
+			if n, err := strconv.ParseInt(totalStr, 10, 64); err == nil && n >= 0 {
+				processes = monitoringValue(n)
+			}
+		}
+	}
+	return load1, processes
+}
+
 func (c *MonitoringCollector) collect(ctx context.Context, now time.Time) error {
 	enabled, _, err := c.repo.MonitoringSettings(ctx)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled) {
@@ -149,6 +169,7 @@ func (c *MonitoringCollector) collect(ctx context.Context, now time.Time) error 
 		if s, ok := c.store.Snapshot(node.ID); ok && now.Sub(s.At) < monitoringInterval {
 			if s.HasCPU {
 				point.CPU = monitoringValue(s.CPUPct)
+				point.Load1, point.Processes = parseLoadAvgMetrics(s.LoadAvg)
 			}
 			if s.HasMem {
 				point.Memory = monitoringValue(100 * float64(s.MemUsed) / float64(s.MemTotal))
@@ -162,6 +183,7 @@ func (c *MonitoringCollector) collect(ctx context.Context, now time.Time) error 
 			point.Upload, point.Download = monitoringValue(node.CurrentUploadSpeed), monitoringValue(node.CurrentDownloadSpeed)
 		}
 		if point.CPU != nil || point.Memory != nil || point.Disk != nil || point.Upload != nil ||
+			point.Load1 != nil || point.Processes != nil ||
 			point.CloudflareFailure != nil || point.AliDNSFailure != nil {
 			points = append(points, point)
 		}
