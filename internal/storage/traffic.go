@@ -12068,6 +12068,46 @@ func (r *TrafficRepository) SetServerNotifyToleranceSeconds(ctx context.Context,
 	return r.SetSystemSetting(ctx, serverNotifyToleranceKey, strconv.Itoa(seconds))
 }
 
+const panelAutoUpdateKey = "auto_update_panel"
+
+func (r *TrafficRepository) getBoolSystemSetting(ctx context.Context, key string, defaultVal bool) (bool, error) {
+	if r == nil || r.db == nil {
+		return defaultVal, errors.New("traffic repository not initialized")
+	}
+	v, err := r.GetSystemSetting(ctx, key)
+	if err != nil {
+		return defaultVal, err
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "":
+		return defaultVal, nil
+	case "0", "false", "off", "no":
+		return false, nil
+	case "1", "true", "on", "yes":
+		return true, nil
+	default:
+		return defaultVal, nil
+	}
+}
+
+func (r *TrafficRepository) setBoolSystemSetting(ctx context.Context, key string, enabled bool) error {
+	val := "0"
+	if enabled {
+		val = "1"
+	}
+	return r.SetSystemSetting(ctx, key, val)
+}
+
+// GetPanelAutoUpdateEnabled reports whether automatic panel self-updates are enabled (default true).
+func (r *TrafficRepository) GetPanelAutoUpdateEnabled(ctx context.Context) (bool, error) {
+	return r.getBoolSystemSetting(ctx, panelAutoUpdateKey, true)
+}
+
+// SetPanelAutoUpdateEnabled persists the panel auto-update preference.
+func (r *TrafficRepository) SetPanelAutoUpdateEnabled(ctx context.Context, enabled bool) error {
+	return r.setBoolSystemSetting(ctx, panelAutoUpdateKey, enabled)
+}
+
 func (r *TrafficRepository) CountRemoteServers(ctx context.Context) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, errors.New("traffic repository not initialized")

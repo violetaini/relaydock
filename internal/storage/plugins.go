@@ -83,3 +83,15 @@ func (r *TrafficRepository) InstalledPluginVersion(ctx context.Context, id strin
 	err = r.db.QueryRowContext(ctx, `SELECT version FROM installed_plugins WHERE id = ?`, id).Scan(&version)
 	return
 }
+
+const pluginsAutoUpdateKey = "auto_update_plugins"
+
+// GetPluginsAutoUpdateEnabled reports whether automatic updates for installed plugins are enabled (default true).
+func (r *TrafficRepository) GetPluginsAutoUpdateEnabled(ctx context.Context) (bool, error) {
+	return r.getBoolSystemSetting(ctx, pluginsAutoUpdateKey, true)
+}
+
+// SetPluginsAutoUpdateEnabled persists the installed-plugins auto-update preference.
+func (r *TrafficRepository) SetPluginsAutoUpdateEnabled(ctx context.Context, enabled bool) error {
+	return r.setBoolSystemSetting(ctx, pluginsAutoUpdateKey, enabled)
+}

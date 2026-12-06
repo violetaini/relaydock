@@ -250,7 +250,39 @@ func (m *PluginMarket) Catalog(w http.ResponseWriter, r *http.Request) {
 			cards = append(cards, pluginMarketCard{InstalledPlugin: entry.InstalledPlugin, CanManage: founder, CanInstall: founder && !stale && m.installable(entry)})
 		}
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"plugins": cards, "catalog_unavailable": stale})
+	autoUpdateEnabled, err := m.repo.GetPluginsAutoUpdateEnabled(r.Context())
+	if err != nil {
+		http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"plugins":             cards,
+		"catalog_unavailable": stale,
+		"auto_update_enabled": autoUpdateEnabled,
+	})
+}
+
+func (m *PluginMarket) ConfigureAutoUpdate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	token := auth.BearerToken(r)
+	user, ok := m.webSSH.identity(r.Context(), token)
+	if !ok || !webSSHSameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Enabled == nil {
+		http.Error(w, "invalid auto-update payload", http.StatusBadRequest)
+		return
+	}
+	if err := m.repo.SetPluginsAutoUpdateEnabled(r.Context(), *req.Enabled); err != nil {
+		http.Error(w, "plugin settings unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	logger.Info("Plugin auto-update setting updated", "operator", user.Username, "enabled", *req.Enabled)
+	respondJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled})
 }
 
 func (m *PluginMarket) Install(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +349,42 @@ func (m *PluginMarket) Install(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "plugin unavailable or incompatible", http.StatusNotFound)
 }
 
+func (m *PluginMarket) applyPluginUpgrade(ctx context.Context, installedVersion string, entry pluginCatalogEntry, operator, token string) (upgraded bool, status int, message string) {
+	raw, err := m.fetch(ctx, "packages/"+entry.ID+"-"+entry.Version+".json", maxPluginArchive)
+	if err != nil {
+		return false, http.StatusBadGateway, "plugin download failed"
+	}
+	if _, err := verifyPluginArchive(entry.ID, entry.Version, entry.SHA256, raw); err != nil {
+		return false, http.StatusBadGateway, "plugin verification failed"
+	}
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
+	m.webSSH.lifecycle.Lock()
+	defer m.webSSH.lifecycle.Unlock()
+	if operator != "" {
+		if active, ok := m.webSSH.identity(ctx, token); !ok || active.Username != operator {
+			return false, http.StatusForbidden, "forbidden"
+		}
+	}
+	changed, err := m.repo.ReplaceInstalledPlugin(ctx, installedVersion, entry.InstalledPlugin, raw)
+	if err != nil {
+		return false, http.StatusServiceUnavailable, "plugin upgrade failed"
+	}
+	if changed {
+		if entry.ID == "webssh" {
+			m.renderMu.Lock()
+			m.renderer = nil
+			m.renderMu.Unlock()
+		}
+		if operator != "" {
+			logger.Info("Plugin upgraded", "operator", operator, "plugin", entry.ID, "from", installedVersion, "version", entry.Version, "capability", entry.Capability)
+		} else {
+			logger.Info("Plugin auto-upgraded", "plugin", entry.ID, "from", installedVersion, "version", entry.Version, "capability", entry.Capability)
+		}
+	}
+	return changed, http.StatusOK, ""
+}
+
 func (m *PluginMarket) Upgrade(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	token := auth.BearerToken(r)
@@ -359,33 +427,10 @@ func (m *PluginMarket) Upgrade(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		raw, err := m.fetch(r.Context(), "packages/"+entry.ID+"-"+entry.Version+".json", maxPluginArchive)
-		if err != nil {
-			http.Error(w, "plugin download failed", http.StatusBadGateway)
+		_, errStatus, errMsg := m.applyPluginUpgrade(r.Context(), installed, entry, user.Username, token)
+		if errStatus != http.StatusOK {
+			http.Error(w, errMsg, errStatus)
 			return
-		}
-		if _, err := verifyPluginArchive(entry.ID, entry.Version, entry.SHA256, raw); err != nil {
-			http.Error(w, "plugin verification failed", http.StatusBadGateway)
-			return
-		}
-		m.installMu.Lock()
-		defer m.installMu.Unlock()
-		m.webSSH.lifecycle.Lock()
-		defer m.webSSH.lifecycle.Unlock()
-		if active, ok := m.webSSH.identity(r.Context(), token); !ok || active.Username != user.Username {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		upgraded, err := m.repo.ReplaceInstalledPlugin(r.Context(), installed, entry.InstalledPlugin, raw)
-		if err != nil {
-			http.Error(w, "plugin upgrade failed", http.StatusServiceUnavailable)
-			return
-		}
-		if upgraded {
-			m.renderMu.Lock()
-			m.renderer = nil
-			m.renderMu.Unlock()
-			logger.Info("Plugin upgraded", "operator", user.Username, "plugin", id, "from", installed, "version", entry.Version)
 		}
 		enabled, _, err := m.repo.WebSSHEnabled(r.Context(), 0)
 		if err != nil {
@@ -436,7 +481,81 @@ func (m *PluginMarket) Uninstall(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// AutoUpgradeInstalled 检查所有已安装插件并在启用了自动更新时后台升级到最新兼容版本。
+func (m *PluginMarket) AutoUpgradeInstalled(ctx context.Context) int {
+	if ctx == nil || ctx.Err() != nil || m == nil || m.repo == nil {
+		return 0
+	}
+	enabled, err := m.repo.GetPluginsAutoUpdateEnabled(ctx)
+	if err != nil || !enabled {
+		return 0
+	}
+	installed, err := m.repo.InstalledPlugins(ctx)
+	if err != nil || len(installed) == 0 {
+		return 0
+	}
+	entries, stale := m.entries(ctx, true)
+	if stale {
+		return 0
+	}
+	catalogByID := make(map[string]pluginCatalogEntry, len(entries))
+	for _, entry := range entries {
+		catalogByID[entry.ID] = entry
+	}
+	upgraded := 0
+	for _, plugin := range installed {
+		if ctx.Err() != nil {
+			break
+		}
+		entry, ok := catalogByID[plugin.ID]
+		if !ok || !m.installable(entry) || compareSemver(entry.Version, plugin.Version) <= 0 {
+			continue
+		}
+		download, cancel := context.WithTimeout(ctx, 15*time.Second)
+		changed, errStatus, errMsg := m.applyPluginUpgrade(download, plugin.Version, entry, "", "")
+		cancel()
+		if errStatus != http.StatusOK {
+			logger.Warn("Plugin auto-upgrade failed", "plugin", plugin.ID, "from", plugin.Version, "target", entry.Version, "status", errStatus, "reason", errMsg)
+			continue
+		}
+		if changed {
+			upgraded++
+		}
+	}
+	return upgraded
+}
+
+// StartAutoUpdater 启动已安装插件的后台自动更新调度器。
+func (m *PluginMarket) StartAutoUpdater(ctx context.Context) {
+	if m == nil || m.repo == nil {
+		return
+	}
+	initialTimer := time.NewTimer(1 * time.Minute)
+	defer initialTimer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-initialTimer.C:
+		m.AutoUpgradeInstalled(ctx)
+	}
+
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.AutoUpgradeInstalled(ctx)
+		}
+	}
+}
+
 func (m *PluginMarket) upgradeWebSSHRenderer(ctx context.Context, installed string) (string, error) {
+	if enabled, err := m.repo.GetPluginsAutoUpdateEnabled(ctx); err != nil || !enabled {
+		return installed, nil
+	}
 	if time.Now().Before(m.nextRendererUpgrade) {
 		return installed, nil
 	}

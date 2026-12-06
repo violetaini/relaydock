@@ -370,6 +370,52 @@ func NewUpdateCheckHandler() http.Handler {
 	})
 }
 
+type updateStageError struct {
+	status  int
+	message string
+}
+
+func (e updateStageError) Error() string { return e.message }
+
+func stageAndInstallLegacyUpdate(info *UpdateInfo) (string, []preparedUpdateFile, error) {
+	logger.Info("[系统更新] 开始下载更新", "url", info.DownloadURL)
+	tempFile, err := downloadBinary(info.DownloadURL)
+	if err != nil {
+		return "", nil, updateStageError{status: http.StatusInternalServerError, message: fmt.Sprintf("下载失败: %v", err)}
+	}
+	defer os.Remove(tempFile)
+	if err := verifyBinaryChecksum(tempFile, info.expectedSHA256); err != nil {
+		return "", nil, updateStageError{status: http.StatusBadGateway, message: fmt.Sprintf("更新包校验失败: %v", err)}
+	}
+	if err := verifyBinaryFormat(tempFile); err != nil {
+		return "", nil, updateStageError{status: http.StatusBadGateway, message: fmt.Sprintf("更新包格式校验失败: %v", err)}
+	}
+	guardFiles, cleanupGuards, err := prepareGuardUpdateFiles(info, nil)
+	if err != nil {
+		return "", nil, updateStageError{status: http.StatusBadGateway, message: fmt.Sprintf("准备后端配套文件失败，尚未替换任何文件: %v", err)}
+	}
+	defer cleanupGuards()
+	targetPath, err := getUpdateTargetPath()
+	if err != nil {
+		return "", nil, updateStageError{status: http.StatusInternalServerError, message: fmt.Sprintf("获取程序路径失败: %v", err)}
+	}
+	files := append([]preparedUpdateFile{}, guardFiles...)
+	files = append(files, preparedUpdateFile{
+		Name:       "arcway",
+		SourcePath: tempFile,
+		TargetPath: targetPath,
+		BackupPath: targetPath + ".bak",
+	})
+	if err := backupUpdateFiles(files); err != nil {
+		return "", nil, updateStageError{status: http.StatusInternalServerError, message: fmt.Sprintf("备份当前版本失败，已取消更新: %v", err)}
+	}
+	logger.Info("[系统更新] 正在替换更新文件", "file_count", len(files))
+	if err := installUpdateFiles(files); err != nil {
+		return "", nil, updateStageError{status: http.StatusInternalServerError, message: fmt.Sprintf("替换失败: %v", err)}
+	}
+	return targetPath, files, nil
+}
+
 // 返回应用更新的处理程序
 func NewUpdateApplyHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -443,52 +489,14 @@ func NewUpdateApplyHandler() http.Handler {
 			return
 		}
 
-		// 2. 将新的二进制文件下载到临时文件
-		logger.Info("[系统更新] 开始下载更新", "url", info.DownloadURL)
-		tempFile, err := downloadBinary(info.DownloadURL)
+		targetPath, files, err := stageAndInstallLegacyUpdate(info)
 		if err != nil {
-			writeUpdateError(w, http.StatusInternalServerError, fmt.Errorf("下载失败: %w", err))
-			return
-		}
-		defer os.Remove(tempFile)
-		if err := verifyBinaryChecksum(tempFile, info.expectedSHA256); err != nil {
-			writeUpdateError(w, http.StatusBadGateway, fmt.Errorf("更新包校验失败: %w", err))
-			return
-		}
-		if err := verifyBinaryFormat(tempFile); err != nil {
-			writeUpdateError(w, http.StatusBadGateway, fmt.Errorf("更新包格式校验失败: %w", err))
-			return
-		}
-		guardFiles, cleanupGuards, err := prepareGuardUpdateFiles(info, nil)
-		if err != nil {
-			writeUpdateError(w, http.StatusBadGateway, fmt.Errorf("准备后端配套文件失败，尚未替换任何文件: %w", err))
-			return
-		}
-		defer cleanupGuards()
-		// 3. 获取二进制文件的目标路径
-		targetPath, err := getUpdateTargetPath()
-		if err != nil {
-			writeUpdateError(w, http.StatusInternalServerError, fmt.Errorf("获取程序路径失败: %w", err))
-			return
-		}
-
-		// 4. 所有发布文件校验完成后，再统一备份和替换。
-		files := append([]preparedUpdateFile{}, guardFiles...)
-		files = append(files, preparedUpdateFile{
-			Name:       "arcway",
-			SourcePath: tempFile,
-			TargetPath: targetPath,
-			BackupPath: targetPath + ".bak",
-		})
-		if err := backupUpdateFiles(files); err != nil {
-			writeUpdateError(w, http.StatusInternalServerError, fmt.Errorf("备份当前版本失败，已取消更新: %w", err))
-			return
-		}
-
-		// 5. 守卫资产先替换、主程序最后替换；任一失败会恢复此前文件。
-		logger.Info("[系统更新] 正在替换更新文件", "file_count", len(files))
-		if err := installUpdateFiles(files); err != nil {
-			writeUpdateError(w, http.StatusInternalServerError, fmt.Errorf("替换失败: %w", err))
+			var staged updateStageError
+			status := http.StatusInternalServerError
+			if errors.As(err, &staged) {
+				status = staged.status
+			}
+			writeUpdateError(w, status, err)
 			return
 		}
 

@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/violetaini/relaydock/internal/agentlog"
+	"github.com/violetaini/relaydock/internal/logger"
 	"github.com/violetaini/relaydock/internal/storage"
 	"github.com/violetaini/relaydock/internal/traffic"
 )
@@ -869,6 +870,45 @@ func (h *SystemSettingsHandler) SetOverrideScriptsEnabled(w http.ResponseWriter,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "message": "覆写脚本设置已更新"})
+}
+
+// GetPanelAutoUpdateEnabled returns whether background panel self-update is enabled (default true).
+func (h *SystemSettingsHandler) GetPanelAutoUpdateEnabled(w http.ResponseWriter, r *http.Request) {
+	enabled, err := h.repo.GetPanelAutoUpdateEnabled(r.Context())
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "获取设置失败"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"success": true, "auto_update_panel": enabled})
+}
+
+// SetPanelAutoUpdateEnabled persists whether background panel self-update is enabled.
+func (h *SystemSettingsHandler) SetPanelAutoUpdateEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AutoUpdatePanel *bool `json:"auto_update_panel"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AutoUpdatePanel == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "请求格式错误"})
+		return
+	}
+	if err := h.repo.SetPanelAutoUpdateEnabled(r.Context(), *req.AutoUpdatePanel); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "保存失败"})
+		return
+	}
+	logger.Info("Panel auto-update setting updated", "enabled", *req.AutoUpdatePanel)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"success":           true,
+		"auto_update_panel": *req.AutoUpdatePanel,
+		"message":           "面板自动更新设置已更新",
+	})
 }
 
 // GetSubscriptionOutputFormat / SetSubscriptionOutputFormat — Clash 订阅序列化格式 yaml/json 切换

@@ -596,6 +596,7 @@ func main() {
 	mux.HandleFunc("POST /api/admin/plugins/{plugin}/install", pluginMarket.Install)
 	mux.HandleFunc("POST /api/admin/plugins/{plugin}/upgrade", pluginMarket.Upgrade)
 	mux.HandleFunc("DELETE /api/admin/plugins/{plugin}/installation", pluginMarket.Uninstall)
+	mux.HandleFunc("PUT /api/admin/plugins/auto-update", pluginMarket.ConfigureAutoUpdate)
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", webSSH.Discovery)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh", webSSH.Configure)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh/{id}", webSSH.Configure)
@@ -1215,6 +1216,17 @@ func main() {
 		}
 	})))
 
+	mux.Handle("/api/admin/system-settings/panel-auto-update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			systemSettingsHandler.GetPanelAutoUpdateEnabled(w, r)
+		case http.MethodPut:
+			systemSettingsHandler.SetPanelAutoUpdateEnabled(w, r)
+		default:
+			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		}
+	})))
+
 	mux.Handle("/api/admin/system-settings/subscription-output-format", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -1481,6 +1493,9 @@ func main() {
 	go handler.StartSubscriptionHealthUpdater(collectorCtx, repo)
 	// 启动受管服务器 Agent 后台自动平滑更新任务
 	go handler.StartAgentAutoUpdater(collectorCtx, agentVersionHandler, remoteManageHandler, repo)
+	// 启动控制端面板与已安装插件后台自动更新任务
+	go handler.StartPanelAutoUpdater(collectorCtx, repo)
+	go pluginMarket.StartAutoUpdater(collectorCtx)
 
 	// 外部测速组件由当前后端的内置目录明确指定版本。启动时立即对比，
 	// 之后定期重试下载失败项；只更新已由 Arcway 管理的副本。
