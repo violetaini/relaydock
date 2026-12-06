@@ -273,6 +273,14 @@ func (h *XrayServerHandler) BuildRemoteServersList(ctx context.Context) RemoteSe
 		}
 	}
 
+	// 批量拉取所有节点流量,避免 N+1 查询(原实现每台服务器查 3 次 SQLite)。
+	nodeTrafficByServer := make(map[int64][]storage.NodeTraffic, len(servers))
+	if allNodeTraffic, ntErr := h.repo.GetAllNodeTraffic(ctx); ntErr == nil {
+		for _, nt := range allNodeTraffic {
+			nodeTrafficByServer[nt.ServerID] = append(nodeTrafficByServer[nt.ServerID], nt)
+		}
+	}
+
 	// 使用流量和入站信息构建扩展服务器列表
 	extendedServers := make([]RemoteServerExtended, 0, len(servers))
 	for _, server := range servers {
@@ -299,21 +307,19 @@ func (h *XrayServerHandler) BuildRemoteServersList(ctx context.Context) RemoteSe
 		if server.XrayMode == storage.XrayModeProbe {
 			extended.TrafficSource = "system"
 		}
-		trafficUsed, _ := h.repo.GetServerTrafficUsed(ctx, server.ID)
+		serverNodeTraffic := nodeTrafficByServer[server.ID]
+		trafficUsed := computeServerTrafficUsed(server, serverNodeTraffic)
 		extended.TrafficUsed = trafficUsed + server.TrafficUsedOffset
 
-		nodeTraffic, err := h.repo.GetNodeTrafficByServer(ctx, server.ID)
-		if err == nil {
-			for _, nt := range nodeTraffic {
-				if nt.Type == "inbound" && nt.Tag != "api" {
-					extended.Inbounds = append(extended.Inbounds, RemoteServerInboundInfo{
-						Tag:      nt.Tag,
-						Protocol: "",
-						Port:     0,
-						Uplink:   nt.TotalUplink,
-						Downlink: nt.TotalDownlink,
-					})
-				}
+		for _, nt := range serverNodeTraffic {
+			if nt.Type == "inbound" && nt.Tag != "api" {
+				extended.Inbounds = append(extended.Inbounds, RemoteServerInboundInfo{
+					Tag:      nt.Tag,
+					Protocol: "",
+					Port:     0,
+					Uplink:   nt.TotalUplink,
+					Downlink: nt.TotalDownlink,
+				})
 			}
 		}
 
@@ -326,6 +332,56 @@ func (h *XrayServerHandler) BuildRemoteServersList(ctx context.Context) RemoteSe
 	return RemoteServersListResponse{
 		Success: true,
 		Servers: extendedServers,
+	}
+}
+
+// computeServerTrafficUsed 按与 storage.GetServerTrafficUsed 完全一致的口径从已加载的
+// server 行与批量 node_traffic 切片计算服务器已用流量,避免列表接口 N+1 查询。
+func computeServerTrafficUsed(server storage.RemoteServer, nodeTraffic []storage.NodeTraffic) int64 {
+	mode := server.TrafficStatsMode
+	if mode == "" {
+		mode = "both"
+	}
+	source := server.TrafficSource
+	if server.XrayMode == storage.XrayModeProbe {
+		source = "system"
+	} else if source == "" {
+		source = "xray"
+	}
+
+	if source == "system" {
+		switch mode {
+		case "upload":
+			return server.SystemTxCycle
+		case "download":
+			return server.SystemRxCycle
+		case "max":
+			if server.SystemRxCycle > server.SystemTxCycle {
+				return server.SystemRxCycle
+			}
+			return server.SystemTxCycle
+		default:
+			return server.SystemRxCycle + server.SystemTxCycle
+		}
+	}
+
+	var sumUp, sumDown int64
+	for _, nt := range nodeTraffic {
+		sumUp += nt.Uplink
+		sumDown += nt.Downlink
+	}
+	switch mode {
+	case "upload":
+		return sumUp
+	case "download":
+		return sumDown
+	case "max":
+		if sumUp > sumDown {
+			return sumUp
+		}
+		return sumDown
+	default:
+		return sumUp + sumDown
 	}
 }
 

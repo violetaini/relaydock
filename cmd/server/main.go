@@ -1294,6 +1294,39 @@ func main() {
 	mux.Handle("/api/admin/notify-config", auth.RequireAdmin(tokenStore, userRepo, notifyConfigHandler))
 	mux.Handle("/api/admin/notify-config/test", auth.RequireAdmin(tokenStore, userRepo, notifyConfigHandler))
 
+	// 系统设置聚合只读接口:将设置页 28 个分散 GET 请求合并为 1 次 HTTP 往返,复用现有子 handler 保证字段完全一致
+	settingsBundleHandler := handler.NewSystemSettingsBundleHandler([]handler.SettingsBundleEntry{
+		{Key: "master_url", Path: "/api/admin/system-settings/master-url", Handler: http.HandlerFunc(systemSettingsHandler.GetMasterURL)},
+		{Key: "default_theme", Path: "/api/admin/system-settings/default-theme", Handler: http.HandlerFunc(systemSettingsHandler.GetDefaultTheme)},
+		{Key: "login_wallpaper", Path: "/api/admin/system-settings/login-wallpaper", Handler: http.HandlerFunc(systemSettingsHandler.GetLoginWallpaper)},
+		{Key: "branding", Path: "/api/admin/system-settings/branding", Handler: http.HandlerFunc(systemSettingsHandler.GetBranding)},
+		{Key: "intervals", Path: "/api/admin/system-settings/intervals", Handler: http.HandlerFunc(systemSettingsHandler.GetIntervals)},
+		{Key: "refetch_interval", Path: "/api/system-config/refetch-interval", Handler: http.HandlerFunc(systemSettingsHandler.GetPublicIntervals)},
+		{Key: "probe_disguise", Path: "/api/admin/system-settings/probe-disguise", Handler: http.HandlerFunc(systemSettingsHandler.GetProbeDisguise)},
+		{Key: "remote_servers", Path: "/api/admin/remote-servers", Handler: http.HandlerFunc(xrayServerHandler.ListRemoteServers)},
+		{Key: "short_link", Path: "/api/admin/system-settings/short-link", Handler: http.HandlerFunc(systemSettingsHandler.GetShortLinkEnabled)},
+		{Key: "node_name_multiplier_prefix", Path: "/api/admin/system-settings/node-name-multiplier-prefix", Handler: http.HandlerFunc(systemSettingsHandler.GetNodeNameMultiplierPrefix)},
+		{Key: "override_scripts", Path: "/api/admin/system-settings/override-scripts", Handler: http.HandlerFunc(systemSettingsHandler.GetOverrideScriptsEnabled)},
+		{Key: "subscription_output_format", Path: "/api/admin/system-settings/subscription-output-format", Handler: http.HandlerFunc(systemSettingsHandler.GetSubscriptionOutputFormat)},
+		{Key: "silent_mode", Path: "/api/admin/system-settings/silent-mode", Handler: http.HandlerFunc(systemSettingsHandler.GetSilentMode)},
+		{Key: "management_features", Path: "/api/admin/system-settings/management-features", Handler: http.HandlerFunc(systemSettingsHandler.GetManagementFeaturesEnabled)},
+		{Key: "root_short_links", Path: "/api/admin/system-settings/root-short-links", Handler: http.HandlerFunc(systemSettingsHandler.GetRootShortLinks)},
+		{Key: "agent_log", Path: "/api/admin/system-settings/agent-log", Handler: http.HandlerFunc(systemSettingsHandler.GetAgentLogEnabled)},
+		{Key: "rule_templates", Path: "/api/admin/rule-templates", Handler: handler.NewRuleTemplatesHandler(repo)},
+		{Key: "default_template", Path: "/api/admin/system-settings/default-template", Handler: http.HandlerFunc(systemSettingsHandler.GetDefaultTemplate)},
+		{Key: "redeem_template", Path: "/api/admin/system-settings/redeem-template", Handler: http.HandlerFunc(systemSettingsHandler.GetRedeemTemplate)},
+		{Key: "security_settings", Path: "/api/admin/security-settings", Handler: handler.NewSecuritySettingsHandler(repo)},
+		{Key: "require_encryption", Path: "/api/admin/system-settings/require-encryption", Handler: http.HandlerFunc(systemSettingsHandler.GetRequireEncryption)},
+		{Key: "user_permissions", Path: "/api/admin/system-settings/user-permissions", Handler: http.HandlerFunc(userPermsHandler.AdminGet)},
+		{Key: "notify_config", Path: "/api/admin/notify-config", Handler: notifyConfigHandler},
+		{Key: "tgbot", Path: "/api/admin/system-settings/tgbot", Handler: handler.NewTGBotSettingsHandler(tgBotManager)},
+		{Key: "api_token", Path: "/api/admin/system-settings/api-token", Handler: http.HandlerFunc(systemSettingsHandler.GetAPIToken)},
+		{Key: "user_config", Path: "/api/user/config", Handler: handler.NewUserConfigHandler(repo)},
+		{Key: "oauth_config", Path: "/api/admin/oauth/config", Handler: http.HandlerFunc(oauthHandler.GetAdminConfig)},
+		{Key: "panel_auto_update", Path: "/api/admin/system-settings/panel-auto-update", Handler: http.HandlerFunc(systemSettingsHandler.GetPanelAutoUpdateEnabled)},
+	})
+	mux.Handle("/api/admin/system-settings/bundle", auth.RequireAdmin(tokenStore, userRepo, settingsBundleHandler))
+
 	// 证书管理 API（仅限管理员）
 	certHandler := handler.NewCertificateHandler(repo, remoteWSHandler)
 	if childManageHandler != nil {
@@ -1453,10 +1486,11 @@ func main() {
 	// 跟 bind host 解耦,Docker / 跨机反代 / 裸机都能正确工作。详见 host_enforcement.go。
 	handlerWithHostEnforce := handler.EnforceHTTPSHost(handlerWithCORS, repo)
 	handlerWithSecurity := withSecurityHeaders(handlerWithHostEnforce)
+	handlerWithGzip := withGzip(handlerWithSecurity)
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           withLongLivedRequestDeadlines(handlerWithSecurity),
+		Handler:           withLongLivedRequestDeadlines(handlerWithGzip),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

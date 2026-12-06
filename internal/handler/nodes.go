@@ -2638,6 +2638,7 @@ func convertAdminNodes(ctx context.Context, repo *storage.TrafficRepository, nod
 		return result
 	}
 	byName := make(map[string]storage.RemoteServer, len(servers))
+	countryByServerID := make(map[int64]string, len(servers))
 	for _, server := range servers {
 		byName[server.Name] = server
 	}
@@ -2650,7 +2651,12 @@ func convertAdminNodes(ctx context.Context, repo *storage.TrafficRepository, nod
 		}
 		result[i].DirectGrantEligible = eligible
 		if ok {
-			if cc := resolveServerCountryCode(ctx, repo, server); cc != "" {
+			cc, cached := countryByServerID[server.ID]
+			if !cached {
+				cc = resolveServerCountryCode(ctx, repo, server)
+				countryByServerID[server.ID] = cc
+			}
+			if cc != "" {
 				result[i].CountryCode = cc
 			}
 		}

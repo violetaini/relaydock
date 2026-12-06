@@ -1049,23 +1049,72 @@ func decodeManagedJSON(r *http.Request, target interface{}) error {
 	return nil
 }
 
-func (h *ManagedNodesHandler) offerResponse(ctx context.Context, offer storage.SelfServiceNodeOffer) managedOfferResponse {
+type managedOfferLookupCache struct {
+	nodes       map[int64]*storage.Node
+	servers     map[int64]*storage.RemoteServer
+	capChecked  map[int64]error
+}
+
+func (h *ManagedNodesHandler) offerResponseWithCache(ctx context.Context, offer storage.SelfServiceNodeOffer, cache *managedOfferLookupCache) managedOfferResponse {
 	response := managedOfferResponse{SelfServiceNodeOffer: offer}
-	if node, err := h.repo.GetNodeByID(ctx, offer.NodeID); err == nil {
+	var node *storage.Node
+	if cache != nil {
+		if cached, ok := cache.nodes[offer.NodeID]; ok {
+			node = cached
+		} else if loaded, err := h.repo.GetNodeByID(ctx, offer.NodeID); err == nil {
+			n := loaded
+			cache.nodes[offer.NodeID] = &n
+			node = &n
+		} else {
+			cache.nodes[offer.NodeID] = nil
+		}
+	} else if loaded, err := h.repo.GetNodeByID(ctx, offer.NodeID); err == nil {
+		n := loaded
+		node = &n
+	}
+	if node != nil {
 		response.NodeName = node.NodeName
 		response.Protocol = node.Protocol
 		response.ProtocolProfile, _ = storage.SelfServiceNodeProtocolProfile(node.Protocol, node.ClashConfig)
 	}
-	if server, err := h.repo.GetRemoteServer(ctx, offer.ServerID); err == nil && server != nil {
+	var server *storage.RemoteServer
+	if cache != nil {
+		if cached, ok := cache.servers[offer.ServerID]; ok {
+			server = cached
+		} else if loaded, err := h.repo.GetRemoteServer(ctx, offer.ServerID); err == nil && loaded != nil {
+			cache.servers[offer.ServerID] = loaded
+			server = loaded
+		} else {
+			cache.servers[offer.ServerID] = nil
+		}
+	} else if loaded, err := h.repo.GetRemoteServer(ctx, offer.ServerID); err == nil && loaded != nil {
+		server = loaded
+	}
+	if server != nil {
 		response.ServerName = server.Name
 		response.ServerStatus = server.Status
 	}
-	if err := h.requireManagedAgentCapabilities(ctx, offer.ServerID); err != nil {
-		response.AgentError = err.Error()
+	var capErr error
+	if cache != nil {
+		if cachedErr, ok := cache.capChecked[offer.ServerID]; ok {
+			capErr = cachedErr
+		} else {
+			capErr = h.requireManagedAgentCapabilities(ctx, offer.ServerID)
+			cache.capChecked[offer.ServerID] = capErr
+		}
+	} else {
+		capErr = h.requireManagedAgentCapabilities(ctx, offer.ServerID)
+	}
+	if capErr != nil {
+		response.AgentError = capErr.Error()
 	} else {
 		response.AgentReady = true
 	}
 	return response
+}
+
+func (h *ManagedNodesHandler) offerResponse(ctx context.Context, offer storage.SelfServiceNodeOffer) managedOfferResponse {
+	return h.offerResponseWithCache(ctx, offer, nil)
 }
 
 func (h *ManagedNodesHandler) HandleOffers(w http.ResponseWriter, r *http.Request) {
@@ -1076,9 +1125,14 @@ func (h *ManagedNodesHandler) HandleOffers(w http.ResponseWriter, r *http.Reques
 			writeManagedError(w, err)
 			return
 		}
+		cache := &managedOfferLookupCache{
+			nodes:      make(map[int64]*storage.Node, len(offers)),
+			servers:    make(map[int64]*storage.RemoteServer),
+			capChecked: make(map[int64]error),
+		}
 		items := make([]managedOfferResponse, 0, len(offers))
 		for _, offer := range offers {
-			items = append(items, h.offerResponse(r.Context(), offer))
+			items = append(items, h.offerResponseWithCache(r.Context(), offer, cache))
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "offers": items})
 	case http.MethodPost:

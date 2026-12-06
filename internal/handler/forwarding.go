@@ -745,7 +745,17 @@ type userForwardResponse struct {
 	Hops               []storage.UserForwardHop `json:"hops,omitempty"`
 }
 
+type forwardDTOLookupCache struct {
+	grants  map[int64]*storage.UserTunnelGrant
+	nodes   map[int64]*storage.Node
+	servers map[int64]*storage.RemoteServer
+}
+
 func (h *ForwardingHandler) userForwardDTO(ctx context.Context, f storage.UserForwardRule) userForwardResponse {
+	return h.userForwardDTOWithCache(ctx, f, nil)
+}
+
+func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f storage.UserForwardRule, cache *forwardDTOLookupCache) userForwardResponse {
 	out := userForwardResponse{
 		ID:                 f.PublicID,
 		Name:               f.Name,
@@ -767,15 +777,45 @@ func (h *ForwardingHandler) userForwardDTO(ctx context.Context, f storage.UserFo
 		CreatedAt:          f.CreatedAt,
 		Hops:               f.Hops,
 	}
-	if g, err := h.repo.GetUserTunnelGrantByID(ctx, f.GrantID); err == nil {
-		out.GrantID = g.PublicID
-		out.SpeedLimitMbps = g.PerForwardSpeedMbps
-		out.ConnectionLimit = g.PerForwardConnectionLimit
+	var grant *storage.UserTunnelGrant
+	if cache != nil {
+		if cached, ok := cache.grants[f.GrantID]; ok {
+			grant = cached
+		} else if g, err := h.repo.GetUserTunnelGrantByID(ctx, f.GrantID); err == nil {
+			cache.grants[f.GrantID] = g
+			grant = g
+		} else {
+			cache.grants[f.GrantID] = nil
+		}
+	} else if g, err := h.repo.GetUserTunnelGrantByID(ctx, f.GrantID); err == nil {
+		grant = g
+	}
+	if grant != nil {
+		out.GrantID = grant.PublicID
+		out.SpeedLimitMbps = grant.PerForwardSpeedMbps
+		out.ConnectionLimit = grant.PerForwardConnectionLimit
 	}
 	if f.TargetType == "custom" {
 		out.TargetName = fmt.Sprintf("%s:%d", f.TargetHost, f.TargetPort)
-	} else if n, err := h.repo.GetNodeByID(ctx, f.TargetNodeID); err == nil {
-		out.TargetName = n.NodeName
+	} else {
+		var node *storage.Node
+		if cache != nil {
+			if cached, ok := cache.nodes[f.TargetNodeID]; ok {
+				node = cached
+			} else if n, err := h.repo.GetNodeByID(ctx, f.TargetNodeID); err == nil {
+				copied := n
+				cache.nodes[f.TargetNodeID] = &copied
+				node = &copied
+			} else {
+				cache.nodes[f.TargetNodeID] = nil
+			}
+		} else if n, err := h.repo.GetNodeByID(ctx, f.TargetNodeID); err == nil {
+			copied := n
+			node = &copied
+		}
+		if node != nil {
+			out.TargetName = node.NodeName
+		}
 	}
 	for _, hop := range f.Hops {
 		out.Route = append(out.Route, hop.ServerName)
@@ -794,8 +834,22 @@ func (h *ForwardingHandler) userForwardDTO(ctx context.Context, f storage.UserFo
 		out.BilledBytes = out.BilledBytes * int64(f.TrafficMultiplierMilliSnapshot) / 1000
 	}
 	if len(f.Hops) > 0 {
-		if s, err := h.repo.GetRemoteServer(ctx, f.Hops[0].ServerID); err == nil && s != nil {
-			out.EntryHost = serverEntryHost(s)
+		serverID := f.Hops[0].ServerID
+		var server *storage.RemoteServer
+		if cache != nil {
+			if cached, ok := cache.servers[serverID]; ok {
+				server = cached
+			} else if s, err := h.repo.GetRemoteServer(ctx, serverID); err == nil && s != nil {
+				cache.servers[serverID] = s
+				server = s
+			} else {
+				cache.servers[serverID] = nil
+			}
+		} else if s, err := h.repo.GetRemoteServer(ctx, serverID); err == nil && s != nil {
+			server = s
+		}
+		if server != nil {
+			out.EntryHost = serverEntryHost(server)
 		}
 	}
 	if f.ObservedState != storage.ForwardObservedActive {
@@ -1327,9 +1381,14 @@ func (h *ForwardingHandler) HandleAdminForwards(w http.ResponseWriter, r *http.R
 		writeForwardingError(w, err)
 		return
 	}
+	cache := &forwardDTOLookupCache{
+		grants:  make(map[int64]*storage.UserTunnelGrant),
+		nodes:   make(map[int64]*storage.Node),
+		servers: make(map[int64]*storage.RemoteServer),
+	}
 	out := make([]userForwardResponse, 0, len(items))
 	for _, item := range items {
-		out = append(out, h.userForwardDTO(r.Context(), item))
+		out = append(out, h.userForwardDTOWithCache(r.Context(), item, cache))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "forwards": out})
 }
