@@ -56,10 +56,8 @@ func (m *PluginMarket) monitoringNodeDetail(ctx context.Context, node monitoring
 	detail := monitoringDetail{probeServer: probeServer{
 		Name: node.Name, Online: online, CountryCode: resolveServerCountryCode(ctx, m.repo, server),
 	}}
-	if !public {
-		detail.LastReport = server.LastHeartbeat
-		detail.AgentStarted = server.BootTime
-	}
+	detail.LastReport = server.LastHeartbeat
+	detail.AgentStarted = server.BootTime
 	if online && m.monitoring != nil {
 		if snapshot, ok := m.monitoring.store.Snapshot(server.ID); ok {
 			fillProbeSystemMetrics(&detail.probeServer, snapshot, visible["cpu"], visible["memory"], visible["disk"])

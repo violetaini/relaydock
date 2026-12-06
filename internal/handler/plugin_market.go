@@ -27,6 +27,7 @@ const (
 	maxPluginArchive      = 4 << 20
 	monitoringArchiveV100 = "74e5ba2e2fbde54f975f0ce75f707a4fc85e4afa5974ab108f95a1973564b5e8"
 	monitoringArchiveV110 = "6eb7afc81f2acca0444ffde619d0380f79dde3c66f139879449405fb5029c387"
+	monitoringArchiveV120 = "16d386c14a4ad02c56be4e0a52053c6f1137ca1fca444099547e8453e5b13fe9"
 	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
 	webSSHArchiveV102     = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
@@ -100,6 +101,8 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return monitoringArchiveV100
 			case "1.1.0":
 				return monitoringArchiveV110
+			case "1.2.0":
+				return monitoringArchiveV120
 			}
 		}
 		if id == "webssh" {

@@ -27,7 +27,7 @@ func (r *TrafficRepository) MonitoringPublicKey(ctx context.Context) (string, er
 func (r *TrafficRepository) MonitoringSettings(ctx context.Context) (enabled, public bool, err error) {
 	err = r.db.QueryRowContext(ctx, `SELECT
 		COALESCE((SELECT value FROM system_settings WHERE key = 'monitoring_enabled'), '1') = '1',
-		COALESCE((SELECT value FROM system_settings WHERE key = 'monitoring_public'), '0') = '1'
+		COALESCE((SELECT value FROM system_settings WHERE key = 'monitoring_public'), '1') = '1'
 		FROM installed_plugins WHERE id = 'monitoring'`).Scan(&enabled, &public)
 	return
 }

@@ -94,8 +94,8 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	call("POST", "/plugins/monitoring/install", founder, "", 201)
 	assertPing("1")
 	call("GET", "/admin", "", "", 403)
-	call("GET", "/public", "", "", 404)
-	call("PUT", "/admin", admin, `{"public":true}`, 403)
+	call("GET", "/public", "", "", 200)
+	call("PUT", "/admin", admin, `{"enabled":false}`, 403)
 	renderer := call("GET", "/renderer", "", "", 200)
 	if !strings.Contains(renderer.Header().Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatal("missing renderer CSP")
@@ -148,7 +148,7 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	detail := call("GET", "/public?node="+key+"&detail=1", "", "", 200)
 	var response struct{ Node monitoringDetail }
 	if err := json.Unmarshal(detail.Body.Bytes(), &response); err != nil || response.Node.Name != "节点 1" ||
-		response.Node.CPUPct != nil || response.Node.TrafficUsed != nil || response.Node.LastReport != nil || response.Node.MemUsed == nil {
+		response.Node.CPUPct != nil || response.Node.TrafficUsed != nil || response.Node.MemUsed == nil {
 		t.Fatalf("public detail did not apply visibility settings: %s (%v)", detail.Body, err)
 	}
 	setProbePublicSetting(t, repo, probeDisguiseServerIDsKey, "[]")
@@ -161,7 +161,7 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	call("DELETE", "/plugins/monitoring/installation", founder, "", 204)
 	call("POST", "/plugins/monitoring/install", founder, "", 201)
 	assertPing("1")
-	call("GET", "/public", "", "", 404)
+	call("GET", "/public", "", "", 200)
 	if err := repo.PruneMonitoringHistory(ctx, now.Add(time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}

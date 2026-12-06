@@ -26,8 +26,8 @@ func monitoringNodeKey(secret string, id int64) string {
 }
 
 func monitoringPublicEnabled(ctx context.Context, repo *storage.TrafficRepository) bool {
-	enabled, public, err := repo.MonitoringSettings(ctx)
-	return err == nil && enabled && public && probeDisguiseEnabled(ctx, repo)
+	enabled, _, err := repo.MonitoringSettings(ctx)
+	return err == nil && enabled && probeDisguiseEnabled(ctx, repo)
 }
 
 func (m *PluginMarket) monitoringLifecycleChanged() {
@@ -157,8 +157,8 @@ func (m *PluginMarket) PublicMonitoring(w http.ResponseWriter, r *http.Request) 
 func (m *PluginMarket) serveMonitoring(w http.ResponseWriter, r *http.Request, public bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
-	active, shared, err := m.repo.MonitoringSettings(ctx)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!active || (public && (!shared || !probeDisguiseEnabled(ctx, m.repo))))) {
+	active, _, err := m.repo.MonitoringSettings(ctx)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!active || (public && !probeDisguiseEnabled(ctx, m.repo)))) {
 		http.NotFound(w, r)
 		return
 	}
