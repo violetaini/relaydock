@@ -75,12 +75,12 @@ func (m *PluginMarket) monitoringNodeDetail(ctx context.Context, node monitoring
 	}}
 	detail.LastReport = server.LastHeartbeat
 	detail.AgentStarted = server.BootTime
-	if online && m.monitoring != nil {
-		if snapshot, ok := m.monitoring.store.Snapshot(server.ID); ok {
-			fillProbeSystemMetrics(&detail.probeServer, snapshot, visible["cpu"], visible["memory"], visible["disk"])
-		}
+	var store *ProbeMetricsStore
+	if m.monitoring != nil {
+		store = m.monitoring.store
 	}
-	if online && visible["speed"] && server.SpeedUpdatedAt != nil && time.Since(*server.SpeedUpdatedAt) < probeMetricsMaxAge {
+	fillProbeMetrics(ctx, m.repo, store, &detail.probeServer, server.ID, visible["cpu"], visible["memory"], visible["disk"], true)
+	if visible["speed"] && server.SpeedUpdatedAt != nil && (!online || time.Since(*server.SpeedUpdatedAt) < probeMetricsMaxAge) {
 		detail.UploadSpeed, detail.DownloadSpeed = &server.CurrentUploadSpeed, &server.CurrentDownloadSpeed
 	}
 	showTraffic := true

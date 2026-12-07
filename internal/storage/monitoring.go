@@ -132,6 +132,14 @@ func (r *TrafficRepository) MonitoringHistory(ctx context.Context, serverID, fro
 	return points, rows.Err()
 }
 
+func (r *TrafficRepository) LatestMonitoringPerformance(ctx context.Context, serverID int64) (MonitoringPoint, error) {
+	var point MonitoringPoint
+	err := r.db.QueryRowContext(ctx, `SELECT at, cpu, memory, disk, load1 FROM monitoring_history
+		WHERE server_id = ? AND (cpu IS NOT NULL OR memory IS NOT NULL OR disk IS NOT NULL OR load1 IS NOT NULL)
+		ORDER BY at DESC LIMIT 1`, serverID).Scan(&point.At, &point.CPU, &point.Memory, &point.Disk, &point.Load1)
+	return point, err
+}
+
 func (r *TrafficRepository) PruneMonitoringHistory(ctx context.Context, before int64) error {
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM monitoring_history WHERE at < ?`, before); err != nil {
 		return err

@@ -27,10 +27,8 @@ type ProbeSysWire struct {
 	HasDisk   bool    `json:"has_disk"`
 }
 
-// ProbeSysSnapshot is a validated, local-only copy of the most recent Agent
-// report.  It is deliberately not persisted: live status should disappear
-// after a control-plane restart instead of accidentally presenting old values
-// as current data.
+// ProbeSysSnapshot is a validated copy of the most recent Agent report. Its
+// timestamp lets live callers distinguish fresh values from the last sample.
 type ProbeSysSnapshot struct {
 	CPUPct    float64
 	LoadAvg   string
@@ -113,22 +111,30 @@ func (s *ProbeMetricsStore) IngestSys(serverID int64, wire ProbeSysWire) bool {
 // Agent.  A paused/old Agent must not leave stale CPU or disk data on the
 // public page indefinitely.
 func (s *ProbeMetricsStore) Snapshot(serverID int64) (ProbeSysSnapshot, bool) {
+	snapshot, ok := s.LatestSnapshot(serverID)
+	if !ok || time.Since(snapshot.At) > probeMetricsMaxAge {
+		return ProbeSysSnapshot{}, false
+	}
+	return snapshot, true
+}
+
+// LatestSnapshot also serves disconnected nodes, whose metrics are labelled as historical.
+func (s *ProbeMetricsStore) LatestSnapshot(serverID int64) (ProbeSysSnapshot, bool) {
 	if s == nil || serverID <= 0 {
 		return ProbeSysSnapshot{}, false
 	}
 	s.mu.RLock()
 	snapshot, ok := s.data[serverID]
 	s.mu.RUnlock()
-	if !ok || snapshot.At.IsZero() || time.Since(snapshot.At) > probeMetricsMaxAge {
+	if !ok || snapshot.At.IsZero() {
 		return ProbeSysSnapshot{}, false
 	}
 	return snapshot, true
 }
 
-// PruneExpired releases snapshots for disconnected or deleted servers after
-// their visibility window. It is called by the public payload builder, so a
-// removed server cannot accumulate process-local probe data until restart.
-func (s *ProbeMetricsStore) PruneExpired(now time.Time) {
+// PruneMissing retains one sample per registered node and releases samples from
+// removed nodes. A new report can arrive after the registered-node list was read.
+func (s *ProbeMetricsStore) PruneMissing(registered map[int64]struct{}, now time.Time) {
 	if s == nil {
 		return
 	}
@@ -137,7 +143,7 @@ func (s *ProbeMetricsStore) PruneExpired(now time.Time) {
 	}
 	s.mu.Lock()
 	for serverID, snapshot := range s.data {
-		if snapshot.At.IsZero() || now.Sub(snapshot.At) > probeMetricsMaxAge {
+		if _, exists := registered[serverID]; !exists && now.Sub(snapshot.At) > probeMetricsMaxAge {
 			delete(s.data, serverID)
 		}
 	}

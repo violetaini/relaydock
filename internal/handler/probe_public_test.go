@@ -313,7 +313,7 @@ func TestProbePublicPayloadHidesDisabledMetricFamiliesAndWorksWithoutStore(t *te
 	}
 }
 
-func TestProbePublicPayloadHidesCachedSystemMetricsWhenServerIsOffline(t *testing.T) {
+func TestProbePublicPayloadRetainsLastSystemMetricsWhenServerIsOffline(t *testing.T) {
 	repo, server := newProbePublicRepository(t)
 	enableProbeForServer(t, repo, server.ID)
 	metrics := NewProbeMetricsStore()
@@ -328,6 +328,10 @@ func TestProbePublicPayloadHidesCachedSystemMetricsWhenServerIsOffline(t *testin
 	if _, _, _, err := repo.MarkRemoteServerOfflineByID(context.Background(), server.ID); err != nil {
 		t.Fatalf("MarkRemoteServerOfflineByID: %v", err)
 	}
+	snapshot := metrics.data[server.ID]
+	snapshot.At = time.Now().Add(-time.Hour)
+	metrics.data[server.ID] = snapshot
+	setProbePublicSetting(t, repo, probeDisguiseMetricDiskKey, "0")
 
 	response := httptest.NewRecorder()
 	NewProbePublicHandler(repo, nil, metrics).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil))
@@ -335,23 +339,69 @@ func TestProbePublicPayloadHidesCachedSystemMetricsWhenServerIsOffline(t *testin
 	if probe["online"] != false {
 		t.Fatalf("online=%#v, want false", probe["online"])
 	}
-	for _, key := range []string{"cpu_pct", "loadavg", "mem_used", "mem_total", "disk_used", "disk_total"} {
+	if probe["cpu_pct"] != 9.5 || probe["mem_used"] != float64(2<<30) || probe["mem_total"] != float64(8<<30) {
+		t.Fatalf("offline payload lost last system sample: %#v", probe)
+	}
+	for _, key := range []string{"disk_used", "disk_total"} {
 		if _, ok := probe[key]; ok {
-			t.Fatalf("offline payload retained cached %s: %#v", key, probe)
+			t.Fatalf("offline payload exposed disabled %s: %#v", key, probe)
 		}
 	}
 }
 
-func TestProbeMetricsStorePrunesExpiredSnapshots(t *testing.T) {
+func TestProbeMetricsStorePrunesMissingNodesButRetainsLastSamples(t *testing.T) {
 	metrics := NewProbeMetricsStore()
 	metrics.data[11] = ProbeSysSnapshot{At: time.Now().Add(-probeMetricsMaxAge - time.Second), HasCPU: true}
 	metrics.data[12] = ProbeSysSnapshot{At: time.Now(), HasCPU: true}
-	metrics.PruneExpired(time.Now())
+	metrics.data[13] = ProbeSysSnapshot{At: time.Now().Add(-time.Hour), HasCPU: true}
+	metrics.PruneMissing(map[int64]struct{}{13: {}}, time.Now())
 	if _, ok := metrics.data[11]; ok {
 		t.Fatal("expired snapshot was retained")
 	}
 	if _, ok := metrics.data[12]; !ok {
 		t.Fatal("fresh snapshot was removed")
+	}
+	if _, ok := metrics.LatestSnapshot(13); !ok {
+		t.Fatal("registered node lost its last snapshot")
+	}
+	if _, ok := metrics.Snapshot(13); ok {
+		t.Fatal("last snapshot was treated as a live report")
+	}
+}
+
+func TestProbePublicUsesStoredHistoryWhenOfflineWithoutMemorySnapshot(t *testing.T) {
+	repo, server := newProbePublicRepository(t)
+	ctx := context.Background()
+	enableProbeForServer(t, repo, server.ID)
+	if err := repo.CreateUser(ctx, "founder", "", "", "unused", storage.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{ID: storage.MonitoringPluginID, Version: "1.0.0"}, []byte("fixture")); err != nil || !ok {
+		t.Fatalf("install fixture: %t, %v", ok, err)
+	}
+	if _, _, _, err := repo.MarkRemoteServerOfflineByID(ctx, server.ID); err != nil {
+		t.Fatal(err)
+	}
+	cpu, memory, disk, latency := 9.5, 24.5, 81.0, 10.0
+	now := time.Now().Unix()
+	if err := repo.SaveMonitoringPoints(ctx, []storage.MonitoringPoint{
+		{ServerID: server.ID, At: now - 120, CPU: &cpu, Memory: &memory, Disk: &disk},
+		{ServerID: server.ID, At: now - 60, Cloudflare: &latency},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		response := httptest.NewRecorder()
+		NewProbePublicHandler(repo, nil, NewProbeMetricsStore()).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil))
+		return decodeProbePayload(t, response)["servers"].([]any)[0].(map[string]any)
+	}
+	probe := read()
+	if probe["online"] != false || probe["cpu_pct"] != cpu || probe["mem_pct"] != memory || probe["disk_pct"] != disk {
+		t.Fatalf("missing stored performance sample: %#v", probe)
+	}
+	setProbePublicSetting(t, repo, "monitoring_enabled", "0")
+	if probe = read(); probe["cpu_pct"] != nil || probe["mem_pct"] != nil || probe["disk_pct"] != nil {
+		t.Fatalf("private history reached the public card: %#v", probe)
 	}
 }
 

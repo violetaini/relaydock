@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -58,7 +59,7 @@ func NewProbePublicHandler(repo *storage.TrafficRepository, ws *RemoteWSHandler,
 // probeServer is the complete public allowlist.  Keep IDs, addresses, tokens,
 // domains, inbound configuration, timestamps and reset policy out of this
 // type.  Optional fields disappear when their display setting is disabled or
-// when the Agent has not reported a fresh value.
+// when neither a live value nor an allowed last sample is available.
 type probeServer struct {
 	Name          string `json:"name,omitempty"`
 	MonitoringKey string `json:"monitoring_key,omitempty"`
@@ -73,8 +74,10 @@ type probeServer struct {
 	LoadAvg   string   `json:"loadavg,omitempty"`
 	MemUsed   *int64   `json:"mem_used,omitempty"`
 	MemTotal  *int64   `json:"mem_total,omitempty"`
+	MemPct    *float64 `json:"mem_pct,omitempty"`
 	DiskUsed  *int64   `json:"disk_used,omitempty"`
 	DiskTotal *int64   `json:"disk_total,omitempty"`
+	DiskPct   *float64 `json:"disk_pct,omitempty"`
 }
 
 // ServeHTTP handles GET /api/public/probe-servers.  It intentionally returns
@@ -112,9 +115,6 @@ func (h *ProbePublicHandler) buildPayload(ctx context.Context) (map[string]any, 
 	if h.cache != nil && now.Before(h.cacheUntil) {
 		return h.cache, nil
 	}
-	if h.probeStore != nil {
-		h.probeStore.PruneExpired(now)
-	}
 	payload, err := h.buildPayloadUncached(ctx)
 	if err != nil {
 		return nil, err
@@ -146,6 +146,13 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 	servers, err := h.repo.ListRemoteServers(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if h.probeStore != nil {
+		registered := make(map[int64]struct{}, len(servers))
+		for _, server := range servers {
+			registered[server.ID] = struct{}{}
+		}
+		h.probeStore.PruneMissing(registered, time.Now())
 	}
 	selected, selectionConfigured := probeDisguiseServerSelection(ctx, h.repo)
 	if !selectionConfigured {
@@ -188,28 +195,22 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 				probe.TrafficUsed, probe.TrafficLimit = &used, &total
 			}
 		}
-		// System metrics are meaningful only while the server is currently
-		// online. A short-lived local cache is useful across report intervals,
-		// but must not make an offline card look healthy after its Agent drops.
-		if probe.Online && h.probeStore != nil {
-			if snapshot, ok := h.probeStore.Snapshot(server.ID); ok {
-				fillProbeSystemMetrics(&probe, snapshot, showCPU, showMemory, showDisk)
-			}
-		}
+		fillProbeMetrics(ctx, h.repo, h.probeStore, &probe, server.ID,
+			showCPU, showMemory, showDisk, probe.MonitoringKey != "")
 		out = append(out, probe)
 	}
 
 	return map[string]any{
-		"enabled":      true,
-		"title":        title,
-		"logo":         logo,
-		"block_login":  blockLogin == "1",
-		"show_name":    showName,
-		"show_cpu":     showCPU,
-		"show_memory":  showMemory,
-		"show_disk":    showDisk,
-		"show_traffic": showTraffic,
-		"show_speed":   showSpeed,
+		"enabled":         true,
+		"title":           title,
+		"logo":            logo,
+		"block_login":     blockLogin == "1",
+		"show_name":       showName,
+		"show_cpu":        showCPU,
+		"show_memory":     showMemory,
+		"show_disk":       showDisk,
+		"show_traffic":    showTraffic,
+		"show_speed":      showSpeed,
 		"show_ping":       false,
 		"show_monitoring": publicKey != "",
 		"servers":         out,
@@ -239,5 +240,41 @@ func fillProbeSystemMetrics(dst *probeServer, snapshot ProbeSysSnapshot, showCPU
 	if showDisk && snapshot.HasDisk {
 		used, total := snapshot.DiskUsed, snapshot.DiskTotal
 		dst.DiskUsed, dst.DiskTotal = &used, &total
+	}
+}
+
+func fillProbeMetrics(ctx context.Context, repo *storage.TrafficRepository, store *ProbeMetricsStore, dst *probeServer,
+	serverID int64, showCPU, showMemory, showDisk, allowHistory bool) {
+	if !showCPU && !showMemory && !showDisk {
+		return
+	}
+	if dst.Online {
+		if snapshot, ok := store.Snapshot(serverID); ok {
+			fillProbeSystemMetrics(dst, snapshot, showCPU, showMemory, showDisk)
+		}
+		return
+	}
+	if snapshot, ok := store.LatestSnapshot(serverID); ok {
+		fillProbeSystemMetrics(dst, snapshot, showCPU, showMemory, showDisk)
+		return
+	}
+	if !allowHistory {
+		return
+	}
+	point, err := repo.LatestMonitoringPerformance(ctx, serverID)
+	if err != nil {
+		return
+	}
+	if showCPU {
+		dst.CPUPct = point.CPU
+		if point.Load1 != nil {
+			dst.LoadAvg = strconv.FormatFloat(*point.Load1, 'f', 2, 64)
+		}
+	}
+	if showMemory {
+		dst.MemPct = point.Memory
+	}
+	if showDisk {
+		dst.DiskPct = point.Disk
 	}
 }
