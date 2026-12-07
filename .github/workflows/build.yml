@@ -22,6 +22,8 @@ jobs:
   verify:
     name: Test and Build
     runs-on: ubuntu-latest
+    outputs:
+      api_contract: ${{ steps.release_metadata.outputs.api_contract }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -29,6 +31,33 @@ jobs:
       - name: Verify tagged release notes
         if: ${{ (inputs.publish || github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v') }}
         run: scripts/verify-release-notes.sh "$GITHUB_REF_NAME"
+
+      - name: Verify tagged release versions
+        id: release_metadata
+        if: ${{ (inputs.publish || github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v') }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          source = Path("internal/version/version.go").read_text(encoding="utf-8")
+          version = re.search(r'^const Version = "([0-9]+\.[0-9]+\.[0-9]+)"$', source, re.M)
+          contract = re.search(r"^const APIContract = ([1-9][0-9]*)$", source, re.M)
+          if not version or not contract:
+              raise SystemExit("Could not read Version and APIContract from internal/version/version.go")
+          if "v" + version[1] != tag:
+              raise SystemExit(f"Backend version v{version[1]} does not match release tag {tag}")
+          speedtester = Path("cmd/relaydock-speedtester/VERSION").read_text(encoding="utf-8").strip()
+          if speedtester != version[1]:
+              raise SystemExit(f"Speedtester version {speedtester} does not match release tag {tag}")
+          frontend = json.loads(Path("internal/web/dist/relaydock-release.json").read_text(encoding="utf-8"))
+          if frontend.get("release_id") != tag or frontend.get("api_contract") != int(contract[1]):
+              raise SystemExit(f"Embedded frontend metadata does not match {tag} / API contract {contract[1]}: {frontend}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"api_contract={contract[1]}\n")
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -262,9 +291,11 @@ jobs:
 
   package:
     name: Assemble verified release bundle
-    needs: [build, guard, agent, speedtester]
+    needs: [verify, build, guard, agent, speedtester]
     if: ${{ (inputs.publish || github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    env:
+      RELEASE_API_CONTRACT: ${{ needs.verify.outputs.api_contract }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -280,15 +311,6 @@ jobs:
         with:
           path: release-bundle
           merge-multiple: true
-
-      - name: Read release metadata
-        run: |
-          release_version="$(sed -nE 's/^[[:space:]]*const[[:space:]]+Version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' internal/version/version.go)"
-          api_contract="$(sed -nE 's/^[[:space:]]*const[[:space:]]+APIContract[[:space:]]*=[[:space:]]*([1-9][0-9]*)[[:space:]]*$/\1/p' internal/version/version.go)"
-          test "$(printf '%s\n' "$release_version" | grep -c .)" = 1
-          test "$(printf '%s\n' "$api_contract" | grep -c .)" = 1
-          test "v$release_version" = "$GITHUB_REF_NAME"
-          echo "RELEASE_API_CONTRACT=$api_contract" >> "$GITHUB_ENV"
 
       - name: Build deterministic frontend release asset
         run: |
