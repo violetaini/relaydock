@@ -14,6 +14,43 @@
         background-color: #0a0e1a;
         color: #f8fafc;
       }
+      .login-pending-screen {
+        box-sizing: border-box;
+        min-height: 100vh;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(ellipse at 15% 20%, #e1f0eb, transparent 65%),
+          radial-gradient(ellipse at 85% 85%, #e9def2, transparent 65%), #e5e9ed;
+        color: #40384c;
+      }
+      .login-pending-content {
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+        text-align: center;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .login-pending-arc {
+        width: clamp(54px, 10vw, 72px);
+        height: auto;
+        color: #3478ed;
+        animation: login-pending-spin 1.4s linear infinite;
+      }
+      .login-pending-arc circle {
+        stroke-dasharray: 76 126;
+        animation: login-pending-dash 1.4s ease-in-out infinite;
+      }
+      @keyframes login-pending-spin { to { transform: rotate(360deg); } }
+      @keyframes login-pending-dash {
+        0%, 100% { stroke-dasharray: 24 126; stroke-dashoffset: 0; }
+        50% { stroke-dasharray: 88 126; stroke-dashoffset: -12; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .login-pending-arc, .login-pending-arc circle { animation: none; }
+      }
       @font-face {
         font-family: PanelLatin;
         src: local("Times New Roman");
@@ -41,11 +78,20 @@
         document.documentElement.dataset.fontPreset = savedFont || "classic-serif";
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-CcEVptZH.js"></script>
+    <script type="module" crossorigin src="/assets/index-4-4YBkpL.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/ui-DV_VxF9X.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-DUHmH-hX.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-DT5YuOOJ.css">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="login-pending-screen">
+        <div class="login-pending-content" role="status">
+          <svg class="login-pending-arc" viewBox="0 0 48 48" aria-hidden="true">
+            <circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+          </svg>
+          <span>正在连接控制端</span>
+        </div>
+      </main>
+    </div>
   </body>
 </html>
