@@ -1302,7 +1302,13 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 	// 窗口 2min 兜底:GitHub CDN 慢 + agent 重启 + WS 重连,正常 <30s,留够冗余。
 	MarkServerUpgrading(serverID, 2*time.Minute)
 
-	// 拿升级前的 agent_version 做对比基线(老 agent 没这个字段就空,后面用其它信号)
+	// 拿升级前的 agent_version 和当前 WS 连接实例作对比基线
+	var preConn *RemoteWSConnection
+	if h.wsHandler != nil {
+		if conn, ok := h.wsHandler.GetConnectionByServerID(serverID); ok {
+			preConn = conn
+		}
+	}
 	preVersion := h.probeAgentVersion(r.Context(), serverID)
 
 	// WS-first:capabilities.stream=true 时走 WS,数据帧用 io.MultiWriter fork 一份给
@@ -1323,7 +1329,7 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 			sawBinaryReplaced := mw.matched
 			timeoutHit := wsErr != nil && (errors.Is(wsErr, context.DeadlineExceeded) ||
 				strings.Contains(wsErr.Error(), "timed out"))
-			h.upgradeVerify(w, flusher, server.Name, serverID, preVersion, sawBinaryReplaced, timeoutHit)
+			h.upgradeVerify(w, flusher, server.Name, serverID, preVersion, preConn, sawBinaryReplaced, timeoutHit)
 			return
 		}
 		// WS 不可用,继续走下面老 HTTP 路径(headers 已经写过,无副作用)
@@ -1415,14 +1421,59 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 	}
 
 verify:
-	h.upgradeVerify(w, flusher, server.Name, serverID, preVersion, sawBinaryReplaced, timeoutHit)
+	h.upgradeVerify(w, flusher, server.Name, serverID, preVersion, preConn, sawBinaryReplaced, timeoutHit)
 }
 
-// upgradeVerify 抽出来供 WS 路径和 HTTP 路径共用 — 等 8 秒 agent 重启窗口,再 probe 一次
-// 新版本号,把结果追到 SSE 末尾。
-func (h *RemoteManageHandler) upgradeVerify(w io.Writer, flusher http.Flusher, serverName string, serverID int64, preVersion string, sawBinaryReplaced, timeoutHit bool) {
-	time.Sleep(8 * time.Second)
-	postVersion := h.probeAgentVersion(context.Background(), serverID)
+// upgradeVerify 抽出来供 WS 路径和 HTTP 路径共用:
+// - 当 sawBinaryReplaced=true 时轮询等待新 Agent 进程完成重启与 WS 重连(最多 35s,兼容旧版 os.Exit+RestartSec=5s 与新版 syscall.Exec <1s),
+//   并跳过升级前残留的旧 preConn 实例,防止将尚未断开的旧 WS 缓存版本号误判为“版本号未变”。
+func (h *RemoteManageHandler) upgradeVerify(w io.Writer, flusher http.Flusher, serverName string, serverID int64, preVersion string, preConn *RemoteWSConnection, sawBinaryReplaced, timeoutHit bool) {
+	h.upgradeVerifyWithTimings(w, flusher, serverName, serverID, preVersion, preConn, sawBinaryReplaced, timeoutHit, 2*time.Second, time.Second, 35*time.Second)
+}
+
+func (h *RemoteManageHandler) upgradeVerifyWithTimings(w io.Writer, flusher http.Flusher, serverName string, serverID int64, preVersion string, preConn *RemoteWSConnection, sawBinaryReplaced, timeoutHit bool, initialWait, pollInterval, maxWait time.Duration) {
+	postVersion := ""
+	if sawBinaryReplaced && !timeoutHit {
+		if initialWait > 0 {
+			time.Sleep(initialWait)
+		}
+		deadline := time.Now().Add(maxWait - initialWait)
+		tick := 0
+		for {
+			if h.wsHandler != nil {
+				if conn, ok := h.wsHandler.GetConnectionByServerID(serverID); ok && conn != preConn && conn.AgentVersion != "" {
+					postVersion = conn.AgentVersion
+					if preVersion == "" || postVersion != preVersion {
+						break
+					}
+				}
+			} else {
+				postVersion = h.probeAgentVersionHTTP(context.Background(), serverID)
+				if postVersion != "" && (preVersion == "" || postVersion != preVersion) {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			tick++
+			if tick%4 == 0 {
+				fmt.Fprint(w, ": keepalive\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			time.Sleep(pollInterval)
+		}
+		if postVersion == "" {
+			postVersion = h.probeAgentVersion(context.Background(), serverID)
+		}
+	} else {
+		if initialWait > 0 {
+			time.Sleep(initialWait)
+		}
+		postVersion = h.probeAgentVersion(context.Background(), serverID)
+	}
 
 	result := upgradeResult(preVersion, postVersion, sawBinaryReplaced, timeoutHit)
 	resultJSON, _ := json.Marshal(result)
@@ -1475,6 +1526,10 @@ func (h *RemoteManageHandler) probeAgentVersion(parent context.Context, serverID
 			return conn.AgentVersion
 		}
 	}
+	return h.probeAgentVersionHTTP(parent, serverID)
+}
+
+func (h *RemoteManageHandler) probeAgentVersionHTTP(parent context.Context, serverID int64) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	body, err := h.forwardToRemoteServer(ctx, serverID, http.MethodGet, "/api/child/system/info", nil)
