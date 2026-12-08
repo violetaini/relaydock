@@ -144,11 +144,47 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 	write(agent, websocket.BinaryMessage, "test output")
 	read(br, websocket.BinaryMessage, "test output")
 	enabled.Store(false)
-	if _, _, err := br.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+	if _, _, err := br.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) ||
+		!strings.HasSuffix(err.Error(), ": authorization revoked") {
 		t.Fatalf("revocation did not close browser: %v", err)
 	}
 	if _, _, err := agent.ReadMessage(); err == nil {
 		t.Fatal("revocation did not close Agent connection")
+	}
+}
+
+func TestWebSSHCloseReasonsSeparateIdleFromRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		enabled     bool
+		interactive bool
+		agentOnline bool
+		inputAge    time.Duration
+		want        string
+	}{
+		{"active", true, true, true, 0, ""},
+		{"idle", true, true, true, webSSHIdleTimeout, "terminal idle timeout"},
+		{"disabled while idle", false, true, true, webSSHIdleTimeout, "authorization revoked"},
+		{"expired login", true, false, true, 0, "authorization revoked"},
+		{"disconnected Agent", true, true, false, 0, "Agent is unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWebSSHHandler()
+			h.enabled = func(context.Context, int64) (bool, bool, error) { return true, tc.enabled, nil }
+			h.identity = func(context.Context, string) (storage.User, bool) {
+				return storage.User{Username: "operator"}, tc.interactive
+			}
+			h.peer = func(context.Context, int64) (webSSHPeer, bool) {
+				return webSSHPeer{}, tc.agentOnline
+			}
+			s := &webSSHSession{
+				user: "operator", server: 7, done: make(chan struct{}),
+				peer: webSSHPeer{current: func() bool { return true }},
+			}
+			if got := h.bridgeCloseReason(context.Background(), s, time.Now().Add(-tc.inputAge)); got != tc.want {
+				t.Fatalf("close reason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

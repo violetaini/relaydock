@@ -140,19 +140,25 @@ func NewWebSSHHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, 
 }
 
 func (h *WebSSHHandler) authorization(ctx context.Context, s *webSSHSession) bool {
+	return h.authorizationFailure(ctx, s) == ""
+}
+
+func (h *WebSSHHandler) authorizationFailure(ctx context.Context, s *webSSHSession) string {
 	select {
 	case <-s.done:
-		return false
+		return s.revokedReason("authorization revoked")
 	default:
 	}
-	if !h.allows(ctx, s.server) || !s.peer.current() {
-		return false
+	if !h.allows(ctx, s.server) {
+		return "authorization revoked"
 	}
-	if _, available := h.peer(ctx, s.server); !available {
-		return false
+	if user, ok := h.identity(ctx, s.login); !ok || user.Username != s.user {
+		return "authorization revoked"
 	}
-	user, ok := h.identity(ctx, s.login)
-	return ok && user.Username == s.user
+	if _, available := h.peer(ctx, s.server); !available || !s.peer.current() {
+		return "Agent is unavailable"
+	}
+	return ""
 }
 
 func (h *WebSSHHandler) allows(ctx context.Context, id int64) bool {
@@ -469,7 +475,11 @@ func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.release(ticket, s)
-	if !h.authorization(r.Context(), s) || s.peer.invite(s.id, agentTicket) != nil {
+	if reason := h.authorizationFailure(r.Context(), s); reason != "" {
+		webSSHClose(conn, s.revokedReason(reason))
+		return
+	}
+	if s.peer.invite(s.id, agentTicket) != nil {
 		webSSHClose(conn, s.revokedReason("Agent is unavailable"))
 		return
 	}
@@ -479,8 +489,8 @@ func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 	case <-s.done:
 		webSSHClose(conn, s.revokedReason("authorization revoked"))
 	case agent := <-s.agent:
-		if !h.authorization(r.Context(), s) {
-			webSSHClose(conn, s.revokedReason("authorization revoked"))
+		if reason := h.authorizationFailure(r.Context(), s); reason != "" {
+			webSSHClose(conn, s.revokedReason(reason))
 			return
 		}
 		_ = agent.SetWriteDeadline(time.Now().Add(3 * time.Second))
@@ -524,6 +534,16 @@ func webSSHPump(src, dst *websocket.Conn, allowed func(int, []byte) bool) error 
 			return err
 		}
 	}
+}
+
+func (h *WebSSHHandler) bridgeCloseReason(ctx context.Context, s *webSSHSession, lastInput time.Time) string {
+	if reason := h.authorizationFailure(ctx, s); reason != "" {
+		return reason
+	}
+	if time.Since(lastInput) >= webSSHIdleTimeout {
+		return "terminal idle timeout"
+	}
+	return ""
 }
 
 func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession) {
@@ -581,10 +601,10 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession)
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			allowed := h.authorization(ctx, s)
+			reason := h.bridgeCloseReason(ctx, s, time.Unix(lastInput.Load(), 0))
 			cancel()
-			if !allowed || time.Since(time.Unix(lastInput.Load(), 0)) >= webSSHIdleTimeout {
-				webSSHClose(browser, s.revokedReason("authorization revoked or idle timeout"))
+			if reason != "" {
+				webSSHClose(browser, s.revokedReason(reason))
 				return
 			}
 		case <-ping.C:
