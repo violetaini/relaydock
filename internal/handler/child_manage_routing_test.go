@@ -351,11 +351,12 @@ func TestChildManageRoutingHotActionsMutateLatestConfig(t *testing.T) {
 		"action": "add_rule_hot",
 		"rule":   map[string]interface{}{"type": "field", "domain": []interface{}{"four.example"}, "outboundTag": "d"},
 	})
-	postRoutingAction(t, handler, map[string]interface{}{
+	moved := postRoutingAction(t, handler, map[string]interface{}{
 		"action": "move_rule_hot",
 		"from":   2,
 		"to":     0,
 	})
+	requireRoutingOrder(t, moved, []string{"d", "a", "c"})
 	postRoutingAction(t, handler, map[string]interface{}{
 		"action": "remove_rule_hot",
 		"index":  1,
@@ -439,8 +440,18 @@ func TestRemoteManageRoutingHotActionSupportsSetHotOnlyAgentAndRejectsStaleRule(
 		"expected_rule": expected,
 		"rule":          replacement,
 	}, http.StatusOK)
+	postRemoteRoutingAction(t, remote, server.ID, map[string]interface{}{
+		"action": "add_rule_hot",
+		"rule":   map[string]interface{}{"type": "field", "outboundTag": "blocked"},
+	}, http.StatusOK)
+	moved := postRemoteRoutingAction(t, remote, server.ID, map[string]interface{}{
+		"action": "move_rule_hot",
+		"from":   1,
+		"to":     0,
+	}, http.StatusOK)
+	requireRoutingOrder(t, moved, []string{"blocked", "direct"})
 	agent.mu.Lock()
-	if got := routingRuleOutboundTags(agent.routing["rules"].([]interface{})); !reflect.DeepEqual(got, []string{"direct"}) {
+	if got := routingRuleOutboundTags(agent.routing["rules"].([]interface{})); !reflect.DeepEqual(got, []string{"blocked", "direct"}) {
 		agent.mu.Unlock()
 		t.Fatalf("legacy Agent routing tags = %#v", got)
 	}
@@ -681,7 +692,22 @@ func writeTestJSONFile(t *testing.T, path string, value interface{}) {
 	}
 }
 
-func postRoutingAction(t *testing.T, handler *ChildManageHandler, payload map[string]interface{}) {
+func requireRoutingOrder(t *testing.T, body []byte, want []string) {
+	t.Helper()
+	var response struct {
+		Routing struct {
+			Rules []interface{} `json:"rules"`
+		} `json:"routing"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := routingRuleOutboundTags(response.Routing.Rules); !reflect.DeepEqual(got, want) {
+		t.Fatalf("response returned order %v, want %v", got, want)
+	}
+}
+
+func postRoutingAction(t *testing.T, handler *ChildManageHandler, payload map[string]interface{}) []byte {
 	t.Helper()
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -693,9 +719,10 @@ func postRoutingAction(t *testing.T, handler *ChildManageHandler, payload map[st
 	if response.Code != http.StatusOK {
 		t.Fatalf("routing action %v returned %d: %s", payload["action"], response.Code, response.Body.String())
 	}
+	return response.Body.Bytes()
 }
 
-func postRemoteRoutingAction(t *testing.T, handler *RemoteManageHandler, serverID int64, payload map[string]interface{}, wantStatus int) {
+func postRemoteRoutingAction(t *testing.T, handler *RemoteManageHandler, serverID int64, payload map[string]interface{}, wantStatus int) []byte {
 	t.Helper()
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -707,6 +734,7 @@ func postRemoteRoutingAction(t *testing.T, handler *RemoteManageHandler, serverI
 	if response.Code != wantStatus {
 		t.Fatalf("remote routing action %v returned %d, want %d: %s", payload["action"], response.Code, wantStatus, response.Body.String())
 	}
+	return response.Body.Bytes()
 }
 
 func makeSyntheticDomainSlice(prefix string, count int) []*xrouter.Domain {

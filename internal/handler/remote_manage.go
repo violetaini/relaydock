@@ -4276,10 +4276,14 @@ func (h *RemoteManageHandler) performRemoteRoutingRuleHotAction(ctx context.Cont
 	if err := setRoutedRoutingHot(leasedCtx, h, serverID, candidate); err != nil {
 		return nil, fmt.Errorf("failed to hot-apply routing: %w", err)
 	}
-	return json.Marshal(map[string]interface{}{
+	response := map[string]interface{}{
 		"success": true,
 		"message": "Routing rule updated and persisted without restarting Xray.",
-	})
+	}
+	if action == "move_rule_hot" {
+		response["routing"] = candidate
+	}
+	return json.Marshal(response)
 }
 
 // 代理将管理请求路由到远程服务器

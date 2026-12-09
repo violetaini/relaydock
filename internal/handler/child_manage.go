@@ -3396,10 +3396,14 @@ func (h *ChildManageHandler) manageRouting(w http.ResponseWriter, r *http.Reques
 			childWriteError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to persist routing config: %v; runtime rules restored", transactionErr.err))
 			return
 		}
-		childWriteJSON(w, http.StatusOK, map[string]interface{}{
+		response := map[string]interface{}{
 			"success": true,
 			"message": "Routing updated in runtime and persisted without restarting Xray.",
-		})
+		}
+		if action == "move_rule_hot" {
+			response["routing"] = candidateRouting
+		}
+		childWriteJSON(w, http.StatusOK, response)
 		return
 	}
 
