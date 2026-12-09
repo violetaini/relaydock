@@ -3165,17 +3165,9 @@ func applyObservatory(config map[string]interface{}, key string, raw json.RawMes
 }
 
 func applyRoutingRulesHot(ctx context.Context, routingClient routercommand.RoutingServiceClient, routing map[string]interface{}) error {
-	raw, err := json.Marshal(routing)
+	built, err := buildHotRoutingConfig(routing)
 	if err != nil {
-		return fmt.Errorf("marshal routing config: %w", err)
-	}
-	var routingConfig conf.RouterConfig
-	if err := json.Unmarshal(raw, &routingConfig); err != nil {
-		return fmt.Errorf("decode routing config: %w", err)
-	}
-	built, err := routingConfig.Build()
-	if err != nil {
-		return fmt.Errorf("build routing config: %w", err)
+		return err
 	}
 	return applyBuiltRoutingConfigHot(ctx, routingClient, built, defaultXrayRoutingAddRuleMaxBytes)
 }
@@ -3203,6 +3195,9 @@ func performRoutingHotUpdate(
 	persist func() error,
 ) error {
 	if err := apply(candidate); err != nil {
+		if errors.Is(err, errRoutingNoMatch) {
+			return &routingHotUpdateError{phase: "validate", err: err}
+		}
 		// Xray's rule replacement clears the active rule set before rebuilding it.
 		// A failed AddRule call can therefore leave runtime routing empty or only
 		// partially rebuilt, so restore the last persisted generation here too.
@@ -3390,7 +3385,15 @@ func (h *ChildManageHandler) manageRouting(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			if transactionErr.phase == "apply" {
-				childWriteError(w, http.StatusConflict, fmt.Sprintf("Failed to hot-apply routing rules; runtime rules restored (upgrade the Xray core if AddRule is unavailable): %v", transactionErr.err))
+				hint := ""
+				if status.Code(transactionErr.err) == codes.Unimplemented {
+					hint = " (upgrade the Xray core to enable AddRule)"
+				}
+				childWriteError(w, http.StatusConflict, fmt.Sprintf("Failed to hot-apply routing rules; runtime rules restored%s: %v", hint, transactionErr.err))
+				return
+			}
+			if transactionErr.phase == "validate" {
+				childWriteError(w, http.StatusBadRequest, fmt.Sprintf("Invalid routing config: %v", transactionErr.err))
 				return
 			}
 			childWriteError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to persist routing config: %v; runtime rules restored", transactionErr.err))

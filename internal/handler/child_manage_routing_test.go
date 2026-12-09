@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -361,6 +362,13 @@ func TestChildManageRoutingHotActionsMutateLatestConfig(t *testing.T) {
 		"action": "remove_rule_hot",
 		"index":  1,
 	})
+
+	invalid := httptest.NewRecorder()
+	handler.HandleRouting(invalid, httptest.NewRequest(http.MethodPost, "/api/child/routing",
+		strings.NewReader(`{"action":"add_rule_hot","rule":{"type":"field","outboundTag":"IPv4"}}`)))
+	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "routing rule #3 is missing match conditions") {
+		t.Fatalf("outbound-only rule returned %d: %s", invalid.Code, invalid.Body.String())
+	}
 
 	var persisted map[string]interface{}
 	content, err := os.ReadFile(configPath)

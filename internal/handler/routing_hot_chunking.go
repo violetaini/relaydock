@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	xrouter "github.com/xtls/xray-core/app/router"
 	routercommand "github.com/xtls/xray-core/app/router/command"
 	xserial "github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -18,6 +20,42 @@ const defaultXrayRoutingAddRuleMaxBytes = 3 * 1024 * 1024
 // routingEnvelopeMaxBytes upper-bounds the outer AddRuleRequest + TypedMessage
 // wire header overhead so fast proto.Size estimates stay conservatively below limit.
 const routingEnvelopeMaxBytes = 256
+
+var errRoutingNoMatch = errors.New("is missing match conditions (network, domain, IP, port, inbound tag, etc.). Add a condition or select TCP + UDP for a fallback rule")
+
+func buildHotRoutingConfig(routing map[string]interface{}) (*xrouter.Config, error) {
+	raw, err := json.Marshal(routing)
+	if err != nil {
+		return nil, fmt.Errorf("marshal routing config: %w", err)
+	}
+	var config conf.RouterConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return nil, fmt.Errorf("decode routing config: %w", err)
+	}
+	built, err := config.Build()
+	if err != nil {
+		return nil, fmt.Errorf("build routing config: %w", err)
+	}
+	if err := validateRoutingMatches(built); err != nil {
+		return nil, err
+	}
+	return built, nil
+}
+
+func validateRoutingMatches(config *xrouter.Config) error {
+	// Match the fields used by Xray's BuildCondition without creating matchers or loading geodata again.
+	for index, rule := range config.Rule {
+		if rule == nil {
+			continue
+		}
+		if len(rule.InboundTag)+len(rule.Networks)+len(rule.Protocol)+len(rule.UserEmail)+len(rule.Attributes)+
+			len(rule.Geoip)+len(rule.SourceGeoip)+len(rule.LocalGeoip)+len(rule.Domain)+len(rule.Process) == 0 &&
+			rule.PortList == nil && rule.SourcePortList == nil && rule.LocalPortList == nil && rule.VlessRouteList == nil {
+			return fmt.Errorf("routing rule #%d %w", index+1, errRoutingNoMatch)
+		}
+	}
+	return nil
+}
 
 func applyBuiltRoutingConfigHot(ctx context.Context, routingClient routercommand.RoutingServiceClient, built *xrouter.Config, maxRequestBytes int) error {
 	requests, err := buildRoutingHotRuleRequests(built, maxRequestBytes)
