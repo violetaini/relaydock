@@ -19,6 +19,12 @@ import (
 )
 
 func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T) {
+	t.Run("legacy browser", func(t *testing.T) { testWebSSHSession(t, false) })
+	t.Run("browser measuring RTT", func(t *testing.T) { testWebSSHSession(t, true) })
+}
+
+func testWebSSHSession(t *testing.T, measureRTT bool) {
+	t.Helper()
 	h := newWebSSHHandler()
 	var enabled atomic.Bool
 	enabled.Store(true)
@@ -115,7 +121,11 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 			t.Fatalf("expected frame %d %q: %d %q %v", kind, value, got, body, err)
 		}
 	}
-	br := connect("/api/plugins/webssh/browser", http.Header{"Origin": {server.URL}})
+	browserPath := "/api/plugins/webssh/browser"
+	if measureRTT {
+		browserPath += "?rtt=1"
+	}
+	br := connect(browserPath, http.Header{"Origin": {server.URL}})
 	defer br.Close()
 	write(br, websocket.TextMessage, ticket)
 	var invitation string
@@ -137,8 +147,16 @@ func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T)
 	}
 	write(agent, websocket.TextMessage, "ready")
 	read(br, websocket.TextMessage, "ready")
+	if measureRTT {
+		read(br, websocket.TextMessage, "rtt:ready")
+		write(br, websocket.TextMessage, "rtt:1")
+		write(br, websocket.TextMessage, "rtt:2")
+	}
 	write(br, websocket.TextMessage, `{"rows":32,"cols":104}`)
 	read(agent, websocket.TextMessage, `{"rows":32,"cols":104}`)
+	if measureRTT {
+		read(br, websocket.TextMessage, "rtt:1")
+	}
 	write(br, websocket.BinaryMessage, "test input")
 	read(agent, websocket.BinaryMessage, "test input")
 	write(agent, websocket.BinaryMessage, "test output")

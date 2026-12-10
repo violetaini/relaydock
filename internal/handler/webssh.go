@@ -500,7 +500,7 @@ func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 		}
 		h.audit("connected", s)
 		defer h.audit("closed", s)
-		h.bridge(conn, agent, s)
+		h.bridge(conn, agent, s, r.URL.Query().Get("rtt") == "1")
 	case <-timer.C:
 		webSSHClose(conn, "Agent did not join")
 	}
@@ -520,17 +520,29 @@ func webSSHInput(kind int, payload []byte) bool {
 		size.Cols > 0 && size.Cols <= 512 && size.Rows > 0 && size.Rows <= 256
 }
 
-func webSSHPump(src, dst *websocket.Conn, allowed func(int, []byte) bool) error {
+const webSSHRTTPrefix = "rtt:"
+
+func webSSHRTTProbe(data string) bool {
+	id, ok := strings.CutPrefix(data, webSSHRTTPrefix)
+	if !ok || len(id) > 10 {
+		return false
+	}
+	_, err := strconv.ParseUint(id, 10, 32)
+	return err == nil
+}
+
+func writeWebSSHFrame(dst *websocket.Conn, kind int, data []byte) error {
+	_ = dst.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	return dst.WriteMessage(kind, data)
+}
+
+func webSSHPump(src *websocket.Conn, forward func(int, []byte) error) error {
 	for {
 		kind, data, err := src.ReadMessage()
 		if err != nil {
 			return err
 		}
-		if !allowed(kind, data) {
-			return errors.New("invalid terminal frame")
-		}
-		_ = dst.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		if err := dst.WriteMessage(kind, data); err != nil {
+		if err := forward(kind, data); err != nil {
 			return err
 		}
 	}
@@ -546,7 +558,7 @@ func (h *WebSSHHandler) bridgeCloseReason(ctx context.Context, s *webSSHSession,
 	return ""
 }
 
-func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession) {
+func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession, measureRTT bool) {
 	defer agent.Close()
 	for _, conn := range []*websocket.Conn{browser, agent} {
 		conn.SetReadLimit(webSSHFrameLimit)
@@ -558,24 +570,55 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession)
 	stop := make(chan error, 2)
 	var ready atomic.Bool
 	readyBy := time.Now().Add(10 * time.Second)
+	if measureRTT {
+		agent.SetPongHandler(func(data string) error {
+			if err := agent.SetReadDeadline(time.Now().Add(40 * time.Second)); err != nil {
+				return err
+			}
+			// Pong handlers run in the Agent reader, so they share its single browser writer.
+			if ready.Load() && webSSHRTTProbe(data) {
+				return writeWebSSHFrame(browser, websocket.TextMessage, []byte(data))
+			}
+			return nil
+		})
+	}
 	go func() {
-		stop <- webSSHPump(browser, agent, func(kind int, data []byte) bool {
-			if !ready.Load() || !webSSHInput(kind, data) {
-				return false
+		var lastProbe time.Time
+		stop <- webSSHPump(browser, func(kind int, data []byte) error {
+			if !ready.Load() {
+				return errors.New("terminal is not ready")
+			}
+			if measureRTT && kind == websocket.TextMessage && webSSHRTTProbe(string(data)) {
+				now := time.Now()
+				if now.Sub(lastProbe) < 2*time.Second {
+					return nil
+				}
+				lastProbe = now
+				// The Agent answers this standard WebSocket Ping without touching the shell.
+				return agent.WriteControl(websocket.PingMessage, data, now.Add(3*time.Second))
+			}
+			if !webSSHInput(kind, data) {
+				return errors.New("invalid terminal input")
 			}
 			if kind == websocket.BinaryMessage {
 				lastInput.Store(time.Now().Unix())
 			}
-			return true
+			return writeWebSSHFrame(agent, kind, data)
 		})
 	}()
 	go func() {
-		stop <- webSSHPump(agent, browser, func(kind int, data []byte) bool {
+		stop <- webSSHPump(agent, func(kind int, data []byte) error {
 			if !ready.Load() && kind == websocket.TextMessage && string(data) == "ready" {
 				ready.Store(true)
-				return true
+				if err := writeWebSSHFrame(browser, kind, data); err != nil || !measureRTT {
+					return err
+				}
+				return writeWebSSHFrame(browser, websocket.TextMessage, []byte("rtt:ready"))
 			}
-			return ready.Load() && kind == websocket.BinaryMessage
+			if !ready.Load() || kind != websocket.BinaryMessage {
+				return errors.New("invalid terminal output")
+			}
+			return writeWebSSHFrame(browser, kind, data)
 		})
 	}()
 	lease := time.NewTimer(webSSHLease)
