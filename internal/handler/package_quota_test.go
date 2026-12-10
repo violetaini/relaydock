@@ -2,7 +2,11 @@ package handler
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +31,7 @@ func TestEvaluatePackageQuotaStateThreeTiersAndPartialTiers(t *testing.T) {
 		Name: "edge-hk", Token: "edge-hk-token", IPAddress: "127.0.0.1",
 		ListenPort: 2222, XrayMode: "embedded",
 		ConnectionMode: storage.ConnectionModePush, Status: storage.RemoteServerStatusConnected,
+		TrafficLimit: 5000, TrafficResetDay: 7, TrafficUsedOffset: 42,
 	}
 	if err := repo.CreateRemoteServer(ctx, server); err != nil {
 		t.Fatalf("CreateRemoteServer: %v", err)
@@ -74,7 +79,7 @@ func TestEvaluatePackageQuotaStateThreeTiersAndPartialTiers(t *testing.T) {
 		CycleDays:                      30,
 		ResetDay:                       1,
 		Nodes:                          []int64{node.ID},
-		ServerGrants:                   []storage.PackageServerGrant{{ServerID: server.ID, BillingMode: storage.ManagedBillingDownload, ResetPolicy: storage.ManagedResetNone}},
+		ServerGrants:                   []storage.PackageServerGrant{{ServerID: server.ID, TrafficLimitBytes: 128, BillingMode: storage.ManagedBillingDownload, ResetPolicy: storage.ManagedResetNone}},
 		ForwardingGrants:               []storage.PackageForwardingGrant{{TunnelID: tunnel.ID, MaxActiveForwards: 2, BillingModeOverride: &both}},
 	})
 	if err != nil {
@@ -109,6 +114,28 @@ func TestEvaluatePackageQuotaStateThreeTiersAndPartialTiers(t *testing.T) {
 	}
 	if !state.NodeModuleOver || state.PackageOver || state.ServerModuleOver || state.ForwardingModuleOver {
 		t.Fatalf("unexpected state when only node module exceeded: %+v", state)
+	}
+
+	updateDisplay := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/api/admin/remote-servers/update", strings.NewReader(fmt.Sprintf(`{"id":%d,"traffic_limit":1}`, server.ID)))
+	NewXrayServerHandler(repo, nil, nil).UpdateRemoteServer(updateDisplay, request)
+	if updateDisplay.Code != http.StatusOK {
+		t.Fatalf("update server display allowance: status %d, body %s", updateDisplay.Code, updateDisplay.Body)
+	}
+	storedServer, err := repo.GetRemoteServer(ctx, server.ID)
+	if err != nil || storedServer.TrafficLimit != 1 || storedServer.TrafficResetDay != 7 || storedServer.TrafficUsedOffset != 42 {
+		t.Fatalf("only display allowance should change: server=%+v err=%v", storedServer, err)
+	}
+
+	serverGrants, err := repo.ListUserServerGrants(ctx, "alice")
+	if err != nil || len(serverGrants) != 1 {
+		t.Fatalf("ListUserServerGrants: %v len=%d", err, len(serverGrants))
+	}
+	if got := effectiveManagedGrantState(ctx, repo, user, serverGrants[0], 127, now, nil, nil); got != storage.ManagedGrantActive {
+		t.Fatalf("display allowance must not block the server grant: %s", got)
+	}
+	if got := effectiveManagedGrantState(ctx, repo, user, serverGrants[0], 128, now, nil, nil); got != storage.ManagedGrantOverLimit {
+		t.Fatalf("resource quota must still block the server grant: %s", got)
 	}
 
 	// Case 2: Add forwarding usage 400 bytes -> total 650 + 400 = 1050 >= 1000 (PackageOver = true).
@@ -164,10 +191,6 @@ func TestEvaluatePackageQuotaStateThreeTiersAndPartialTiers(t *testing.T) {
 	}
 
 	// Verify effectiveManagedGrantState & effectiveTunnelGrantState both report over_limit
-	serverGrants, err := repo.ListUserServerGrants(ctx, "alice")
-	if err != nil || len(serverGrants) != 1 {
-		t.Fatalf("ListUserServerGrants: %v len=%d", err, len(serverGrants))
-	}
 	if got := effectiveManagedGrantState(ctx, repo, user, serverGrants[0], 0, now, nil, nil); got != storage.ManagedGrantOverLimit {
 		t.Fatalf("effectiveManagedGrantState=%s want=%s", got, storage.ManagedGrantOverLimit)
 	}

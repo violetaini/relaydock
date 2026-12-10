@@ -34,7 +34,7 @@ func TestIntradayTrafficUsesServerModeAndIsolatesUserBilling(t *testing.T) {
 	xray := &storage.RemoteServer{Name: "xray", Token: "xray-token", TrafficSource: "xray"}
 	check(repo.CreateRemoteServer(ctx, system))
 	check(repo.CreateRemoteServer(ctx, xray))
-	check(repo.UpdateRemoteServer(ctx, xray.ID, xray.Name, "", 0, 0, "", "", "max", "xray", nil))
+	check(repo.UpdateRemoteServer(ctx, xray.ID, xray.Name, "", nil, 0, "", "", "max", "xray", nil))
 	check(repo.UpsertRemoteServerSystemTraffic(ctx, system.ID, 100, 100, 1))
 	check(repo.UpsertRemoteServerSystemTraffic(ctx, system.ID, 140, 180, 1))
 	check(repo.UpsertRemoteServerSystemTraffic(ctx, system.ID, 10, 20, 2))

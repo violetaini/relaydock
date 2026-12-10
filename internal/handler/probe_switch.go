@@ -257,7 +257,7 @@ func (h *XrayServerHandler) HandleProbeSwitchScript(w http.ResponseWriter, r *ht
 	target.XrayMode = job.Target
 	var install string
 	if job.Target == storage.XrayModeProbe {
-		install = strings.Replace(h.probeInstallScript(&target, masterURL), "\nchanged=1\n", "\nstop_switch_source\nchanged=1\n", 1)
+		install = strings.Replace(h.probeInstallScript(&target, masterURL, ""), "\nchanged=1\n", "\nstop_switch_source\nchanged=1\n", 1)
 	} else {
 		capture := &probeInstallCapture{headers: make(http.Header)}
 		h.writeManagedInstallScript(capture, r, &target, nonce)

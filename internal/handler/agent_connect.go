@@ -584,6 +584,11 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		return
 	}
 
+	platform := r.URL.Query().Get("platform")
+	if platform != "" && !isPortableInstallPlatform(platform) {
+		http.Error(w, "Unsupported install platform", http.StatusBadRequest)
+		return
+	}
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(authorization, "Bearer ") {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -608,12 +613,21 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		http.Error(w, "A probe switch is in progress", http.StatusConflict)
 		return
 	}
-	if server.XrayMode == storage.XrayModeProbe {
+	if server.XrayMode == storage.XrayModeProbe || platform != "" {
 		if !strings.HasPrefix(presentedCredential, remoteInstallTicketPrefix) {
 			http.Error(w, "A fresh install ticket is required", http.StatusUnauthorized)
 			return
 		}
-		h.writeProbeInstallScript(w, r, server)
+		if platform != "" && (server.ConnectionMode != storage.ConnectionModeWebSocket ||
+			(server.XrayMode != storage.XrayModeProbe && !server.UsesPortableAgent())) {
+			http.Error(w, "Select Windows or OpenWrt when creating a portable Xray server", http.StatusConflict)
+			return
+		}
+		h.writeProbeInstallScript(w, r, server, platform)
+		return
+	}
+	if server.UsesPortableAgent() {
+		http.Error(w, "Select the Windows or OpenWrt installer for this server", http.StatusConflict)
 		return
 	}
 	h.writeManagedInstallScript(w, r, server, "")

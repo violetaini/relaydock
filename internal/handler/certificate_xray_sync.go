@@ -226,6 +226,13 @@ func (h *CertificateHandler) syncManagedXrayAfterMaterialUpdate(cert *storage.Ce
 		defer h.xrayCertSyncMu.Unlock()
 
 		for i := range servers {
+			if h.remoteManage != nil && servers[i].UsesPortableAgent() && servers[i].XrayMode == "embedded" &&
+				servers[i].Status == storage.RemoteServerStatusConnected &&
+				certificateCoversHostname(updated.CertPEM, updated.KeyPEM, servers[i].Domain, time.Now()) {
+				if err := h.remoteManage.refreshPortableWSSCertificate(ctx, servers[i].ID, updated.ID); err != nil {
+					log.Printf("[Certificate] sync portable WSS certificate on server %d: %v", servers[i].ID, err)
+				}
+			}
 			refs := h.managedXrayReferences(ctx, servers[i].ID)
 			if !certReferencedByManagedXrayPaths(&updated, refs) || !h.needsXrayCertSync(servers[i].ID, &updated) {
 				continue
@@ -247,13 +254,18 @@ func (h *CertificateHandler) SyncManagedXrayCertificatesOnReconnect(ctx context.
 	h.xrayCertSyncMu.Lock()
 	defer h.xrayCertSyncMu.Unlock()
 
-	refs := h.managedXrayReferences(ctx, serverID)
-	if len(refs) == 0 {
-		return
-	}
 	server, err := h.repo.GetRemoteServer(ctx, serverID)
 	if err != nil {
 		log.Printf("[Certificate] get remote server for reconnect certificate sync: %v", err)
+		return
+	}
+	if h.remoteManage != nil && server.UsesPortableAgent() && server.XrayMode == "embedded" {
+		if err := h.remoteManage.refreshPortableWSSCertificate(ctx, serverID, 0); err != nil {
+			log.Printf("[Certificate] sync portable WSS certificate on reconnect for server %d: %v", serverID, err)
+		}
+	}
+	refs := h.managedXrayReferences(ctx, serverID)
+	if len(refs) == 0 {
 		return
 	}
 	certs, err := h.repo.ListValidCertificates(ctx)

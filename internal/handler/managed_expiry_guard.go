@@ -40,6 +40,9 @@ func managedAgentHasNativeExpiry(capabilities AgentCapabilities) bool {
 }
 
 func managedExpiryGuardPort(server *storage.RemoteServer) (int, error) {
+	if server.UsesPortableAgent() {
+		return 0, errors.New("expiry guard requires a standard Linux installation")
+	}
 	port := server.ListenPort
 	if port <= 0 {
 		port = 23889

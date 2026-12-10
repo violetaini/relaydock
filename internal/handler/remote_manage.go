@@ -295,7 +295,7 @@ func remoteWriteError(w http.ResponseWriter, status int, message string) {
 
 func remoteWriteForwardError(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
-	if errors.Is(err, storage.ErrRemoteInstallationActive) {
+	if errors.Is(err, storage.ErrRemoteInstallationActive) || errors.Is(err, errPortableNginx) {
 		status = http.StatusConflict
 	}
 	remoteWriteError(w, status, err.Error())
@@ -1292,6 +1292,10 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 		remoteSSEError(w, "server not found: "+err.Error())
 		return
 	}
+	if server.UsesPortableAgent() {
+		remoteSSEError(w, "Use a fresh installation command to upgrade the Windows or OpenWrt Agent")
+		return
+	}
 	if server.Status != "connected" {
 		remoteSSEError(w, "server not connected")
 		return
@@ -1787,6 +1791,9 @@ func (h *RemoteManageHandler) forwardToRemoteServerLeased(ctx context.Context, s
 		return nil, errors.New("monitoring probe does not support remote management")
 	}
 	cleanPath := strings.TrimSuffix(strings.SplitN(path, "?", 2)[0], "/")
+	if server.UsesPortableAgent() && portableNginxOperation(cleanPath, body) {
+		return nil, errPortableNginx
+	}
 	if (method == http.MethodPost || method == http.MethodPut) && cleanPath == "/api/child/xray/config" {
 		body, err = h.canonicalizeDatabaseXrayConfigRequest(ctx, serverID, body)
 		if err != nil {
@@ -1821,6 +1828,9 @@ func (h *RemoteManageHandler) forwardToRemoteServerLeased(ctx context.Context, s
 	if ok {
 		respBody, err = wsResp, wsErr
 		return respBody, err
+	}
+	if server.UsesPortableAgent() {
+		return nil, errors.New("Windows and OpenWrt management requires an active encrypted WebSocket")
 	}
 
 	// A stalled reverse-RPC attempt must not consume the HTTP fallback budget.
@@ -2784,6 +2794,16 @@ func (h *RemoteManageHandler) HandleInbounds(w http.ResponseWriter, r *http.Requ
 				remoteWriteError(w, http.StatusConflict, "WSS 前置检查失败: "+prerequisiteErr.Error())
 				return
 			}
+			if certCtx.server.UsesPortableAgent() {
+				siteType, siteValue := certCtx.server.SiteType, certCtx.server.SiteValue
+				if hasWSSSiteType || hasWSSSiteValue {
+					siteType, siteValue = wssSiteType, wssSiteValue
+				}
+				if err := h.applyPortableWSS(operationCtx, certCtx, siteType, siteValue, nil, true); err != nil {
+					remoteWriteError(w, http.StatusConflict, "WSS 站点检查失败: "+err.Error())
+					return
+				}
+			}
 			if hasWSSSiteType || hasWSSSiteValue {
 				if err := h.repo.UpdateRemoteServerSiteConfig(operationCtx, id, wssSiteType, wssSiteValue); err != nil {
 					remoteWriteError(w, http.StatusInternalServerError, "保存 WSS 伪装站点设置失败: "+err.Error())
@@ -3057,7 +3077,7 @@ func (h *RemoteManageHandler) HandleInbounds(w http.ResponseWriter, r *http.Requ
 				// 受管 WS 入站添加成功 → 在同一租约内聚合渲染并等待 Agent ACK。
 				if managedWSSAdd {
 					if err := h.SyncWSSNginxWithCertificate(operationCtx, id, wssCertID); err != nil {
-						postSyncErrors = append(postSyncErrors, "WSS nginx 同步失败: "+err.Error())
+						postSyncErrors = append(postSyncErrors, "WSS 站点同步失败: "+err.Error())
 					} else if pendingWSSEvent != nil {
 						if publishErr := h.publishManagedInboundEvent(*pendingWSSEvent); publishErr != nil {
 							postSyncErrors = append(postSyncErrors, "节点同步失败: "+publishErr.Error())
@@ -6514,6 +6534,9 @@ func (h *RemoteManageHandler) restartXrayWithRecovery(ctx context.Context, serve
 		log.Printf("[%s] Xray restarted on server %d after longer wait", logPrefix, serverID)
 		return nil
 	} else {
+		if server.UsesPortableAgent() {
+			return err
+		}
 		log.Printf("[%s] Xray restart attempt 2 failed on server %d: %v, trying stream cleanup", logPrefix, serverID, err)
 		if nginxMode == remoteNginxModeReuseExisting {
 			return fmt.Errorf("xray 重启失败: %v；该服务器正在复用系统 Nginx，Arcway 已停止恢复流程，不会清理、停止或重启外部 Nginx", err)
@@ -6573,6 +6596,15 @@ func (h *RemoteManageHandler) HandleValidateSite(w http.ResponseWriter, r *http.
 		return
 	}
 
+	server, err := h.repo.GetRemoteServer(r.Context(), req.ServerID)
+	if err != nil {
+		remoteWriteError(w, http.StatusNotFound, "server not found")
+		return
+	}
+	if server.UsesPortableAgent() {
+		remoteWriteError(w, http.StatusConflict, errPortableNginx.Error())
+		return
+	}
 	if err := validateSiteValue(req.SiteType, req.SiteValue); err != nil {
 		remoteWriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -6633,6 +6665,10 @@ func (h *RemoteManageHandler) HandleAddWebsite(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if server.UsesPortableAgent() {
+		remoteWriteError(w, http.StatusConflict, errPortableNginx.Error())
+		return
+	}
 	rootDomain := extractRootDomain(domain)
 
 	if h.certHandler == nil {

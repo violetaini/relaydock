@@ -67,7 +67,7 @@ func agentStripPort(addr string) string {
 // buildAgentURLCandidates 按优先级返回 [v4, v6] URL 候选。空字段自动跳过。
 // 默认端口 23889(与 deployRemoteCertificateHTTP / pushViaHTTP 等老路径默认一致)。
 func buildAgentURLCandidates(server *storage.RemoteServer, path string) []string {
-	if server.XrayMode == storage.XrayModeProbe {
+	if server.XrayMode == storage.XrayModeProbe || server.UsesPortableAgent() {
 		return nil
 	}
 	port := server.ListenPort

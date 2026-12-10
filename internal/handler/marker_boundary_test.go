@@ -48,7 +48,7 @@ func TestConvertNodeExposesCapabilityWithoutInternalMarker(t *testing.T) {
 func TestConvertAdminNodesExposesDirectGrantEligibility(t *testing.T) {
 	repo, server := newRemoteInstallationHandlerRepo(t, 23889)
 	server.XrayMode = "embedded"
-	if err := repo.UpdateRemoteServer(context.Background(), server.ID, server.Name, server.Domain, 0, 0, server.ConnectionMode, server.XrayMode, "", "", nil); err != nil {
+	if err := repo.UpdateRemoteServer(context.Background(), server.ID, server.Name, server.Domain, nil, 0, server.ConnectionMode, server.XrayMode, "", "", nil); err != nil {
 		t.Fatalf("UpdateRemoteServer: %v", err)
 	}
 	node, err := repo.CreateNode(context.Background(), storage.Node{

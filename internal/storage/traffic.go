@@ -1064,6 +1064,7 @@ type RemoteServer struct {
 	XrayVersion          string     `json:"xray_version,omitempty"`
 	XrayScannedAt        *time.Time `json:"xray_scanned_at,omitempty"`
 	ListenPort           int        `json:"listen_port,omitempty"`
+	InstallPlatform      string     `json:"install_platform,omitempty"`
 	TrafficLimit         int64      `json:"traffic_limit"`
 	TrafficResetDay      int        `json:"traffic_reset_day"`
 	// 双令牌系统字段
@@ -1111,6 +1112,10 @@ type RemoteServer struct {
 	FederationPrefix   string     `json:"federation_prefix"` // 分享服务器上新增入站的 tag 前缀，非持久化字段
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+func (server RemoteServer) UsesPortableAgent() bool {
+	return server.InstallPlatform == "windows" || server.InstallPlatform == "openwrt"
 }
 
 // NodeTraffic 表示节点的流量统计信息。
@@ -2574,6 +2579,9 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 		return err
 	}
 	if err := r.ensureRemoteServerColumn("xray_scanned_at", "TIMESTAMP"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("install_platform", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := r.ensureRemoteServerColumn("listen_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
@@ -13207,7 +13215,7 @@ func (r *TrafficRepository) ListRemoteServers(ctx context.Context) ([]RemoteServ
 		COALESCE(agent_token, ''), agent_token_expires_at, last_agent_token_refresh,
 		COALESCE(use_443, 0), COALESCE(steal_self, 0), COALESCE(steal_mode, 'tunnel'), COALESCE(nginx_mode, 'managed'),
 		COALESCE(site_type, ''), COALESCE(site_value, ''),
-		COALESCE(xray_mode, 'external'),
+		COALESCE(xray_mode, 'external'), COALESCE(install_platform, ''),
 		COALESCE(time_offset_seconds, 0),
 		COALESCE(traffic_used_offset, 0),
 		COALESCE(traffic_stats_mode, 'both'),
@@ -13252,7 +13260,7 @@ func (r *TrafficRepository) ListRemoteServers(ctx context.Context) ([]RemoteServ
 			&server.AgentToken, &agentTokenExpiresAt, &lastAgentTokenRefresh,
 			&server.Use443, &server.StealSelf, &server.StealMode, &server.NginxMode,
 			&server.SiteType, &server.SiteValue,
-			&server.XrayMode,
+			&server.XrayMode, &server.InstallPlatform,
 			&timeOffsetSeconds,
 			&server.TrafficUsedOffset,
 			&server.TrafficStatsMode,
@@ -13344,7 +13352,7 @@ func (r *TrafficRepository) GetRemoteServer(ctx context.Context, id int64) (*Rem
 		COALESCE(agent_token, ''), agent_token_expires_at, last_agent_token_refresh,
 		COALESCE(use_443, 0), COALESCE(steal_self, 0), COALESCE(steal_mode, 'tunnel'), COALESCE(nginx_mode, 'managed'),
 		COALESCE(site_type, ''), COALESCE(site_value, ''),
-		COALESCE(xray_mode, 'external'),
+		COALESCE(xray_mode, 'external'), COALESCE(install_platform, ''),
 		COALESCE(traffic_limit, 0), COALESCE(traffic_reset_day, 0),
 		COALESCE(current_upload_speed, 0), COALESCE(current_download_speed, 0),
 		COALESCE(xray_running, 0), COALESCE(xray_version, ''),
@@ -13378,7 +13386,7 @@ func (r *TrafficRepository) GetRemoteServer(ctx context.Context, id int64) (*Rem
 		&server.AgentToken, &agentTokenExpiresAt, &lastAgentTokenRefresh,
 		&server.Use443, &server.StealSelf, &server.StealMode, &server.NginxMode,
 		&server.SiteType, &server.SiteValue,
-		&server.XrayMode,
+		&server.XrayMode, &server.InstallPlatform,
 		&server.TrafficLimit, &server.TrafficResetDay,
 		&server.CurrentUploadSpeed, &server.CurrentDownloadSpeed,
 		&xrayRunningInt, &server.XrayVersion,
@@ -13453,7 +13461,7 @@ func (r *TrafficRepository) GetRemoteServerByToken(ctx context.Context, token st
 		COALESCE(agent_token, ''), agent_token_expires_at, last_agent_token_refresh,
 		COALESCE(use_443, 0), COALESCE(steal_self, 0), COALESCE(steal_mode, 'tunnel'), COALESCE(nginx_mode, 'managed'),
 		COALESCE(site_type, ''), COALESCE(site_value, ''),
-		COALESCE(xray_mode, 'external'),
+		COALESCE(xray_mode, 'external'), COALESCE(install_platform, ''),
 		COALESCE(country_code, ''),
 		COALESCE(ddns_enabled, 0), COALESCE(ddns_provider_id, 0), ddns_last_synced_at, COALESCE(ddns_last_error, ''), COALESCE(ddns_pending, 0),
 		COALESCE(auto_update_agent, 1),
@@ -13475,7 +13483,7 @@ func (r *TrafficRepository) GetRemoteServerByToken(ctx context.Context, token st
 		&server.AgentToken, &agentTokenExpiresAt, &lastAgentTokenRefresh,
 		&server.Use443, &server.StealSelf, &server.StealMode, &server.NginxMode,
 		&server.SiteType, &server.SiteValue,
-		&server.XrayMode,
+		&server.XrayMode, &server.InstallPlatform,
 		&server.CountryCode,
 		&ddnsEnabledInt, &server.DDNSProviderID, &ddnsLastSyncedAt, &server.DDNSLastError, &ddnsPendingInt,
 		&autoUpdateAgentInt,
@@ -13535,7 +13543,7 @@ func (r *TrafficRepository) GetRemoteServerByName(ctx context.Context, name stri
 		COALESCE(agent_token, ''), agent_token_expires_at, last_agent_token_refresh,
 		COALESCE(use_443, 0), COALESCE(steal_self, 0), COALESCE(steal_mode, 'tunnel'), COALESCE(nginx_mode, 'managed'),
 		COALESCE(site_type, ''), COALESCE(site_value, ''),
-		COALESCE(xray_mode, 'external'),
+		COALESCE(xray_mode, 'external'), COALESCE(install_platform, ''),
 		COALESCE(country_code, ''),
 		COALESCE(ddns_enabled, 0), COALESCE(ddns_provider_id, 0), ddns_last_synced_at, COALESCE(ddns_last_error, ''), COALESCE(ddns_pending, 0),
 		COALESCE(auto_update_agent, 1),
@@ -13557,7 +13565,7 @@ func (r *TrafficRepository) GetRemoteServerByName(ctx context.Context, name stri
 		&server.AgentToken, &agentTokenExpiresAt, &lastAgentTokenRefresh,
 		&server.Use443, &server.StealSelf, &server.StealMode, &server.NginxMode,
 		&server.SiteType, &server.SiteValue,
-		&server.XrayMode,
+		&server.XrayMode, &server.InstallPlatform,
 		&server.CountryCode,
 		&ddnsEnabledInt, &server.DDNSProviderID, &ddnsLastSyncedAt, &server.DDNSLastError, &ddnsPendingInt,
 		&autoUpdateAgentInt,
@@ -13636,7 +13644,7 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 	// 将令牌有效期设置为从现在起 7 天
 	tokenExpiresAt := time.Now().Add(7 * 24 * time.Hour)
 
-	const stmt = `INSERT INTO remote_servers (name, token, status, ip_address, ip_address_v6, ipv6_enabled, auto_update_agent, domain, token_expires_at, last_token_refresh, connection_mode, listen_port, pull_address, pull_port, pull_token, use_443, steal_self, steal_mode, nginx_mode, site_type, site_value, xray_mode, traffic_limit, traffic_used_offset, traffic_reset_day, traffic_stats_mode, traffic_source, ddns_enabled, ddns_provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	const stmt = `INSERT INTO remote_servers (name, token, status, ip_address, ip_address_v6, ipv6_enabled, auto_update_agent, domain, token_expires_at, last_token_refresh, connection_mode, listen_port, pull_address, pull_port, pull_token, use_443, steal_self, steal_mode, nginx_mode, site_type, site_value, xray_mode, install_platform, traffic_limit, traffic_used_offset, traffic_reset_day, traffic_stats_mode, traffic_source, ddns_enabled, ddns_provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
 	stealMode := server.StealMode
 	if stealMode == "" {
@@ -13675,7 +13683,7 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 	if !server.AutoUpdateAgent {
 		autoUpdateVal = 0
 	}
-	result, err := r.db.ExecContext(ctx, stmt, server.Name, server.Token, server.Status, server.IPAddress, server.IPAddressV6, server.IPv6Enabled, autoUpdateVal, server.Domain, tokenExpiresAt, server.ConnectionMode, server.ListenPort, server.PullAddress, server.PullPort, server.PullToken, server.Use443, server.StealSelf, stealMode, nginxMode, server.SiteType, server.SiteValue, xrayMode, server.TrafficLimit, server.TrafficUsedOffset, server.TrafficResetDay, statsMode, trafficSource, ddnsEnabledInt, server.DDNSProviderID)
+	result, err := r.db.ExecContext(ctx, stmt, server.Name, server.Token, server.Status, server.IPAddress, server.IPAddressV6, server.IPv6Enabled, autoUpdateVal, server.Domain, tokenExpiresAt, server.ConnectionMode, server.ListenPort, server.PullAddress, server.PullPort, server.PullToken, server.Use443, server.StealSelf, stealMode, nginxMode, server.SiteType, server.SiteValue, xrayMode, server.InstallPlatform, server.TrafficLimit, server.TrafficUsedOffset, server.TrafficResetDay, statsMode, trafficSource, ddnsEnabledInt, server.DDNSProviderID)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return ErrRemoteServerExists
@@ -14501,6 +14509,9 @@ func (r *TrafficRepository) ResetRemoteServerPushFailCount(ctx context.Context, 
 
 // 根据连接模式和回退状态确定远程服务器是否应使用拉模式。
 func (r *TrafficRepository) ShouldUsePullMode(server RemoteServer) bool {
+	if server.UsesPortableAgent() {
+		return false
+	}
 	// 显式拉模式
 	if server.ConnectionMode == ConnectionModePull {
 		return true
@@ -14517,7 +14528,7 @@ func (r *TrafficRepository) ShouldUsePullMode(server RemoteServer) bool {
 }
 
 // 更新远程服务器的基本信息（名称、域、流量设置、连接模式、Xray模式）。
-func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, name, domain string, trafficLimit int64, trafficResetDay int, connectionMode, xrayMode, trafficStatsMode, trafficSource string, ipv6Enabled *bool) error {
+func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, name, domain string, trafficLimit *int64, trafficResetDay int, connectionMode, xrayMode, trafficStatsMode, trafficSource string, ipv6Enabled *bool) error {
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
@@ -14544,7 +14555,7 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 	}
 
 	// 动态构建 SET 子句
-	setClauses := []string{"name = ?", "domain = ?", "traffic_limit = ?", "traffic_reset_day = ?"}
+	setClauses := []string{"name = ?", "domain = ?", "traffic_limit = COALESCE(?, traffic_limit)", "traffic_reset_day = ?"}
 	args := []any{name, domain, trafficLimit, trafficResetDay}
 
 	if connectionMode != "" {
@@ -14588,6 +14599,23 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 		return ErrRemoteServerNotFound
 	}
 
+	return nil
+}
+
+// UpdateRemoteServerTrafficDisplayLimit updates the server's displayed allowance.
+// Package quotas and server grants are stored independently.
+func (r *TrafficRepository) UpdateRemoteServerTrafficDisplayLimit(ctx context.Context, id, limit int64) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, limit, id)
+	if err != nil {
+		return fmt.Errorf("update server traffic display limit: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrRemoteServerNotFound
+	}
 	return nil
 }
 

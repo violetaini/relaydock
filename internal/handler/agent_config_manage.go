@@ -127,6 +127,7 @@ type RemoteServerCreateRequest struct {
 	SiteType          string `json:"site_type"`           // "static" | "proxy"
 	SiteValue         string `json:"site_value"`          // 静态路径或反向代理地址
 	XrayMode          string `json:"xray_mode"`           // "embedded"(默认 Agent 全托管) 或 "probe"(纯探针)
+	InstallPlatform   string `json:"install_platform,omitempty"`
 	TrafficStatsMode  string `json:"traffic_stats_mode"`  // "both"(默认) | "upload" | "download" — 节点流量统计方向
 	TrafficSource     string `json:"traffic_source"`      // "xray"(默认,聚合 node_traffic) | "system"(用 agent 上报系统级网卡累计)
 	IPv6Enabled       *bool  `json:"ipv6_enabled"`        // 指针:nil=默认启用;false=创建时即关闭 v6
@@ -143,7 +144,8 @@ type RemoteServerResponse struct {
 	Message        string                `json:"message"`
 	DeletionStatus string                `json:"deletion_status,omitempty"`
 	Server         *storage.RemoteServer `json:"server,omitempty"`
-	InstallCommand string                `json:"install_command,omitempty"`
+	InstallCommand  string                `json:"install_command,omitempty"`
+	InstallCommands map[string]string     `json:"install_commands,omitempty"`
 	IsLocal        bool                  `json:"is_local,omitempty"`
 }
 
@@ -210,7 +212,7 @@ type RemoteServerUpdateRequest struct {
 	ID               int64  `json:"id"`
 	Name             string `json:"name"`
 	Domain           string `json:"domain"`
-	TrafficLimit     int64  `json:"traffic_limit"`
+	TrafficLimit     *int64 `json:"traffic_limit,omitempty"` // Server display allowance in bytes.
 	TrafficResetDay  int    `json:"traffic_reset_day"`
 	TrafficUsed      *int64 `json:"traffic_used"`
 	ConnectionMode   string `json:"connection_mode"`
@@ -418,6 +420,7 @@ func maskServerSecrets(s *storage.RemoteServer) {
 // RevealServerToken 按需返回单台服务器的令牌(管理员鉴权)。前端仅在用户点击
 // "复制安装命令 / 复制 Token" 时调用,避免 token 随列表轮询批量外泄到浏览器历史/日志/屏幕。
 func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != "GET" {
 		stdhttp.Error(w, "Method not allowed", stdhttp.StatusMethodNotAllowed)
 		return
@@ -494,7 +497,7 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 		}
 	}
 	var panelSourceIPs []string
-	if server.ConnectionMode != storage.ConnectionModePull && server.XrayMode != storage.XrayModeProbe {
+	if server.ConnectionMode != storage.ConnectionModePull && server.XrayMode != storage.XrayModeProbe && !server.UsesPortableAgent() {
 		panelSourceIPs, err = configuredPanelSourceIPs()
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -504,7 +507,7 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 		}
 	}
 	installRequest := r.Clone(ctx)
-	installCommand, err := h.buildRemoteInstallCommand(installRequest, server, panelSourceIPs, server.StealSelf, "xray")
+	installCommand, installCommands, err := h.buildRemoteInstallCommands(installRequest, server, panelSourceIPs, server.StealSelf, "xray")
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(stdhttp.StatusServiceUnavailable)
@@ -518,6 +521,7 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 		"pull_token":      server.PullToken,
 		"agent_token":     server.AgentToken,
 		"install_command": installCommand,
+		"install_commands": installCommands,
 	})
 }
 
@@ -726,6 +730,24 @@ func (h *XrayServerHandler) remoteInstallationPolicyContext(ctx context.Context,
 	}, nil
 }
 
+func (h *XrayServerHandler) buildRemoteInstallCommands(r *stdhttp.Request, server *storage.RemoteServer, panelSourceIPs []string, stealSelf bool, frontService string) (string, map[string]string, error) {
+	portable, err := h.buildPortableInstallCommands(r, server)
+	if err != nil {
+		return "", nil, err
+	}
+	if server.UsesPortableAgent() && server.XrayMode == "embedded" {
+		if len(portable) == 0 {
+			return "", nil, errors.New("Windows and OpenWrt require an HTTPS master URL and public key")
+		}
+		return "", portable, nil
+	}
+	command, err := h.buildRemoteInstallCommand(r, server, panelSourceIPs, stealSelf, frontService)
+	if err != nil {
+		return "", nil, err
+	}
+	return command, portable, nil
+}
+
 func (h *XrayServerHandler) buildRemoteInstallCommand(r *stdhttp.Request, server *storage.RemoteServer, panelSourceIPs []string, stealSelf bool, frontService string) (string, error) {
 	if server == nil {
 		return "", errors.New("remote server is required")
@@ -778,13 +800,9 @@ func (h *XrayServerHandler) buildRemoteInstallCommand(r *stdhttp.Request, server
 		installScriptURL += "?" + encodedQuery
 	}
 
-	installTicket, err := generateSecureToken()
+	installTicket, err := h.issueRemoteInstallTicket(r, server.ID)
 	if err != nil {
-		return "", fmt.Errorf("generate install ticket: %w", err)
-	}
-	installTicket = remoteInstallTicketPrefix + installTicket
-	if err := h.repo.CreateRemoteServerInstallTicket(r.Context(), server.ID, installTicket, time.Now().Add(remoteInstallTicketTTL)); err != nil {
-		return "", fmt.Errorf("create install ticket: %w", err)
+		return "", err
 	}
 	panelEnvironment := "ARCWAY_PANEL_IPS=" + shellSingleQuote(strings.Join(panelSourceIPs, " "))
 	authorizationHeader := shellSingleQuote("Authorization: Bearer " + installTicket)
@@ -823,6 +841,15 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	}
 
 	xrayMode := strings.TrimSpace(req.XrayMode)
+	portable := isPortableInstallPlatform(req.InstallPlatform)
+	if req.InstallPlatform != "" && req.InstallPlatform != "linux" && !portable {
+		childWriteError(w, stdhttp.StatusBadRequest, "不支持的安装平台")
+		return
+	}
+	if portable && h.portableMasterURL(r) == "" {
+		childWriteError(w, stdhttp.StatusBadRequest, "Windows 和 OpenWrt 安装需要配置 HTTPS 主控地址与主控公钥")
+		return
+	}
 	if strings.EqualFold(xrayMode, "external") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(stdhttp.StatusBadRequest)
@@ -832,7 +859,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		})
 		return
 	}
-	if xrayMode == storage.XrayModeProbe {
+	if xrayMode == storage.XrayModeProbe || portable {
 		req.ConnectionMode = storage.ConnectionModeWebSocket
 		req.ListenPort, req.PullPort = 0, 0
 		req.PullAddress, req.PullToken = "", ""
@@ -840,10 +867,13 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.StealMode, req.NginxMode = "default", "managed"
 		req.SiteType, req.SiteValue = "", ""
 		req.DDNSEnabled, req.DDNSProviderID = false, 0
-		req.TrafficSource = "system"
+		if xrayMode == storage.XrayModeProbe {
+			req.TrafficSource = "system"
+		}
 		disabled := false
 		req.AutoUpdateAgent = &disabled
-	} else {
+	}
+	if xrayMode != storage.XrayModeProbe {
 		xrayMode = "embedded"
 	}
 	if err := validateSiteValue(req.SiteType, req.SiteValue); err != nil {
@@ -965,7 +995,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		connectionMode = storage.ConnectionModePush
 	}
 	var panelSourceIPs []string
-	if connectionMode != storage.ConnectionModePull && xrayMode != storage.XrayModeProbe {
+	if connectionMode != storage.ConnectionModePull && xrayMode != storage.XrayModeProbe && !portable {
 		panelSourceIPs, err = configuredPanelSourceIPs()
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -1066,6 +1096,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		SiteType:          req.SiteType,
 		SiteValue:         req.SiteValue,
 		XrayMode:          xrayMode,
+		InstallPlatform:   req.InstallPlatform,
 		TrafficLimit:      trafficLimit,
 		TrafficUsedOffset: trafficUsedOffset,
 		TrafficResetDay:   resetDay,
@@ -1084,7 +1115,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		})
 		return
 	}
-	installCommand, err := h.buildRemoteInstallCommand(r, server, panelSourceIPs, server.StealSelf, req.FrontService)
+	installCommand, installCommands, err := h.buildRemoteInstallCommands(r, server, panelSourceIPs, server.StealSelf, req.FrontService)
 	if err != nil {
 		// Ticket issuance requires the persisted server ID. If it fails, remove the
 		// still-pending record so a failed create response cannot leave an orphan.
@@ -1116,7 +1147,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		}
 	}
 
-	if isLocal {
+	if isLocal && !portable && xrayMode != storage.XrayModeProbe {
 		if err := deployLocalNginx(reqDomain, h.repo); err != nil {
 			log.Printf("[CreateRemoteServer] 本机 Nginx 部署失败: %v", err)
 		} else {
@@ -1130,6 +1161,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		Message:        "服务器创建成功",
 		Server:         server,
 		InstallCommand: installCommand,
+		InstallCommands: installCommands,
 		IsLocal:        isLocal,
 	})
 }
@@ -1955,7 +1987,55 @@ func (h *XrayServerHandler) ReorderRemoteServers(w stdhttp.ResponseWriter, r *st
 	_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
 }
 
+func (h *XrayServerHandler) updateRemoteServerTrafficDisplay(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	var req struct {
+		ID           int64  `json:"id"`
+		TrafficLimit *int64 `json:"traffic_limit"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req.ID <= 0 || req.TrafficLimit == nil || *req.TrafficLimit < 0 {
+		childWriteError(w, stdhttp.StatusBadRequest, "请提供服务器 ID 和大于或等于 0 的流量展示额度")
+		return
+	}
+
+	ctx, release, err := h.repo.AcquireRemoteServerMutationLease(r.Context(), req.ID)
+	if err != nil {
+		if errors.Is(err, storage.ErrRemoteInstallationActive) {
+			childWriteError(w, stdhttp.StatusConflict, "服务器正在安装，暂不能修改")
+		} else {
+			childWriteError(w, stdhttp.StatusInternalServerError, "暂时无法修改服务器设置")
+		}
+		return
+	}
+	defer release()
+
+	if _, err := h.repo.GetFederatedServer(ctx, req.ID); err == nil {
+		childWriteError(w, stdhttp.StatusForbidden, "共享服务器的流量展示额度由拥有方设置")
+		return
+	} else if !errors.Is(err, storage.ErrFederatedServerNotFound) {
+		log.Printf("[Remote Server] Check display allowance ownership for server %d: %v", req.ID, err)
+		childWriteError(w, stdhttp.StatusInternalServerError, "无法读取服务器归属")
+		return
+	}
+
+	if err := h.repo.UpdateRemoteServerTrafficDisplayLimit(ctx, req.ID, *req.TrafficLimit); err != nil {
+		if errors.Is(err, storage.ErrRemoteServerNotFound) {
+			childWriteError(w, stdhttp.StatusNotFound, "服务器不存在")
+		} else {
+			log.Printf("[Remote Server] Update display allowance for server %d: %v", req.ID, err)
+			childWriteError(w, stdhttp.StatusInternalServerError, "保存流量展示额度失败")
+		}
+		return
+	}
+	childWriteJSON(w, stdhttp.StatusOK, RemoteServerResponse{Success: true})
+}
+
 func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	if r.Method == stdhttp.MethodPatch {
+		h.updateRemoteServerTrafficDisplay(w, r)
+		return
+	}
 	if r.Method != "PUT" && r.Method != "POST" {
 		stdhttp.Error(w, "Method not allowed", stdhttp.StatusMethodNotAllowed)
 		return
@@ -2024,7 +2104,18 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		})
 		return
 	}
+	if req.TrafficLimit != nil && *req.TrafficLimit < 0 {
+		childWriteError(w, stdhttp.StatusBadRequest, "流量展示额度不能小于 0")
+		return
+	}
 	probe := oldServer.XrayMode == storage.XrayModeProbe
+	if oldServer.UsesPortableAgent() {
+		req.ConnectionMode, req.ListenPort = storage.ConnectionModeWebSocket, 0
+		req.PullAddress, req.PullPort, req.PullToken = "", 0, ""
+		req.NginxMode, req.SiteType, req.SiteValue = "", "", ""
+		req.DDNSEnabled, req.DDNSProviderID = false, 0
+		req.AutoUpdateAgent = nil
+	}
 	if strings.EqualFold(strings.TrimSpace(req.XrayMode), "external") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(stdhttp.StatusBadRequest)

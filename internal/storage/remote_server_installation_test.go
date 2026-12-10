@@ -655,7 +655,7 @@ func TestRemoteServerAdminMutationsRejectActiveInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := repo.UpdateRemoteServer(ctx, server.ID, "renamed-edge", "renamed.example.test", 123, 1, "", "", "", "", nil)
+	err := repo.UpdateRemoteServer(ctx, server.ID, "renamed-edge", "renamed.example.test", new(int64(123)), 1, "", "", "", "", nil)
 	if !errors.Is(err, ErrRemoteInstallationActive) {
 		t.Fatalf("UpdateRemoteServer during installation error=%v", err)
 	}
@@ -676,7 +676,7 @@ func TestRemoteServerAdminMutationsRejectActiveInstallation(t *testing.T) {
 	if err := repo.AbortRemoteServerInstallation(ctx, server.ID, "admin-lock"); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.UpdateRemoteServer(ctx, server.ID, "renamed-edge", "renamed.example.test", 123, 1, "", "", "", "", nil); err != nil {
+	if err := repo.UpdateRemoteServer(ctx, server.ID, "renamed-edge", "renamed.example.test", new(int64(123)), 1, "", "", "", "", nil); err != nil {
 		t.Fatalf("UpdateRemoteServer after abort: %v", err)
 	}
 	updated, err := repo.GetRemoteServer(ctx, server.ID)

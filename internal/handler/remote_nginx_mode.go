@@ -19,6 +19,22 @@ const (
 	remoteNginxModeRollbackWait  = 30 * time.Second
 )
 
+var errPortableNginx = errors.New("Nginx 管理仅适用于标准 Linux 安装")
+
+func portableNginxOperation(path string, body []byte) bool {
+	switch path {
+	case "/api/child/validate-site", remoteNginxModeSwitchPath:
+		return true
+	case "/api/child/services/control":
+		var request struct {
+			Service string `json:"service"`
+		}
+		return json.Unmarshal(body, &request) == nil && strings.EqualFold(strings.TrimSpace(request.Service), "nginx")
+	default:
+		return strings.HasPrefix(path, "/api/child/nginx/")
+	}
+}
+
 type remoteNginxModeSwitchAcknowledgement struct {
 	Success   bool   `json:"success"`
 	NginxMode string `json:"nginx_mode"`
@@ -80,6 +96,10 @@ func (h *RemoteManageHandler) requireManagedRemoteNginx(ctx context.Context, w h
 		remoteWriteError(w, http.StatusNotFound, "server not found")
 		return nil, false
 	}
+	if server.UsesPortableAgent() {
+		remoteWriteError(w, http.StatusConflict, errPortableNginx.Error())
+		return nil, false
+	}
 	if normalizedRemoteNginxMode(server) == remoteNginxModeReuseExisting {
 		remoteWriteError(w, http.StatusConflict, "该服务器正在复用系统已有 Nginx；Arcway 不会安装、卸载、启停或直接编辑外部 Nginx")
 		return nil, false
@@ -91,6 +111,10 @@ func (h *RemoteManageHandler) requireManagedRemoteNginxSSE(ctx context.Context, 
 	server, err := h.repo.GetRemoteServer(ctx, serverID)
 	if err != nil {
 		remoteSSEError(w, "server not found")
+		return nil, false
+	}
+	if server.UsesPortableAgent() {
+		remoteSSEError(w, errPortableNginx.Error())
 		return nil, false
 	}
 	if normalizedRemoteNginxMode(server) == remoteNginxModeReuseExisting {

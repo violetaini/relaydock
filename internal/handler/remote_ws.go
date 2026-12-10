@@ -1068,7 +1068,7 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 			return nil, false
 		}
 	}
-	if probe && !encrypted {
+	if (probe || server.UsesPortableAgent()) && !encrypted {
 		h.sendAuthResult(conn, false, "An encrypted connection is required")
 		return nil, false
 	}

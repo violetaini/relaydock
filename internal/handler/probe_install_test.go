@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -38,8 +39,9 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 	created := httptest.NewRecorder()
 	handler.CreateRemoteServer(created, create)
 	var result struct {
-		Success        bool   `json:"success"`
-		InstallCommand string `json:"install_command"`
+		Success         bool              `json:"success"`
+		InstallCommand  string            `json:"install_command"`
+		InstallCommands map[string]string `json:"install_commands"`
 	}
 	if err := json.Unmarshal(created.Body.Bytes(), &result); err != nil || !result.Success {
 		t.Fatalf("create status=%d, body=%s", created.Code, created.Body.String())
@@ -62,17 +64,17 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		t.Fatal("missing install ticket")
 	}
 	ticket, _, _ := strings.Cut(afterBearer, "'")
-	download := func(credential string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?xray_mode=embedded", nil)
+	download := func(credential, platform string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?xray_mode=embedded&platform="+platform, nil)
 		req.Header.Set("Authorization", "Bearer "+credential)
 		res := httptest.NewRecorder()
 		handler.GetRemoteInstallScript(res, req)
 		return res
 	}
-	if res := download(server.Token); res.Code != http.StatusUnauthorized {
+	if res := download(server.Token, ""); res.Code != http.StatusUnauthorized {
 		t.Fatalf("probe installer accepted a reusable token: %d", res.Code)
 	}
-	res := download(ticket)
+	res := download(ticket, "")
 	if res.Code != http.StatusOK {
 		t.Fatalf("probe installer status=%d", res.Code)
 	}
@@ -94,8 +96,111 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 			t.Fatalf("probe installer syntax: %v\n%s", err, output)
 		}
 	}
-	if res := download(ticket); res.Code != http.StatusUnauthorized {
+	if res := download(ticket, ""); res.Code != http.StatusUnauthorized {
 		t.Fatalf("probe installer accepted a consumed ticket: %d", res.Code)
+	}
+	for _, platform := range []struct {
+		name, interpreter, filename string
+		required                    []string
+	}{
+		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent"}},
+		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn"}},
+	} {
+		t.Run(platform.name, func(t *testing.T) {
+			command := result.InstallCommands[platform.name]
+			if !strings.Contains(command, platform.interpreter) || !strings.Contains(command, "platform="+platform.name) || strings.Contains(command, server.Token) {
+				t.Fatal("installer command uses the wrong platform or contains the server token")
+			}
+			_, credential, ok := strings.Cut(command, "Bearer ")
+			if !ok {
+				t.Fatal("missing portable probe ticket")
+			}
+			credential, _, _ = strings.Cut(credential, "'")
+			if credential == ticket {
+				t.Fatal("portable probe must have an independent ticket")
+			}
+			if res := download(credential, "unknown"); res.Code != http.StatusBadRequest {
+				t.Fatalf("unexpected platform returned %d", res.Code)
+			}
+			res := download(credential, platform.name)
+			if res.Code != http.StatusOK || !strings.Contains(res.Header().Get("Content-Disposition"), platform.filename) ||
+				res.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("portable installer returned %d (%v)", res.Code, res.Header())
+			}
+			body := res.Body.String()
+			for _, fragment := range append(platform.required, "xray_mode: probe", "master_public_key:", "checksums.txt") {
+				if !strings.Contains(body, fragment) {
+					t.Errorf("installer is missing %q", fragment)
+				}
+			}
+			if res := download(credential, platform.name); res.Code != http.StatusUnauthorized {
+				t.Fatalf("portable installer accepted a consumed ticket: %d", res.Code)
+			}
+		})
+	}
+}
+
+func TestPortableXrayServerEnrollment(t *testing.T) {
+	t.Setenv(panelSourceIPsEnv, "")
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	identity, err := securechan.LoadOrGenerate(filepath.Join(t.TempDir(), "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
+	const panel = "https://panel.example"
+	created := httptest.NewRecorder()
+	handler.CreateRemoteServer(created, httptest.NewRequest(http.MethodPost, panel+"/api/admin/remote-servers/create",
+		strings.NewReader(`{"name":"portable-xray","xray_mode":"embedded","install_platform":"windows","connection_mode":"pull","listen_port":23889,"auto_update_agent":true}`)))
+	var result RemoteServerResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &result); err != nil || !result.Success || result.Server == nil {
+		t.Fatalf("create portable embedded server: status=%d, body=%s", created.Code, created.Body)
+	}
+	if result.Server.XrayMode != "embedded" || result.Server.ConnectionMode != storage.ConnectionModeWebSocket || !result.Server.UsesPortableAgent() ||
+		result.Server.ListenPort != 0 || result.Server.AutoUpdateAgent || result.InstallCommand != "" {
+		t.Fatalf("unexpected portable server configuration: %+v", result.Server)
+	}
+	stored, err := repo.GetRemoteServer(context.Background(), result.Server.ID)
+	if err != nil || !stored.UsesPortableAgent() {
+		t.Fatalf("portable platform was not persisted: %v", err)
+	}
+	stored.IPAddress = "192.0.2.10"
+	if len(buildAgentURLCandidates(stored, "/api/child/health")) != 0 {
+		t.Fatal("outbound-only Agent must not fall back to inbound HTTP")
+	}
+	if _, err := managedExpiryGuardPort(stored); err == nil {
+		t.Fatal("portable server must not use the Linux expiry guard port")
+	}
+	revealed := httptest.NewRecorder()
+	handler.RevealServerToken(revealed, httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("%s/api/admin/remote-servers/reveal-token?server_id=%d", panel, result.Server.ID), nil))
+	var reveal struct {
+		Success         bool              `json:"success"`
+		InstallCommands map[string]string `json:"install_commands"`
+	}
+	if err := json.Unmarshal(revealed.Body.Bytes(), &reveal); err != nil || !reveal.Success {
+		t.Fatalf("reveal portable Xray credentials: status=%d, body=%s", revealed.Code, revealed.Body)
+	}
+	for _, platform := range []string{"windows", "openwrt"} {
+		command := reveal.InstallCommands[platform]
+		_, afterBearer, ok := strings.Cut(command, "Bearer ")
+		if !ok || result.InstallCommands[platform] == command {
+			t.Fatalf("missing fresh portable install ticket for %s", platform)
+		}
+		ticket, _, _ := strings.Cut(afterBearer, "'")
+		request := httptest.NewRequest(http.MethodGet, panel+"/api/remote/install.sh?platform="+platform+"&xray_mode=probe", nil)
+		request.Header.Set("Authorization", "Bearer "+ticket)
+		downloaded := httptest.NewRecorder()
+		handler.GetRemoteInstallScript(downloaded, request)
+		if downloaded.Code != http.StatusOK || !strings.Contains(downloaded.Body.String(), "xray_mode: embedded") ||
+			!strings.Contains(downloaded.Body.String(), "-portable") ||
+			!strings.Contains(downloaded.Body.String(), "relaydock-portable-") {
+			t.Fatalf("%s installer did not use the authorized embedded mode, status=%d", platform, downloaded.Code)
+		}
 	}
 }
 

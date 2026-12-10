@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
@@ -13,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	texttemplate "text/template"
+	"time"
 
 	"github.com/violetaini/relaydock/internal/storage"
 	"github.com/violetaini/relaydock/templates"
@@ -31,6 +33,7 @@ import (
 const (
 	wssPortRangeStart = 11000
 	wssPortRangeEnd   = 19999
+	portableWSSPath   = "/api/child/wss/site"
 )
 
 // wssServerLocks per-server mutex,防止并发添加 WSS 入站抢到同一端口。
@@ -355,6 +358,13 @@ func (h *RemoteManageHandler) SyncWSSNginxWithCertificate(ctx context.Context, s
 	rootDomain := certificateContext.rootDomain
 	cert := certificateContext.certificate
 	certName := certificateContext.certName
+	if server.UsesPortableAgent() {
+		infos, err := h.fetchWSSInboundsStrict(ctx, serverID)
+		if err != nil {
+			return fmt.Errorf("读取 WSS 入站失败: %w", err)
+		}
+		return h.applyPortableWSS(ctx, certificateContext, server.SiteType, server.SiteValue, infos, false)
+	}
 
 	// 拉全部 inbounds,过滤 VLESS/VMess/Trojan+WS。
 	result, err := h.forwardToRemoteServer(ctx, serverID, http.MethodGet, "/api/child/inbounds", nil)
@@ -467,6 +477,65 @@ func (h *RemoteManageHandler) SyncWSSNginxWithCertificate(ctx context.Context, s
 	}
 	log.Printf("[WSS-Nginx] server %d domain=%s 已下发 %d 条 WSS location", serverID, domain, len(infos))
 	return nil
+}
+
+func (h *RemoteManageHandler) applyPortableWSS(ctx context.Context, certCtx *wssCertificateContext, siteType, siteValue string, inbounds []wssInboundInfo, validateOnly bool) error {
+	if siteType == "proxy" {
+		siteValue = normalizeProxyPassServer(siteValue)
+	}
+	routes := make(map[string]int, len(inbounds))
+	for _, inbound := range inbounds {
+		port, err := strconv.Atoi(inbound.Port)
+		if err != nil || port < wssPortRangeStart || port > wssPortRangeEnd || routes[inbound.WSPath] != 0 {
+			return errors.New("WSS 入站的本地端口或路径无效")
+		}
+		routes[inbound.WSPath] = port
+	}
+	payload, err := json.Marshal(map[string]any{
+		"domain": certCtx.domain, "certificate_id": certCtx.certificate.ID,
+		"cert_pem": certCtx.certificate.CertPEM, "key_pem": certCtx.certificate.KeyPEM,
+		"site_type": siteType, "site_value": siteValue, "routes": routes, "validate_only": validateOnly,
+	})
+	if err != nil {
+		return err
+	}
+	ack, err := h.forwardToRemoteServer(ctx, certCtx.server.ID, http.MethodPost, portableWSSPath, payload)
+	if err != nil {
+		return err
+	}
+	return validateCertificateDeployACK(ack)
+}
+
+func (h *RemoteManageHandler) refreshPortableWSSCertificate(ctx context.Context, serverID, changedCertificateID int64) error {
+	return h.repo.WithRemoteServerMutationLease(ctx, serverID, func(ctx context.Context) error {
+		ack, err := h.forwardToRemoteServer(ctx, serverID, http.MethodGet, portableWSSPath, nil)
+		if err != nil {
+			return err
+		}
+		var current struct {
+			CertID      int64  `json:"certificate_id"`
+			Fingerprint string `json:"fingerprint"`
+		}
+		if err := json.Unmarshal(ack, &current); err != nil {
+			return err
+		}
+		if current.CertID == 0 || (changedCertificateID > 0 && changedCertificateID != current.CertID) {
+			return nil
+		}
+		certCtx, err := h.resolveWSSCertificateContextWithOptions(ctx, serverID, "", current.CertID)
+		if err != nil {
+			return err
+		}
+		leaf, _ := pem.Decode([]byte(certCtx.certificate.CertPEM))
+		if leaf != nil && fmt.Sprintf("%x", sha256.Sum256(leaf.Bytes)) == current.Fingerprint {
+			return nil
+		}
+		infos, err := h.fetchWSSInboundsStrict(ctx, serverID)
+		if err != nil {
+			return err
+		}
+		return h.applyPortableWSS(ctx, certCtx, certCtx.server.SiteType, certCtx.server.SiteValue, infos, false)
+	})
 }
 
 // extractWSSInbounds 从 agent inbounds 列表过滤出 VLESS/VMess/Trojan+WS 入站的 {path, port}。
