@@ -810,3 +810,135 @@ func TestGetRemoteServerDeleteImpactReportsOwnershipAndTask(t *testing.T) {
 		t.Fatalf("missing persisted deletion task: %+v", impact.DeletionTask)
 	}
 }
+
+func TestForceDeleteOfflineAndStuckOwnedRemoteServer(t *testing.T) {
+	requestForceDelete := func(t *testing.T, handler *XrayServerHandler, req RemoteServerDeleteRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/delete", bytes.NewReader(body))
+		response := httptest.NewRecorder()
+		handler.DeleteRemoteServer(response, request)
+		return response
+	}
+
+	t.Run("offline server", func(t *testing.T) {
+		var calls int
+		handler, repo, server := newAgentUninstallHandler(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }), nil)
+		if _, _, _, err := repo.MarkRemoteServerOfflineByID(context.Background(), server.ID); err != nil {
+			t.Fatal(err)
+		}
+		impactReq := httptest.NewRequest(http.MethodGet, "/api/admin/remote-servers/delete-impact?server_id="+strconv.FormatInt(server.ID, 10), nil)
+		impactResp := httptest.NewRecorder()
+		handler.GetRemoteServerDeleteImpact(impactResp, impactReq)
+		if impactResp.Code != http.StatusOK {
+			t.Fatalf("impact status=%d body=%s", impactResp.Code, impactResp.Body.String())
+		}
+		var impact RemoteServerDeleteImpactResponse
+		if err := json.NewDecoder(impactResp.Body).Decode(&impact); err != nil {
+			t.Fatal(err)
+		}
+		if impact.Blocker == nil || !impact.CanForceDelete {
+			t.Fatalf("expected offline blocker with CanForceDelete=true, got: %+v", impact)
+		}
+
+		// Standard uninstall must still fail closed on offline server without Force.
+		normalResp := requestRemoteServerDelete(t, handler, server.ID, true)
+		if normalResp.Code != http.StatusConflict {
+			t.Fatalf("expected 409 without force, got status=%d body=%s", normalResp.Code, normalResp.Body.String())
+		}
+		if _, err := repo.GetRemoteServer(context.Background(), server.ID); err != nil {
+			t.Fatalf("server missing after non-force delete: %v", err)
+		}
+
+		forceResp := requestForceDelete(t, handler, RemoteServerDeleteRequest{ID: server.ID, Force: true})
+		if forceResp.Code != http.StatusOK || calls != 0 {
+			t.Fatalf("force status=%d calls=%d body=%s", forceResp.Code, calls, forceResp.Body.String())
+		}
+		if _, err := repo.GetRemoteServer(context.Background(), server.ID); !errors.Is(err, storage.ErrRemoteServerNotFound) {
+			t.Fatalf("server still exists after force delete: %v", err)
+		}
+	})
+
+	t.Run("stuck dispatched task", func(t *testing.T) {
+		handler, repo, server := newAgentUninstallHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unreachable", http.StatusServiceUnavailable)
+		}), nil)
+		if _, _, _, err := repo.MarkRemoteServerOfflineByID(context.Background(), server.ID); err != nil {
+			t.Fatal(err)
+		}
+		tokenHash := strings.Repeat("a", 64)
+		if _, err := repo.CreateRemoteServerDeletionTask(context.Background(), server.ID, tokenHash, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkRemoteServerDeletionDispatched(context.Background(), server.ID, tokenHash, testCleanupID); err != nil {
+			t.Fatal(err)
+		}
+		impactReq := httptest.NewRequest(http.MethodGet, "/api/admin/remote-servers/delete-impact?server_id="+strconv.FormatInt(server.ID, 10), nil)
+		impactResp := httptest.NewRecorder()
+		handler.GetRemoteServerDeleteImpact(impactResp, impactReq)
+		var impact RemoteServerDeleteImpactResponse
+		if err := json.NewDecoder(impactResp.Body).Decode(&impact); err != nil {
+			t.Fatal(err)
+		}
+		if !impact.CanForceDelete {
+			t.Fatalf("expected CanForceDelete=true for stuck dispatched task, got: %+v", impact)
+		}
+
+		forceResp := requestForceDelete(t, handler, RemoteServerDeleteRequest{ID: server.ID, Force: true})
+		if forceResp.Code != http.StatusOK {
+			t.Fatalf("force status=%d body=%s", forceResp.Code, forceResp.Body.String())
+		}
+		if _, err := repo.GetRemoteServer(context.Background(), server.ID); !errors.Is(err, storage.ErrRemoteServerNotFound) {
+			t.Fatalf("server still exists after force delete: %v", err)
+		}
+		if _, err := repo.GetRemoteServerDeletionTask(context.Background(), server.ID); !errors.Is(err, storage.ErrRemoteServerDeletionTaskNotFound) {
+			t.Fatalf("deletion task remained after force delete: %v", err)
+		}
+	})
+
+	t.Run("respects forwarding conflict even with force", func(t *testing.T) {
+		handler, repo, server := newAgentUninstallHandler(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+		second := storage.RemoteServer{Name: "peer-force", Token: "peer-force-token", Status: storage.RemoteServerStatusConnected, IPAddress: "127.0.0.3", XrayMode: "embedded"}
+		if err := repo.CreateRemoteServer(context.Background(), &second); err != nil {
+			t.Fatal(err)
+		}
+		for _, serverID := range []int64{server.ID, second.ID} {
+			if _, err := repo.UpdateRemoteServerXrayStatus(context.Background(), serverID, true, "test"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := repo.CreateTunnelTemplate(context.Background(), storage.TunnelTemplate{
+			Name: "force-conflict", State: storage.TunnelStateActive, Network: storage.ForwardNetworkTCPUDP,
+			BillingMode: storage.ManagedBillingBoth, TrafficMultiplierMilli: 1000,
+			PortRangeStart: 41000, PortRangeEnd: 42000, CreatedBy: "admin",
+			Hops: []storage.TunnelTemplateHop{{ServerID: server.ID}, {ServerID: second.ID}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := repo.MarkRemoteServerOfflineByID(context.Background(), server.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		impactReq := httptest.NewRequest(http.MethodGet, "/api/admin/remote-servers/delete-impact?server_id="+strconv.FormatInt(server.ID, 10), nil)
+		impactResp := httptest.NewRecorder()
+		handler.GetRemoteServerDeleteImpact(impactResp, impactReq)
+		var impact RemoteServerDeleteImpactResponse
+		if err := json.NewDecoder(impactResp.Body).Decode(&impact); err != nil {
+			t.Fatal(err)
+		}
+		if impact.Blocker == nil || impact.CanForceDelete {
+			t.Fatalf("expected conflict blocker with CanForceDelete=false, got: %+v", impact)
+		}
+
+		forceResp := requestForceDelete(t, handler, RemoteServerDeleteRequest{ID: server.ID, Force: true})
+		if forceResp.Code != http.StatusConflict {
+			t.Fatalf("expected 409 for forwarding conflict even with force, got status=%d body=%s", forceResp.Code, forceResp.Body.String())
+		}
+		if _, err := repo.GetRemoteServer(context.Background(), server.ID); err != nil {
+			t.Fatalf("server deleted despite forwarding conflict: %v", err)
+		}
+	})
+}

@@ -186,6 +186,7 @@ type RemoteServersListResponse struct {
 type RemoteServerDeleteRequest struct {
 	ID             int64 `json:"id"`
 	UninstallAgent bool  `json:"uninstall_agent,omitempty"`
+	Force          bool  `json:"force,omitempty"`
 }
 
 type RemoteServerDeleteImpactServer struct {
@@ -199,12 +200,13 @@ type RemoteServerDeleteImpactServer struct {
 }
 
 type RemoteServerDeleteImpactResponse struct {
-	Success      bool                              `json:"success"`
-	Message      string                            `json:"message,omitempty"`
-	Server       RemoteServerDeleteImpactServer    `json:"server"`
-	Counts       storage.RemoteServerDeleteCounts  `json:"counts"`
-	Blocker      *string                           `json:"blocker"`
-	DeletionTask *storage.RemoteServerDeletionTask `json:"deletion_task,omitempty"`
+	Success        bool                              `json:"success"`
+	Message        string                            `json:"message,omitempty"`
+	Server         RemoteServerDeleteImpactServer    `json:"server"`
+	Counts         storage.RemoteServerDeleteCounts  `json:"counts"`
+	Blocker        *string                           `json:"blocker"`
+	CanForceDelete bool                              `json:"can_force_delete,omitempty"`
+	DeletionTask   *storage.RemoteServerDeletionTask `json:"deletion_task,omitempty"`
 }
 
 // RemoteServerUpdateRequest 表示更新远程服务器的请求
@@ -1247,6 +1249,13 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "面板纯探针记录已删除")
 		return
 	}
+	if req.Force {
+		// Servers that have expired and already been destroyed cannot answer remote
+		// uninstall commands or callbacks; allow explicit record-only deletion while
+		// still enforcing local dependency/installation checks inside deleteRemoteServerRecord.
+		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "已强制仅删除面板服务器记录（未卸载远端 Agent）")
+		return
+	}
 	if !req.UninstallAgent {
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusBadRequest, "删除自有服务器必须同时卸载远端 Agent")
 		return
@@ -1282,19 +1291,21 @@ func (h *XrayServerHandler) deleteRemoteServerRecord(w stdhttp.ResponseWriter, p
 	defer cancelCommit()
 	if err := h.repo.DeleteRemoteServer(commitCtx, serverID); err != nil {
 		msg := "删除服务器失败"
+		w.Header().Set("Content-Type", "application/json")
 		if errors.Is(err, storage.ErrRemoteServerNotFound) {
 			msg = "服务器不存在"
+			w.WriteHeader(stdhttp.StatusNotFound)
 		} else if errors.Is(err, storage.ErrRemoteInstallationActive) {
 			msg = "服务器正在安装，暂不能删除"
-			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(stdhttp.StatusConflict)
 		} else if errors.Is(err, storage.ErrForwardingConflict) {
-			msg = "服务器仍被转发模板或转发规则使用，请先移除相关配置"
-			w.Header().Set("Content-Type", "application/json")
+			msg = "服务器仍被转发模板、转发规则或端口分配使用，请先移除相关配置"
+			w.WriteHeader(stdhttp.StatusConflict)
+		} else {
+			msg = "服务器暂不能删除: " + err.Error()
 			w.WriteHeader(stdhttp.StatusConflict)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(RemoteServerResponse{
+		_ = json.NewEncoder(w).Encode(RemoteServerResponse{
 			Success: false,
 			Message: msg,
 		})
@@ -1359,7 +1370,9 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法确认服务器所有权")
 		return
 	}
+	localBlocked := false
 	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil {
+		localBlocked = true
 		message := "服务器暂不能安全删除: " + err.Error()
 		switch {
 		case errors.Is(err, storage.ErrForwardingConflict):
@@ -1373,20 +1386,25 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 	inProgress := response.DeletionTask != nil && response.DeletionTask.ExpiresAt.After(time.Now().UTC()) &&
 		(response.DeletionTask.Status == storage.RemoteServerDeletionDispatched ||
 			(response.DeletionTask.Status == storage.RemoteServerDeletionPending && response.DeletionTask.CleanupID != ""))
-	if server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned" && response.Blocker == nil && !confirmed && !inProgress {
-		if !response.Server.Online {
+	if server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned" && !localBlocked && !confirmed {
+		if inProgress {
+			response.CanForceDelete = true
+		} else if !response.Server.Online {
 			message := "Agent 当前不在线，无法确认并执行完整卸载"
 			response.Blocker = &message
+			response.CanForceDelete = true
 		} else {
 			capable, capabilityErr := h.agentSupportsSafeUninstall(ctx, serverID)
 			if capabilityErr != nil {
 				message := "无法确认 Agent 的安全卸载能力: " + capabilityErr.Error()
 				response.Blocker = &message
+				response.CanForceDelete = true
 			} else {
 				response.Server.AgentUninstallV2 = &capable
 				if !capable {
 					message := "Agent 版本或运行环境不支持安全卸载，请先升级 Agent"
 					response.Blocker = &message
+					response.CanForceDelete = true
 				}
 			}
 		}
