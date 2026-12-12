@@ -1376,7 +1376,7 @@ func (h *ForwardingHandler) HandleAdminForwards(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	items, err := h.repo.ListUserForwards(r.Context(), strings.TrimSpace(r.URL.Query().Get("username")))
+	items, err := h.repo.ListAdminForwards(r.Context(), strings.TrimSpace(r.URL.Query().Get("username")))
 	if err != nil {
 		writeForwardingError(w, err)
 		return
@@ -1446,8 +1446,14 @@ func (h *ForwardingHandler) handleForwardItem(w http.ResponseWriter, r *http.Req
 		err = h.suspendForward(r.Context(), f, actor)
 	case "resume", "retry":
 		err = h.resumeForward(r.Context(), f, actor)
-	case "delete", "force-cleanup":
+	case "delete":
 		err = h.deleteForward(r.Context(), f, actor)
+	case "force-cleanup":
+		if !admin {
+			writeJSONError(w, http.StatusForbidden, "only administrators can force-cleanup forwards")
+			return
+		}
+		err = h.ForceCleanupForward(r.Context(), f, actor)
 	default:
 		writeJSONError(w, http.StatusNotFound, "unknown forwarding action")
 		return
@@ -2405,6 +2411,17 @@ func (h *ForwardingHandler) resumeForwardLocked(ctx context.Context, f *storage.
 }
 
 func (h *ForwardingHandler) deleteForward(ctx context.Context, f *storage.UserForwardRule, actor string) error {
+	return h.deleteForwardWithMode(ctx, f, actor, false)
+}
+
+// ForceCleanupForward tears down reachable online hops best-effort, skips
+// unreachable or offline hops, and finalizes deletion so forwards referencing
+// destroyed servers do not remain wedged in cleanup_pending.
+func (h *ForwardingHandler) ForceCleanupForward(ctx context.Context, f *storage.UserForwardRule, actor string) error {
+	return h.deleteForwardWithMode(ctx, f, actor, true)
+}
+
+func (h *ForwardingHandler) deleteForwardWithMode(ctx context.Context, f *storage.UserForwardRule, actor string, force bool) error {
 	if f == nil {
 		return storage.ErrForwardingInvalid
 	}
@@ -2413,11 +2430,11 @@ func (h *ForwardingHandler) deleteForward(ctx context.Context, f *storage.UserFo
 		if err != nil {
 			return err
 		}
-		return h.deleteForwardLocked(leasedCtx, current, actor)
+		return h.deleteForwardLocked(leasedCtx, current, actor, force)
 	})
 }
 
-func (h *ForwardingHandler) deleteForwardLocked(ctx context.Context, f *storage.UserForwardRule, actor string) error {
+func (h *ForwardingHandler) deleteForwardLocked(ctx context.Context, f *storage.UserForwardRule, actor string, force bool) error {
 	// Capture the last counters while the Guard resource still exists. Metering
 	// failure must not strand remote resources, so cleanup remains fail-open.
 	_ = h.repo.SyncUserForwardUsage(ctx)
@@ -2434,10 +2451,24 @@ func (h *ForwardingHandler) deleteForwardLocked(ctx context.Context, f *storage.
 		return err
 	}
 	defer release()
-	if h.deployer == nil {
+	if !force && h.deployer == nil {
 		return errors.New("managed tunnel deployer is unavailable")
 	}
 	for i := 0; i < len(updated.Hops); i++ {
+		if force {
+			hop := updated.Hops[i]
+			srv, srvErr := h.repo.GetRemoteServer(leased, hop.ServerID)
+			if h.deployer != nil && srvErr == nil && srv != nil && srv.Status == storage.RemoteServerStatusConnected {
+				removeCtx, cancelRemove := context.WithTimeout(leased, 10*time.Second)
+				removeErr := h.deployer.Remove(removeCtx, hop.ServerID, hop.ResourceID, hop.Generation)
+				cancelRemove()
+				if removeErr != nil {
+					log.Printf("[Forwarding] force-cleanup skipped unreachable hop server=%d resource=%s: %v", hop.ServerID, hop.ResourceID, removeErr)
+				}
+			}
+			_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
+			continue
+		}
 		if err = h.deployer.Remove(leased, updated.Hops[i].ServerID, updated.Hops[i].ResourceID, updated.Hops[i].Generation); err != nil {
 			_ = h.repo.MarkUserForwardDeployment(ctx, updated.ID, storage.ForwardObservedCleanupPending, false, "cleanup_pending", err.Error())
 			return err
@@ -2445,7 +2476,16 @@ func (h *ForwardingHandler) deleteForwardLocked(ctx context.Context, f *storage.
 		_ = h.repo.MarkUserForwardHop(ctx, updated.Hops[i].ID, storage.ForwardObservedSuspended, true, "")
 	}
 	if h.limiterPusher != nil && len(updated.Hops) > 0 {
-		if err = h.limiterPusher.pushToServerCheckedLeased(leased, updated.Hops[0].ServerID); err != nil {
+		if force {
+			srv, srvErr := h.repo.GetRemoteServer(leased, updated.Hops[0].ServerID)
+			if srvErr == nil && srv != nil && srv.Status == storage.RemoteServerStatusConnected {
+				limiterCtx, cancelLimiter := context.WithTimeout(leased, 10*time.Second)
+				if pushErr := h.limiterPusher.pushToServerCheckedLeased(limiterCtx, updated.Hops[0].ServerID); pushErr != nil {
+					log.Printf("[Forwarding] force-cleanup skipped entry limiter sync server=%d: %v", updated.Hops[0].ServerID, pushErr)
+				}
+				cancelLimiter()
+			}
+		} else if err = h.limiterPusher.pushToServerCheckedLeased(leased, updated.Hops[0].ServerID); err != nil {
 			return fmt.Errorf("clear forwarding speed limiter: %w", err)
 		}
 	}

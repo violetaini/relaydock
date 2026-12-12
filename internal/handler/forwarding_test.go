@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1364,6 +1365,146 @@ func TestForwardingReconcileUserForwardsOnStatusChange(t *testing.T) {
 	}
 	if restored.ObservedState != storage.ForwardObservedActive {
 		t.Fatalf("expected forward restored to active, got %s", restored.ObservedState)
+	}
+}
+
+func TestAdminForwardsListsCleanupPendingAndForceCleanupsOfflineHop(t *testing.T) {
+	fixture := newForwardingHandlerFixture(t)
+	ctx := context.Background()
+
+	// Make hop server 1 offline and simulate a stuck cleanup_pending deletion.
+	offlineServerID := fixture.forward.Hops[1].ServerID
+	if _, _, _, err := fixture.repo.MarkRemoteServerOfflineByID(ctx, offlineServerID); err != nil {
+		t.Fatal(err)
+	}
+	fixture.deployer.failRemoveResource = fixture.forward.Hops[1].ResourceID
+	fixture.deployer.failRemoveOnce = true
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/admin/forwards/"+fixture.forward.PublicID, nil)
+	delReq.SetPathValue("id", fixture.forward.PublicID)
+	errResp := httptest.NewRecorder()
+	fixture.handler.HandleAdminForward(errResp, delReq)
+	if errResp.Code == http.StatusOK {
+		t.Fatalf("expected normal delete to fail while offline hop Remove fails, got 200")
+	}
+
+	// End-user list still hides desired_state=deleted forwards, while admin list exposes cleanup_pending.
+	userList, err := fixture.repo.ListUserForwards(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(userList) != 0 {
+		t.Fatalf("expected user forward list to hide deleted rule, got %d", len(userList))
+	}
+	adminListReq := httptest.NewRequest(http.MethodGet, "/api/admin/forwards", nil)
+	adminListResp := httptest.NewRecorder()
+	fixture.handler.HandleAdminForwards(adminListResp, adminListReq)
+	if adminListResp.Code != http.StatusOK {
+		t.Fatalf("admin forwards status=%d body=%s", adminListResp.Code, adminListResp.Body.String())
+	}
+	var listed struct {
+		Success  bool `json:"success"`
+		Forwards []struct {
+			ID            string `json:"id"`
+			ObservedState string `json:"observed_state"`
+		} `json:"forwards"`
+	}
+	if err := json.Unmarshal(adminListResp.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Forwards) != 1 || listed.Forwards[0].ObservedState != storage.ForwardObservedCleanupPending {
+		t.Fatalf("expected cleanup_pending forward in admin list, got %+v", listed.Forwards)
+	}
+
+	// Admin force-cleanup should remove online hop 0 via deployer, skip offline hop 1, and release ports.
+	beforeRemoveCalls := fixture.deployer.removeCalls
+	forceReq := httptest.NewRequest(http.MethodPost, "/api/admin/forwards/"+fixture.forward.PublicID+"/force-cleanup", bytes.NewReader([]byte(`{}`)))
+	forceReq.SetPathValue("id", fixture.forward.PublicID)
+	forceReq.SetPathValue("action", "force-cleanup")
+	forceResp := httptest.NewRecorder()
+	fixture.handler.HandleAdminForward(forceResp, forceReq)
+	if forceResp.Code != http.StatusOK {
+		t.Fatalf("force-cleanup status=%d body=%s", forceResp.Code, forceResp.Body.String())
+	}
+	if fixture.deployer.removeCalls != beforeRemoveCalls+1 {
+		t.Fatalf("expected exactly online entry hop Remove call (+1), before=%d after=%d", beforeRemoveCalls, fixture.deployer.removeCalls)
+	}
+	afterList, err := fixture.repo.ListAdminForwards(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterList) != 0 {
+		t.Fatalf("expected finalized forward out of admin active/cleanup_pending list, got %+v", afterList)
+	}
+}
+
+func TestCleanupForwardingConflictsAndForceDeleteOfflineServer(t *testing.T) {
+	fixture := newForwardingHandlerFixture(t)
+	ctx := context.Background()
+
+	// Take hop server 0 (entry) offline and wedge its forward rule in cleanup_pending.
+	deadServerID := fixture.forward.Hops[0].ServerID
+	if _, _, _, err := fixture.repo.MarkRemoteServerOfflineByID(ctx, deadServerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.repo.SetUserForwardDesired(ctx, fixture.forward.PublicID, "alice", storage.ForwardDesiredDeleted, storage.ForwardObservedCleanupPending, "none", "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	xrayHandler := NewXrayServerHandler(fixture.repo, nil, nil)
+	xrayHandler.SetForwardingHandler(fixture.handler)
+
+	// 1. Delete impact must list exact tunnel template, cleanup_pending forward, and port allocation, and offer cleanup.
+	impactReq := httptest.NewRequest(http.MethodGet, "/api/admin/remote-servers/delete-impact?server_id="+strconv.FormatInt(deadServerID, 10), nil)
+	impactResp := httptest.NewRecorder()
+	xrayHandler.GetRemoteServerDeleteImpact(impactResp, impactReq)
+	if impactResp.Code != http.StatusOK {
+		t.Fatalf("impact status=%d body=%s", impactResp.Code, impactResp.Body.String())
+	}
+	var impact RemoteServerDeleteImpactResponse
+	if err := json.NewDecoder(impactResp.Body).Decode(&impact); err != nil {
+		t.Fatal(err)
+	}
+	if impact.Blocker == nil || !impact.CanCleanupForwarding || impact.Conflicts == nil {
+		t.Fatalf("expected forwarding conflict with CanCleanupForwarding=true, got %+v", impact)
+	}
+	if len(impact.Conflicts.TunnelTemplates) != 1 || len(impact.Conflicts.Forwards) != 1 || impact.Conflicts.PortAllocations == 0 {
+		t.Fatalf("unexpected conflict details: %+v", impact.Conflicts)
+	}
+
+	// 2. Cleanup forwarding conflicts should remove online hop 1, finalize cleanup_pending forward, delete template, and release ports.
+	beforeRemove := fixture.deployer.removeCalls
+	cleanupBody, _ := json.Marshal(map[string]any{"id": deadServerID})
+	cleanupReq := httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/cleanup-forwarding", bytes.NewReader(cleanupBody))
+	cleanupResp := httptest.NewRecorder()
+	xrayHandler.CleanupRemoteServerForwardingConflicts(cleanupResp, cleanupReq)
+	if cleanupResp.Code != http.StatusOK {
+		t.Fatalf("cleanup status=%d body=%s", cleanupResp.Code, cleanupResp.Body.String())
+	}
+	if fixture.deployer.removeCalls != beforeRemove+1 {
+		t.Fatalf("expected online peer hop 1 Remove call (+1), before=%d after=%d", beforeRemove, fixture.deployer.removeCalls)
+	}
+
+	// 3. Delete impact after cleanup should allow force-deleting the offline server record cleanly.
+	impactReq2 := httptest.NewRequest(http.MethodGet, "/api/admin/remote-servers/delete-impact?server_id="+strconv.FormatInt(deadServerID, 10), nil)
+	impactResp2 := httptest.NewRecorder()
+	xrayHandler.GetRemoteServerDeleteImpact(impactResp2, impactReq2)
+	var impact2 RemoteServerDeleteImpactResponse
+	if err := json.NewDecoder(impactResp2.Body).Decode(&impact2); err != nil {
+		t.Fatal(err)
+	}
+	if !impact2.CanForceDelete || impact2.CanCleanupForwarding {
+		t.Fatalf("expected CanForceDelete=true and no forwarding blocker after cleanup, got %+v", impact2)
+	}
+
+	forceBody, _ := json.Marshal(RemoteServerDeleteRequest{ID: deadServerID, Force: true})
+	forceReq := httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/delete", bytes.NewReader(forceBody))
+	forceResp := httptest.NewRecorder()
+	xrayHandler.DeleteRemoteServer(forceResp, forceReq)
+	if forceResp.Code != http.StatusOK {
+		t.Fatalf("force delete status=%d body=%s", forceResp.Code, forceResp.Body.String())
+	}
+	if _, err := fixture.repo.GetRemoteServer(ctx, deadServerID); !errors.Is(err, storage.ErrRemoteServerNotFound) {
+		t.Fatalf("dead server remained after cleanup+force delete: %v", err)
 	}
 }
 

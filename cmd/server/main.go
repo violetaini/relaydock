@@ -544,6 +544,7 @@ func main() {
 	mux.Handle("/api/admin/remote-servers/update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServer)))
 	mux.Handle("/api/admin/remote-servers/reorder", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.ReorderRemoteServers)))
 	mux.Handle("/api/admin/remote-servers/delete-impact", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.GetRemoteServerDeleteImpact)))
+	mux.Handle("/api/admin/remote-servers/cleanup-forwarding", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CleanupRemoteServerForwardingConflicts)))
 	mux.Handle("/api/admin/remote-servers/delete", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.DeleteRemoteServer)))
 	mux.Handle("/api/admin/check-same-ip", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CheckSameIP)))
 
@@ -697,6 +698,7 @@ func main() {
 	forwardingHandler := handler.NewForwardingHandler(repo, handler.NewForwardingGuardDeployer(managedNodesHandler))
 	forwardingHandler.SetLimiterPusher(limiterPusher)
 	forwardingHandler.SetRemoteManage(remoteManageHandler)
+	xrayServerHandler.SetForwardingHandler(forwardingHandler)
 	remoteWSHandler.SetIPDriftCallback(forwardingHandler.ReconcileServerIPDrift)
 	xrayServerHandler.SetIPDriftCallback(forwardingHandler.ReconcileServerIPDrift)
 	forwardingReconcileCtx, stopForwardingReconciler := context.WithCancel(context.Background())

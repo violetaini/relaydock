@@ -14930,6 +14930,196 @@ func (r *TrafficRepository) ValidateRemoteServerDeletion(ctx context.Context, id
 	return err
 }
 
+type RemoteServerTunnelTemplateConflict struct {
+	ID       int64  `json:"id"`
+	PublicID string `json:"public_id"`
+	Name     string `json:"name"`
+}
+
+type RemoteServerForwardConflict struct {
+	ID            int64  `json:"id"`
+	PublicID      string `json:"public_id"`
+	Username      string `json:"username"`
+	Name          string `json:"name"`
+	DesiredState  string `json:"desired_state"`
+	ObservedState string `json:"observed_state"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+type RemoteServerDeletionConflicts struct {
+	TunnelTemplates        []RemoteServerTunnelTemplateConflict `json:"tunnel_templates,omitempty"`
+	Forwards               []RemoteServerForwardConflict        `json:"forwards,omitempty"`
+	PortAllocations        int64                                `json:"port_allocations,omitempty"`
+	Packages               []string                             `json:"packages,omitempty"`
+	TunnelTemplatePackages []string                             `json:"tunnel_template_packages,omitempty"`
+	DirectNodeGrants       int64                                `json:"direct_node_grants,omitempty"`
+	UserCreatedNodes       int64                                `json:"user_created_nodes,omitempty"`
+	DuplicateServerNames   bool                                 `json:"duplicate_server_names,omitempty"`
+}
+
+// GetRemoteServerDeletionConflicts reports the concrete templates, forward
+// rules, port allocations, packages, and grants blocking deletion of server id.
+func (r *TrafficRepository) GetRemoteServerDeletionConflicts(ctx context.Context, id int64) (*RemoteServerDeletionConflicts, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("traffic repository not initialized")
+	}
+	if id <= 0 {
+		return nil, errors.New("remote server id is required")
+	}
+	var name string
+	if err := r.db.QueryRowContext(ctx, `SELECT name FROM remote_servers WHERE id = ?`, id).Scan(&name); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrRemoteServerNotFound
+		}
+		return nil, err
+	}
+	conflicts := &RemoteServerDeletionConflicts{}
+
+	var sameNameCount int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM remote_servers WHERE name = ?`, name).Scan(&sameNameCount); err == nil && sameNameCount > 1 {
+		conflicts.DuplicateServerNames = true
+	}
+
+	tplRows, err := r.db.QueryContext(ctx, `SELECT DISTINCT tt.id, tt.public_id, tt.name
+FROM tunnel_template_hops th
+JOIN tunnel_templates tt ON tt.id = th.tunnel_id
+WHERE th.server_id = ?
+ORDER BY tt.id ASC`, id)
+	if err != nil {
+		return nil, fmt.Errorf("query tunnel template conflicts: %w", err)
+	}
+	for tplRows.Next() {
+		var item RemoteServerTunnelTemplateConflict
+		if scanErr := tplRows.Scan(&item.ID, &item.PublicID, &item.Name); scanErr != nil {
+			tplRows.Close()
+			return nil, scanErr
+		}
+		conflicts.TunnelTemplates = append(conflicts.TunnelTemplates, item)
+	}
+	if err := tplRows.Err(); err != nil {
+		tplRows.Close()
+		return nil, err
+	}
+	tplRows.Close()
+
+	fwdRows, err := r.db.QueryContext(ctx, `SELECT DISTINCT f.id, f.public_id, f.username, f.name, f.desired_state, f.observed_state, COALESCE(f.last_error_detail, '')
+FROM user_forward_hops fh
+JOIN user_forward_rules f ON f.id = fh.forward_id
+WHERE fh.server_id = ?
+ORDER BY f.id ASC`, id)
+	if err != nil {
+		return nil, fmt.Errorf("query forward rule conflicts: %w", err)
+	}
+	for fwdRows.Next() {
+		var item RemoteServerForwardConflict
+		if scanErr := fwdRows.Scan(&item.ID, &item.PublicID, &item.Username, &item.Name, &item.DesiredState, &item.ObservedState, &item.LastError); scanErr != nil {
+			fwdRows.Close()
+			return nil, scanErr
+		}
+		conflicts.Forwards = append(conflicts.Forwards, item)
+	}
+	if err := fwdRows.Err(); err != nil {
+		fwdRows.Close()
+		return nil, err
+	}
+	fwdRows.Close()
+
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_port_allocations WHERE server_id = ?`, id).Scan(&conflicts.PortAllocations); err != nil {
+		return nil, fmt.Errorf("count port allocation conflicts: %w", err)
+	}
+
+	pkgRows, err := r.db.QueryContext(ctx, `SELECT DISTINCT p.name FROM packages p
+WHERE EXISTS(
+    SELECT 1 FROM json_each(COALESCE(p.server_grants, '[]')) entry
+    WHERE CAST(json_extract(entry.value, '$.server_id') AS INTEGER)=?
+) OR EXISTS(
+    SELECT 1 FROM json_each(COALESCE(p.nodes, '[]')) entry
+    JOIN nodes n ON n.id = CAST(entry.value AS INTEGER)
+    WHERE COALESCE(n.original_server, '') = ?
+)
+ORDER BY p.id ASC`, id, name)
+	if err != nil {
+		return nil, fmt.Errorf("query package server conflicts: %w", err)
+	}
+	for pkgRows.Next() {
+		var pkgName string
+		if scanErr := pkgRows.Scan(&pkgName); scanErr != nil {
+			pkgRows.Close()
+			return nil, scanErr
+		}
+		conflicts.Packages = append(conflicts.Packages, pkgName)
+	}
+	if err := pkgRows.Err(); err != nil {
+		pkgRows.Close()
+		return nil, err
+	}
+	pkgRows.Close()
+
+	if len(conflicts.TunnelTemplates) > 0 {
+		tplPkgRows, err := r.db.QueryContext(ctx, `SELECT DISTINCT p.name FROM packages p
+WHERE EXISTS(
+    SELECT 1 FROM json_each(COALESCE(p.forwarding_grants, '[]')) entry
+    JOIN tunnel_template_hops th ON th.tunnel_id = CAST(json_extract(entry.value, '$.tunnel_id') AS INTEGER)
+    WHERE th.server_id = ?
+)
+ORDER BY p.id ASC`, id)
+		if err != nil {
+			return nil, fmt.Errorf("query forwarding package conflicts: %w", err)
+		}
+		for tplPkgRows.Next() {
+			var pkgName string
+			if scanErr := tplPkgRows.Scan(&pkgName); scanErr != nil {
+				tplPkgRows.Close()
+				return nil, scanErr
+			}
+			conflicts.TunnelTemplatePackages = append(conflicts.TunnelTemplatePackages, pkgName)
+		}
+		if err := tplPkgRows.Err(); err != nil {
+			tplPkgRows.Close()
+			return nil, err
+		}
+		tplPkgRows.Close()
+	}
+
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_node_grants g
+JOIN nodes n ON n.id = g.node_id
+LEFT JOIN user_inbound_access_sources s ON s.id = g.access_source_id
+WHERE COALESCE(n.original_server, '') = ? AND (
+    s.id IS NULL OR s.source_type != 'direct'
+    OR s.server_id != ? OR s.node_id != g.node_id OR s.source_id != g.id
+    OR s.desired_state != 'inactive' OR s.observed_state != 'inactive'
+    OR s.applied_generation != s.generation
+)`, name, id).Scan(&conflicts.DirectNodeGrants); err != nil {
+		return nil, fmt.Errorf("count direct node grant conflicts: %w", err)
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_managed_node_creations WHERE server_id = ?`, id).Scan(&conflicts.UserCreatedNodes); err != nil {
+		return nil, fmt.Errorf("count user-created node conflicts: %w", err)
+	}
+
+	return conflicts, nil
+}
+
+// ClearOrphanedServerPortAllocations removes stale port allocations on serverID
+// whose owning forward hop no longer exists.
+func (r *TrafficRepository) ClearOrphanedServerPortAllocations(ctx context.Context, serverID int64) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, errors.New("traffic repository not initialized")
+	}
+	if serverID <= 0 {
+		return 0, errors.New("remote server id is required")
+	}
+	r.managedNodeMu.Lock()
+	defer r.managedNodeMu.Unlock()
+	res, err := r.db.ExecContext(ctx, `DELETE FROM server_port_allocations
+WHERE server_id = ?
+  AND (owner_type != 'forward_hop' OR owner_id NOT IN (SELECT id FROM user_forward_hops))`, serverID)
+	if err != nil {
+		return 0, fmt.Errorf("clear orphaned server port allocations: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
 func (r *TrafficRepository) DeleteRemoteServer(ctx context.Context, id int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")

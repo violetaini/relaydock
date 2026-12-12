@@ -52,6 +52,7 @@ type XrayServerHandler struct {
 	crypto                   *CryptoConfig
 	capabilityManager        *capabilities.Manager
 	ddnsManager              *ddns.Manager
+	forwardingHandler        *ForwardingHandler
 	ipDriftCallback          func(ctx context.Context, serverID int64, newIP string) error
 	managementProbeMu        sync.Mutex
 	managementProbes         map[int64]time.Time
@@ -63,6 +64,10 @@ type XrayServerHandler struct {
 
 func (h *XrayServerHandler) SetWSHandler(ws *RemoteWSHandler) {
 	h.wsHandler = ws
+}
+
+func (h *XrayServerHandler) SetForwardingHandler(fh *ForwardingHandler) {
+	h.forwardingHandler = fh
 }
 
 func (h *XrayServerHandler) SetIPDriftCallback(cb func(ctx context.Context, serverID int64, newIP string) error) {
@@ -200,13 +205,15 @@ type RemoteServerDeleteImpactServer struct {
 }
 
 type RemoteServerDeleteImpactResponse struct {
-	Success        bool                              `json:"success"`
-	Message        string                            `json:"message,omitempty"`
-	Server         RemoteServerDeleteImpactServer    `json:"server"`
-	Counts         storage.RemoteServerDeleteCounts  `json:"counts"`
-	Blocker        *string                           `json:"blocker"`
-	CanForceDelete bool                              `json:"can_force_delete,omitempty"`
-	DeletionTask   *storage.RemoteServerDeletionTask `json:"deletion_task,omitempty"`
+	Success              bool                                   `json:"success"`
+	Message              string                                 `json:"message,omitempty"`
+	Server               RemoteServerDeleteImpactServer         `json:"server"`
+	Counts               storage.RemoteServerDeleteCounts       `json:"counts"`
+	Blocker              *string                                `json:"blocker"`
+	Conflicts            *storage.RemoteServerDeletionConflicts `json:"conflicts,omitempty"`
+	CanForceDelete       bool                                   `json:"can_force_delete,omitempty"`
+	CanCleanupForwarding bool                                   `json:"can_cleanup_forwarding,omitempty"`
+	DeletionTask         *storage.RemoteServerDeletionTask      `json:"deletion_task,omitempty"`
 }
 
 // RemoteServerUpdateRequest 表示更新远程服务器的请求
@@ -1370,22 +1377,33 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法确认服务器所有权")
 		return
 	}
-	localBlocked := false
-	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil {
-		localBlocked = true
-		message := "服务器暂不能安全删除: " + err.Error()
-		switch {
-		case errors.Is(err, storage.ErrForwardingConflict):
-			message = "服务器仍被转发模板、转发规则或端口分配使用，请先移除相关配置"
-		case errors.Is(err, storage.ErrRemoteInstallationActive):
-			message = "服务器正在安装，暂不能删除"
-		}
-		response.Blocker = &message
-	}
 	confirmed := response.DeletionTask != nil && response.DeletionTask.Status == storage.RemoteServerDeletionAgentUninstalled
 	inProgress := response.DeletionTask != nil && response.DeletionTask.ExpiresAt.After(time.Now().UTC()) &&
 		(response.DeletionTask.Status == storage.RemoteServerDeletionDispatched ||
 			(response.DeletionTask.Status == storage.RemoteServerDeletionPending && response.DeletionTask.CleanupID != ""))
+	localBlocked := false
+	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil {
+		localBlocked = true
+		conflicts, conflictErr := h.repo.GetRemoteServerDeletionConflicts(ctx, serverID)
+		if conflictErr == nil && conflicts != nil {
+			response.Conflicts = conflicts
+		}
+		message := "服务器暂不能安全删除: " + err.Error()
+		switch {
+		case errors.Is(err, storage.ErrForwardingConflict):
+			message = formatForwardingConflictBlocker(conflicts)
+			if server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned" && (!response.Server.Online || inProgress) {
+				response.CanCleanupForwarding = true
+			}
+		case errors.Is(err, storage.ErrRemoteInstallationActive):
+			message = "服务器正在安装，暂不能删除"
+		default:
+			if conflicts != nil && len(conflicts.Packages) > 0 {
+				message = fmt.Sprintf("服务器仍被以下套餐引用：%s，请先在套餐管理中移除", strings.Join(conflicts.Packages, "、"))
+			}
+		}
+		response.Blocker = &message
+	}
 	if server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned" && !localBlocked && !confirmed {
 		if inProgress {
 			response.CanForceDelete = true
@@ -1411,6 +1429,145 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func formatForwardingConflictBlocker(conflicts *storage.RemoteServerDeletionConflicts) string {
+	if conflicts == nil {
+		return "服务器仍被转发模板、转发规则或端口分配使用，请先移除相关配置"
+	}
+	var parts []string
+	if len(conflicts.TunnelTemplates) > 0 {
+		names := make([]string, 0, len(conflicts.TunnelTemplates))
+		for i, item := range conflicts.TunnelTemplates {
+			if i >= 3 {
+				names = append(names, fmt.Sprintf("等共 %d 个", len(conflicts.TunnelTemplates)))
+				break
+			}
+			names = append(names, item.Name)
+		}
+		parts = append(parts, "转发模板（"+strings.Join(names, "、")+"）")
+	}
+	if len(conflicts.Forwards) > 0 {
+		names := make([]string, 0, len(conflicts.Forwards))
+		for i, item := range conflicts.Forwards {
+			if i >= 3 {
+				names = append(names, fmt.Sprintf("等共 %d 条", len(conflicts.Forwards)))
+				break
+			}
+			label := item.Name
+			if item.Username != "" {
+				label = item.Username + "/" + label
+			}
+			if item.DesiredState == storage.ForwardDesiredDeleted || item.ObservedState == storage.ForwardObservedCleanupPending {
+				label += "（等待清理）"
+			}
+			names = append(names, label)
+		}
+		parts = append(parts, "用户转发（"+strings.Join(names, "、")+"）")
+	}
+	if conflicts.PortAllocations > 0 {
+		parts = append(parts, fmt.Sprintf("端口分配 %d 条", conflicts.PortAllocations))
+	}
+	if len(conflicts.TunnelTemplatePackages) > 0 {
+		parts = append(parts, "关联套餐（"+strings.Join(conflicts.TunnelTemplatePackages, "、")+"）")
+	}
+	if len(parts) == 0 {
+		return "服务器仍被转发模板、转发规则或端口分配使用，请先移除相关配置"
+	}
+	return "服务器仍被以下转发配置占用：" + strings.Join(parts, "、") + "，请先移除相关配置"
+}
+
+// CleanupRemoteServerForwardingConflicts clears forwarding rules (tearing down
+// any reachable peer hops cleanly via Guard), orphaned port allocations, and
+// unused tunnel templates referencing a server so offline/destroyed hosts can
+// proceed to record deletion.
+func (h *XrayServerHandler) CleanupRemoteServerForwardingConflicts(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	if r.Method != stdhttp.MethodPost {
+		stdhttp.Error(w, "Method not allowed", stdhttp.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID <= 0 {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusBadRequest, "无效的服务器ID")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	if _, err := h.repo.GetRemoteServer(ctx, req.ID); err != nil {
+		if errors.Is(err, storage.ErrRemoteServerNotFound) {
+			writeRemoteServerDeleteFailure(w, stdhttp.StatusNotFound, "服务器不存在")
+			return
+		}
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "读取服务器失败")
+		return
+	}
+	if _, fedErr := h.repo.GetFederatedServer(ctx, req.ID); fedErr == nil {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, "共享服务器不能清理拥有方转发配置")
+		return
+	} else if !errors.Is(fedErr, storage.ErrFederatedServerNotFound) {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法确认服务器所有权")
+		return
+	}
+	if active, err := h.repo.IsRemoteServerInstallationActive(ctx, req.ID); err != nil {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法确认服务器安装状态")
+		return
+	} else if active {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, "服务器正在安装，暂不能清理转发配置")
+		return
+	}
+
+	conflicts, err := h.repo.GetRemoteServerDeletionConflicts(ctx, req.ID)
+	if err != nil {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "统计转发占用失败: "+err.Error())
+		return
+	}
+	actor := managedActor(r)
+	if len(conflicts.Forwards) > 0 {
+		if h.forwardingHandler == nil {
+			writeRemoteServerDeleteFailure(w, stdhttp.StatusServiceUnavailable, "转发管理处理器不可用")
+			return
+		}
+		for _, fwdRef := range conflicts.Forwards {
+			rule, getErr := h.repo.GetUserForward(ctx, fwdRef.PublicID, fwdRef.Username)
+			if errors.Is(getErr, storage.ErrUserForwardNotFound) {
+				continue
+			}
+			if getErr != nil {
+				writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "读取转发规则失败: "+getErr.Error())
+				return
+			}
+			if cleanErr := h.forwardingHandler.ForceCleanupForward(ctx, rule, actor); cleanErr != nil {
+				writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, "强制清理用户转发失败: "+cleanErr.Error())
+				return
+			}
+		}
+	}
+	if _, clearErr := h.repo.ClearOrphanedServerPortAllocations(ctx, req.ID); clearErr != nil {
+		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "清理端口占用失败: "+clearErr.Error())
+		return
+	}
+	for _, tpl := range conflicts.TunnelTemplates {
+		if delErr := h.repo.DeleteTunnelTemplate(ctx, tpl.PublicID, actor); delErr != nil && !errors.Is(delErr, storage.ErrTunnelTemplateNotFound) {
+			if errors.Is(delErr, storage.ErrForwardingConflict) {
+				latest, _ := h.repo.GetRemoteServerDeletionConflicts(ctx, req.ID)
+				if latest != nil && len(latest.TunnelTemplatePackages) > 0 {
+					writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, fmt.Sprintf("转发模板「%s」仍被套餐（%s）引用，请先在套餐中移除该转发授权", tpl.Name, strings.Join(latest.TunnelTemplatePackages, "、")))
+					return
+				}
+				writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, fmt.Sprintf("转发模板「%s」仍有关联授权或规则引用，无法自动移除", tpl.Name))
+				return
+			}
+			writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "删除关联转发模板失败: "+delErr.Error())
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(RemoteServerResponse{
+		Success: true,
+		Message: "已清理该服务器的关联转发配置，可继续强制删除面板记录",
+	})
 }
 
 type remoteRemovalAcknowledgement struct {

@@ -2065,14 +2065,8 @@ func (r *TrafficRepository) GetUserForwardByID(ctx context.Context, id int64) (*
 	}
 	return &f, nil
 }
-func (r *TrafficRepository) ListUserForwards(ctx context.Context, username string) ([]UserForwardRule, error) {
-	q := selectUserForward + ` WHERE desired_state!='deleted'`
-	args := []any{}
-	if strings.TrimSpace(username) != "" {
-		q += ` AND username=?`
-		args = append(args, strings.TrimSpace(username))
-	}
-	q += ` ORDER BY id DESC`
+func (r *TrafficRepository) listUserForwardsWhere(ctx context.Context, where string, args ...any) ([]UserForwardRule, error) {
+	q := selectUserForward + ` WHERE ` + where + ` ORDER BY id DESC`
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -2092,6 +2086,29 @@ func (r *TrafficRepository) ListUserForwards(ctx context.Context, username strin
 		}
 	}
 	return out, rows.Err()
+}
+
+func (r *TrafficRepository) ListUserForwards(ctx context.Context, username string) ([]UserForwardRule, error) {
+	where := `desired_state!='deleted'`
+	args := []any{}
+	if strings.TrimSpace(username) != "" {
+		where += ` AND username=?`
+		args = append(args, strings.TrimSpace(username))
+	}
+	return r.listUserForwardsWhere(ctx, where, args...)
+}
+
+// ListAdminForwards returns all non-deleted forwards plus any forwards stuck in
+// cleanup_pending so administrators can inspect and force-cleanup rules whose
+// hop server went offline permanently.
+func (r *TrafficRepository) ListAdminForwards(ctx context.Context, username string) ([]UserForwardRule, error) {
+	where := `(desired_state!='deleted' OR observed_state='cleanup_pending')`
+	args := []any{}
+	if strings.TrimSpace(username) != "" {
+		where += ` AND username=?`
+		args = append(args, strings.TrimSpace(username))
+	}
+	return r.listUserForwardsWhere(ctx, where, args...)
 }
 
 func (r *TrafficRepository) ListForwardReconcileCandidates(ctx context.Context) ([]UserForwardRule, error) {
