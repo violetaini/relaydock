@@ -14906,31 +14906,6 @@ func validateRemoteServerDeletion(ctx context.Context, querier remoteServerDelet
 		return "", ErrForwardingConflict
 	}
 
-	// Package templates are durable references, even when no user currently
-	// has the package. Reject them in the common preflight so an owned-server
-	// uninstall never reaches the Agent before discovering the conflict.
-	var packageServerRefs int
-	if err := querier.QueryRowContext(ctx, `SELECT COUNT(*) FROM packages
-WHERE EXISTS(SELECT 1 FROM json_each(COALESCE(server_grants, '[]')) entry
-WHERE CAST(json_extract(entry.value, '$.server_id') AS INTEGER)=?)`, id).Scan(&packageServerRefs); err != nil {
-		return "", fmt.Errorf("check package server references: %w", err)
-	}
-	if packageServerRefs > 0 {
-		return "", fmt.Errorf("remote server is referenced by %d package templates", packageServerRefs)
-	}
-	var packageNodeRefs int
-	if err := querier.QueryRowContext(ctx, `SELECT COUNT(*) FROM packages p
-WHERE EXISTS(
-    SELECT 1 FROM json_each(COALESCE(p.nodes, '[]')) entry
-    JOIN nodes n ON n.id = CAST(entry.value AS INTEGER)
-    WHERE COALESCE(n.original_server, '') = ?
-)`, name).Scan(&packageNodeRefs); err != nil {
-		return "", fmt.Errorf("check package node references: %w", err)
-	}
-	if packageNodeRefs > 0 {
-		return "", fmt.Errorf("remote server nodes are referenced by %d package templates", packageNodeRefs)
-	}
-
 	// An inactive direct grant is deletable only after remote reconciliation
 	// has confirmed the same generation inactive. Missing or mismatched source
 	// rows fail closed rather than being silently discarded.
@@ -14972,6 +14947,15 @@ WHERE EXISTS(
 	}
 	if userCreatedNodes != 0 {
 		return "", errors.New("remote server has user-created nodes; revoke their server grants first")
+	}
+	// Check templates last. Explicit permanent removal can detach these
+	// references, but must never mask a different deletion constraint.
+	var referenced bool
+	if err := querier.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packages p WHERE `+serverPackageReferenceSQL+`)`, id, name).Scan(&referenced); err != nil {
+		return "", fmt.Errorf("check package references: %w", err)
+	}
+	if referenced {
+		return name, ErrRemoteServerPackageReference
 	}
 	return name, nil
 }
@@ -15096,14 +15080,7 @@ ORDER BY f.id ASC`, id)
 	}
 
 	pkgRows, err := r.db.QueryContext(ctx, `SELECT DISTINCT p.name FROM packages p
-WHERE EXISTS(
-    SELECT 1 FROM json_each(COALESCE(p.server_grants, '[]')) entry
-    WHERE CAST(json_extract(entry.value, '$.server_id') AS INTEGER)=?
-) OR EXISTS(
-    SELECT 1 FROM json_each(COALESCE(p.nodes, '[]')) entry
-    JOIN nodes n ON n.id = CAST(entry.value AS INTEGER)
-    WHERE COALESCE(n.original_server, '') = ?
-)
+WHERE `+serverPackageReferenceSQL+`
 ORDER BY p.id ASC`, id, name)
 	if err != nil {
 		return nil, fmt.Errorf("query package server conflicts: %w", err)
@@ -15188,10 +15165,24 @@ WHERE server_id = ?
 }
 
 func (r *TrafficRepository) DeleteRemoteServer(ctx context.Context, id int64) error {
-	return r.deleteRemoteServerByID(ctx, id, false)
+	return r.deleteRemoteServerByID(ctx, id, deleteActiveServer)
 }
 
-func (r *TrafficRepository) deleteRemoteServerByID(ctx context.Context, id int64, allowRecycled bool) error {
+type remoteServerDeleteMode int
+
+const (
+	deleteActiveServer remoteServerDeleteMode = iota
+	deleteRecycledServer
+	deleteAndDetachPackages
+)
+
+// DeleteRemoteServerAndDetachPackages is reserved for an administrator's
+// explicit permanent deletion. Other callers retain strict dependency checks.
+func (r *TrafficRepository) DeleteRemoteServerAndDetachPackages(ctx context.Context, id int64) error {
+	return r.deleteRemoteServerByID(ctx, id, deleteAndDetachPackages)
+}
+
+func (r *TrafficRepository) deleteRemoteServerByID(ctx context.Context, id int64, mode remoteServerDeleteMode) error {
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
@@ -15215,7 +15206,13 @@ func (r *TrafficRepository) deleteRemoteServerByID(ctx context.Context, id int64
 	// Re-check inside the delete transaction. A compound remote-uninstall flow
 	// runs the same validation before touching the Agent, but the final database
 	// mutation must remain independently safe for every caller.
-	name, err := validateRemoteServerDeletion(ctx, tx, id, allowRecycled)
+	name, err := validateRemoteServerDeletion(ctx, tx, id, mode == deleteRecycledServer)
+	if mode == deleteAndDetachPackages && errors.Is(err, ErrRemoteServerPackageReference) {
+		if err := detachServerPackages(ctx, tx, id, name); err != nil {
+			return err
+		}
+		name, err = validateRemoteServerDeletion(ctx, tx, id, false)
+	}
 	if err != nil {
 		return err
 	}

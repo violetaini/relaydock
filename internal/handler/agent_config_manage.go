@@ -1260,7 +1260,7 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	if federatedErr == nil {
 		// A shared server is only a local subscription to another panel's
 		// resource. Its owner remains solely responsible for the remote Agent.
-		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "共享服务器接入关系及本地关联数据已删除")
+		h.deleteRemoteServerRecord(w, r.Context(), req.ID, false, "共享服务器接入关系及本地关联数据已删除")
 		return
 	}
 	if !errors.Is(federatedErr, storage.ErrFederatedServerNotFound) {
@@ -1268,7 +1268,7 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		return
 	}
 	if server.XrayMode == storage.XrayModeProbe {
-		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "面板纯探针记录已删除")
+		h.deleteRemoteServerRecord(w, r.Context(), req.ID, false, "面板纯探针记录已删除")
 		return
 	}
 	if req.Force {
@@ -1281,7 +1281,7 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 				return
 			}
 		}
-		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "已强制彻底删除面板服务器记录（未卸载远端 Agent）")
+		h.deleteRemoteServerRecord(w, r.Context(), req.ID, req.Permanent, "已强制彻底删除面板服务器记录（未卸载远端 Agent）")
 		return
 	}
 	if !req.UninstallAgent {
@@ -1291,7 +1291,14 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	h.uninstallAgentAndDeleteRemoteServer(w, r, req.ID, req.Permanent)
 }
 
-func (h *XrayServerHandler) deleteRemoteServerRecord(w stdhttp.ResponseWriter, parent context.Context, serverID int64, successMessage string) {
+func (h *XrayServerHandler) removeServerRecord(ctx context.Context, serverID int64, permanent bool) error {
+	if permanent {
+		return h.repo.DeleteRemoteServerAndDetachPackages(ctx, serverID)
+	}
+	return h.repo.DeleteRemoteServer(ctx, serverID)
+}
+
+func (h *XrayServerHandler) deleteRemoteServerRecord(w stdhttp.ResponseWriter, parent context.Context, serverID int64, permanent bool, successMessage string) {
 	leasedCtx, release, err := h.acquireRemoteServerExclusiveLease(parent, serverID)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -1317,7 +1324,7 @@ func (h *XrayServerHandler) deleteRemoteServerRecord(w stdhttp.ResponseWriter, p
 	defer release()
 	commitCtx, cancelCommit := context.WithTimeout(leasedCtx, remoteServerDeleteCommitTimeout)
 	defer cancelCommit()
-	if err := h.repo.DeleteRemoteServer(commitCtx, serverID); err != nil {
+	if err := h.removeServerRecord(commitCtx, serverID, permanent); err != nil {
 		msg := "删除服务器失败"
 		w.Header().Set("Content-Type", "application/json")
 		if errors.Is(err, storage.ErrRemoteServerNotFound) {
@@ -1402,6 +1409,8 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 	inProgress := response.DeletionTask != nil && response.DeletionTask.ExpiresAt.After(time.Now().UTC()) &&
 		(response.DeletionTask.Status == storage.RemoteServerDeletionDispatched ||
 			(response.DeletionTask.Status == storage.RemoteServerDeletionPending && response.DeletionTask.CleanupID != ""))
+	owned := server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned"
+	permanent := owned && r.URL.Query().Get("permanent") == "true"
 	localBlocked := false
 	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil {
 		localBlocked = true
@@ -1418,14 +1427,22 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 			}
 		case errors.Is(err, storage.ErrRemoteInstallationActive):
 			message = "服务器正在安装，暂不能删除"
-		default:
-			if conflicts != nil && len(conflicts.Packages) > 0 {
-				message = fmt.Sprintf("服务器仍被以下套餐引用：%s，请先在套餐管理中移除", strings.Join(conflicts.Packages, "、"))
+		case errors.Is(err, storage.ErrRemoteServerPackageReference):
+			if conflictErr != nil || conflicts == nil || len(conflicts.Packages) == 0 {
+				writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, "无法核对套餐引用，请重新核对删除范围")
+				return
+			}
+			localBlocked = !permanent
+			message = "请先在套餐管理中解除关联。"
+			if owned {
+				message = "移入回收站前需先解除套餐关联。勾选「直接彻底删除」可在删除时自动解绑。"
 			}
 		}
-		response.Blocker = &message
+		if localBlocked {
+			response.Blocker = &message
+		}
 	}
-	if server.XrayMode != storage.XrayModeProbe && response.Server.Ownership == "owned" && !localBlocked && !confirmed {
+	if owned && !localBlocked && !confirmed {
 		if inProgress {
 			response.CanForceDelete = true
 		} else if !response.Server.Online {
@@ -1660,7 +1677,7 @@ func (p *agentUninstallPending) accept(callback agentUninstallCallback) error {
 	return nil
 }
 
-func (h *XrayServerHandler) registerAgentUninstall(serverID int64) (string, *agentUninstallPending, error) {
+func (h *XrayServerHandler) registerAgentUninstall(serverID int64, permanent bool) (string, *agentUninstallPending, error) {
 	if serverID <= 0 || h.repo == nil {
 		return "", nil, errors.New("server id is required")
 	}
@@ -1685,7 +1702,7 @@ func (h *XrayServerHandler) registerAgentUninstall(serverID int64) (string, *age
 			continue
 		}
 		expiresAt := time.Now().UTC().Add(agentUninstallCallbackWaitTimeout + 3*time.Minute)
-		if _, err := h.repo.CreateRemoteServerDeletionTask(context.Background(), serverID, tokenHash, expiresAt); err != nil {
+		if _, err := h.repo.CreateRemoteServerDeletionTaskWithMode(context.Background(), serverID, tokenHash, expiresAt, permanent); err != nil {
 			return "", nil, err
 		}
 		h.agentUninstallMu.Lock()
@@ -1838,7 +1855,7 @@ func (h *XrayServerHandler) finalizeConfirmedRemoteServerDeletion(serverID int64
 	}
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteServerDeleteCommitTimeout)
 	defer cancel()
-	if retentionDays := h.repo.GetServerRecycleRetentionDays(deleteCtx); retentionDays > 0 {
+	if retentionDays := h.repo.GetServerRecycleRetentionDays(deleteCtx); !task.Permanent && retentionDays > 0 {
 		if _, err := h.repo.RecycleRemoteServer(deleteCtx, serverID, "已卸载远端 Agent", retentionDays); err != nil {
 			if !errors.Is(err, storage.ErrRemoteServerNotFound) {
 				_ = h.repo.SetRemoteServerDeletionTaskError(context.Background(), serverID, "Agent 已卸载，等待移入回收站: "+err.Error())
@@ -1849,7 +1866,7 @@ func (h *XrayServerHandler) finalizeConfirmedRemoteServerDeletion(serverID int64
 		h.invalidateDeletedRemoteServer(serverID)
 		return
 	}
-	if err := h.repo.DeleteRemoteServer(deleteCtx, serverID); err != nil {
+	if err := h.removeServerRecord(deleteCtx, serverID, task.Permanent); err != nil {
 		if !errors.Is(err, storage.ErrRemoteServerNotFound) {
 			_ = h.repo.SetRemoteServerDeletionTaskError(context.Background(), serverID, "Agent 已卸载，等待删除面板记录: "+err.Error())
 			log.Printf("[Agent Uninstall] server %d cleanup confirmed but panel deletion failed: %v", serverID, err)
@@ -1882,7 +1899,7 @@ func (h *XrayServerHandler) deleteConfirmedRemoteServer(w stdhttp.ResponseWriter
 			return
 		}
 	}
-	if err := h.repo.DeleteRemoteServer(deleteCtx, serverID); err != nil {
+	if err := h.removeServerRecord(deleteCtx, serverID, permanent); err != nil {
 		writeRemoteServerDeleteFailureWithStatus(w, stdhttp.StatusInternalServerError,
 			"远端 Agent 已完成清理，但删除面板记录失败，记录已保留: "+err.Error(),
 			storage.RemoteServerDeletionAgentUninstalled)
@@ -1899,7 +1916,7 @@ func writeRemoteServerDeleteFailureWithStatus(w stdhttp.ResponseWriter, status i
 	_ = json.NewEncoder(w).Encode(RemoteServerResponse{Success: false, Message: message, DeletionStatus: deletionStatus})
 }
 
-func (h *XrayServerHandler) waitForPersistedRemoteServerDeletion(w stdhttp.ResponseWriter, ctx context.Context, serverID int64, expiresAt time.Time) {
+func (h *XrayServerHandler) waitForPersistedRemoteServerDeletion(w stdhttp.ResponseWriter, ctx context.Context, serverID int64, expiresAt time.Time, permanent bool) {
 	timeout := h.agentUninstallTimeout
 	if timeout <= 0 {
 		timeout = agentUninstallCallbackWaitTimeout
@@ -1934,7 +1951,7 @@ func (h *XrayServerHandler) waitForPersistedRemoteServerDeletion(w stdhttp.Respo
 		}
 		switch task.Status {
 		case storage.RemoteServerDeletionAgentUninstalled:
-			h.deleteConfirmedRemoteServer(w, ctx, serverID, false)
+			h.deleteConfirmedRemoteServer(w, ctx, serverID, permanent)
 			return
 		case storage.RemoteServerDeletionFailed:
 			message := strings.TrimSpace(task.LastError)
@@ -1997,7 +2014,7 @@ func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.Respon
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法确认服务器所有权")
 		return
 	}
-	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil {
+	if err := h.repo.ValidateRemoteServerDeletion(ctx, serverID); err != nil && !(permanent && errors.Is(err, storage.ErrRemoteServerPackageReference)) {
 		switch {
 		case errors.Is(err, storage.ErrForwardingConflict):
 			writeRemoteServerDeleteFailure(w, stdhttp.StatusConflict, "服务器仍被转发模板、转发规则或端口分配使用，请先移除相关配置")
@@ -2026,12 +2043,12 @@ func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.Respon
 					return
 				}
 			} else if task.ExpiresAt.After(time.Now().UTC()) {
-				h.waitForPersistedRemoteServerDeletion(w, ctx, serverID, task.ExpiresAt)
+				h.waitForPersistedRemoteServerDeletion(w, ctx, serverID, task.ExpiresAt, permanent)
 				return
 			}
 		case storage.RemoteServerDeletionDispatched:
 			if task.ExpiresAt.After(time.Now().UTC()) {
-				h.waitForPersistedRemoteServerDeletion(w, ctx, serverID, task.ExpiresAt)
+				h.waitForPersistedRemoteServerDeletion(w, ctx, serverID, task.ExpiresAt, permanent)
 				return
 			}
 		}
@@ -2089,7 +2106,7 @@ func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.Respon
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusServiceUnavailable, "无法生成 Agent 卸载回调地址，服务器记录已保留: "+masterURLErr.Error())
 		return
 	}
-	callbackToken, pending, registerErr := h.registerAgentUninstall(serverID)
+	callbackToken, pending, registerErr := h.registerAgentUninstall(serverID, permanent)
 	if registerErr != nil {
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusInternalServerError, "无法创建 Agent 卸载回调，服务器记录已保留")
 		return

@@ -714,7 +714,7 @@ func deleteServerRelatedRowsTx(ctx context.Context, tx *sql.Tx, serverID int64, 
 
 // PurgeRecycledRemoteServer permanently deletes a server currently in the recycle bin.
 func (r *TrafficRepository) PurgeRecycledRemoteServer(ctx context.Context, id int64) error {
-	return r.deleteRemoteServerByID(ctx, id, true)
+	return r.deleteRemoteServerByID(ctx, id, deleteRecycledServer)
 }
 
 // PurgeExpiredRecycledServers permanently deletes all recycled servers whose

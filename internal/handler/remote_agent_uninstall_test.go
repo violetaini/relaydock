@@ -361,7 +361,7 @@ func TestAgentUninstallCallbackRejectsInvalidCredentialMismatchAndReplay(t *test
 	if handler.agentUninstallTimeout < 420*time.Second {
 		t.Fatalf("callback timeout=%s does not cover the Agent's 360s hard cleanup bound", handler.agentUninstallTimeout)
 	}
-	token, pending, err := handler.registerAgentUninstall(17)
+	token, pending, err := handler.registerAgentUninstall(17, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,7 +686,7 @@ func TestLegacyAgentUninstallStreamIsGone(t *testing.T) {
 func TestAgentUninstallCallbackSurvivesPanelRestartAndFinalizesDeletion(t *testing.T) {
 	repo, server := newRemoteInstallationHandlerRepo(t, 23889)
 	first := NewXrayServerHandler(repo, nil, nil)
-	token, pending, err := first.registerAgentUninstall(server.ID)
+	token, pending, err := first.registerAgentUninstall(server.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +723,7 @@ func TestAgentUninstallCallbackSurvivesPanelRestartAndFinalizesDeletion(t *testi
 func TestDeleteRemoteServerRetrySkipsAgentAfterPersistedSuccess(t *testing.T) {
 	repo, server := newRemoteInstallationHandlerRepo(t, 23889)
 	handler := NewXrayServerHandler(repo, nil, nil)
-	token, pending, err := handler.registerAgentUninstall(server.ID)
+	token, pending, err := handler.registerAgentUninstall(server.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

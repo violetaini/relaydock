@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS remote_server_deletion_tasks (
     token_hash TEXT NOT NULL UNIQUE,
     cleanup_id TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK(status IN ('pending', 'dispatched', 'agent_uninstalled', 'failed')),
+    permanent INTEGER NOT NULL DEFAULT 0,
     callback_consumed INTEGER NOT NULL DEFAULT 0 CHECK(callback_consumed IN (0, 1)),
     expires_at TIMESTAMP NOT NULL,
     last_error TEXT NOT NULL DEFAULT '',
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_deletion_status
 
 type RemoteServerDeletionTask struct {
 	ServerID         int64      `json:"server_id"`
+	Permanent        bool       `json:"permanent,omitempty"`
 	TokenHash        string     `json:"-"`
 	CleanupID        string     `json:"-"`
 	Status           string     `json:"status"`
@@ -98,7 +100,7 @@ func (r *TrafficRepository) migrateRemoteServerDeletionTasks() error {
 	if _, err := r.db.Exec(remoteServerDeletionSchema); err != nil {
 		return fmt.Errorf("migrate remote server deletion tasks: %w", err)
 	}
-	return nil
+	return r.ensureTableColumn("remote_server_deletion_tasks", "permanent", "INTEGER NOT NULL DEFAULT 0")
 }
 
 func scanRemoteServerDeletionTask(scanner interface{ Scan(...any) error }) (*RemoteServerDeletionTask, error) {
@@ -107,7 +109,7 @@ func scanRemoteServerDeletionTask(scanner interface{ Scan(...any) error }) (*Rem
 	var callbackAt sql.NullTime
 	if err := scanner.Scan(
 		&task.ServerID, &task.TokenHash, &task.CleanupID, &task.Status, &consumed,
-		&task.ExpiresAt, &task.LastError, &task.CreatedAt, &task.UpdatedAt, &callbackAt,
+		&task.ExpiresAt, &task.LastError, &task.CreatedAt, &task.UpdatedAt, &callbackAt, &task.Permanent,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrRemoteServerDeletionTaskNotFound
@@ -122,7 +124,7 @@ func scanRemoteServerDeletionTask(scanner interface{ Scan(...any) error }) (*Rem
 }
 
 const selectRemoteServerDeletionTask = `SELECT server_id, token_hash, cleanup_id, status,
-callback_consumed, expires_at, last_error, created_at, updated_at, callback_at
+callback_consumed, expires_at, last_error, created_at, updated_at, callback_at, permanent
 FROM remote_server_deletion_tasks`
 
 func (r *TrafficRepository) GetRemoteServerDeletionTask(ctx context.Context, serverID int64) (*RemoteServerDeletionTask, error) {
@@ -133,6 +135,10 @@ func (r *TrafficRepository) GetRemoteServerDeletionTask(ctx context.Context, ser
 }
 
 func (r *TrafficRepository) CreateRemoteServerDeletionTask(ctx context.Context, serverID int64, tokenHash string, expiresAt time.Time) (*RemoteServerDeletionTask, error) {
+	return r.CreateRemoteServerDeletionTaskWithMode(ctx, serverID, tokenHash, expiresAt, false)
+}
+
+func (r *TrafficRepository) CreateRemoteServerDeletionTaskWithMode(ctx context.Context, serverID int64, tokenHash string, expiresAt time.Time, permanent bool) (*RemoteServerDeletionTask, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("traffic repository not initialized")
 	}
@@ -143,15 +149,15 @@ func (r *TrafficRepository) CreateRemoteServerDeletionTask(ctx context.Context, 
 	now := time.Now().UTC()
 	if _, err := r.db.ExecContext(ctx, `INSERT INTO remote_server_deletion_tasks (
 server_id, token_hash, cleanup_id, status, callback_consumed, expires_at,
-last_error, created_at, updated_at, callback_at
-) VALUES (?, ?, '', ?, 0, ?, '', ?, ?, NULL)
+last_error, created_at, updated_at, callback_at, permanent
+) VALUES (?, ?, '', ?, 0, ?, '', ?, ?, NULL, ?)
 ON CONFLICT(server_id) DO UPDATE SET
-token_hash = excluded.token_hash, cleanup_id = '', status = excluded.status,
+permanent = excluded.permanent, token_hash = excluded.token_hash, cleanup_id = '', status = excluded.status,
 callback_consumed = 0, expires_at = excluded.expires_at, last_error = '',
 created_at = excluded.created_at, updated_at = excluded.updated_at, callback_at = NULL
 WHERE remote_server_deletion_tasks.status = ?
    OR remote_server_deletion_tasks.expires_at <= ?`,
-		serverID, tokenHash, RemoteServerDeletionPending, expiresAt, now, now,
+		serverID, tokenHash, RemoteServerDeletionPending, expiresAt, now, now, permanent,
 		RemoteServerDeletionFailed, now,
 	); err != nil {
 		return nil, fmt.Errorf("create remote server deletion task: %w", err)
