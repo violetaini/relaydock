@@ -87,6 +87,8 @@ func TestServerRecycleBinRetentionSettingsAndBundle(t *testing.T) {
 }
 
 func TestServerRecycleBinSoftDeleteRestoreAdoptAndPurge(t *testing.T) {
+	// Creation validates the panel egress address before checking for duplicate names.
+	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "recycle-bin.db")
 	repo, err := storage.NewTrafficRepository(dbPath)
@@ -293,7 +295,6 @@ func TestServerRecycleBinSoftDeleteRestoreAdoptAndPurge(t *testing.T) {
 	}
 
 	// 2. Restore in-place
-	t.Setenv("RELAYDOCK_TRUSTED_PANEL_IPS", "127.0.0.1")
 	_ = repo.SetSystemSetting(ctx, "master_url", "https://panel.example.test")
 	restoreReq := httptest.NewRequest(stdhttp.MethodPost, "/api/admin/remote-servers/recycle-bin/restore", strings.NewReader(`{"id":1}`))
 	restoreRec := httptest.NewRecorder()
