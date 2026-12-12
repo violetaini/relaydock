@@ -164,11 +164,13 @@ func ResolveEffectiveUserNodeIDs(ctx context.Context, repo *storage.TrafficRepos
 		add(directNodeIDs...)
 	}
 
+	_, recycledNames, _ := repo.ListRecycledRemoteServerSets(ctx)
 	effective := make([]int64, 0, len(nodeIDs))
 	for _, nodeID := range nodeIDs {
 		node, nodeErr := repo.GetNodeByID(ctx, nodeID)
 		if nodeErr != nil || !node.Enabled || strings.TrimSpace(node.InboundTag) == "" ||
-			strings.TrimSpace(node.OriginalServer) == "" {
+			strings.TrimSpace(node.OriginalServer) == "" ||
+			recycledNames[strings.TrimSpace(node.OriginalServer)] {
 			continue
 		}
 		effective = append(effective, nodeID)
@@ -229,11 +231,15 @@ func ResolveUserServiceEntitlements(ctx context.Context, repo *storage.TrafficRe
 	}
 	entitlements.Nodes = len(nodeIDs) > 0
 
+	recycledIDs, _, _ := repo.ListRecycledRemoteServerSets(ctx)
 	serverGrants, err := repo.ListUserServerGrants(ctx, username)
 	if err != nil {
 		return entitlements, fmt.Errorf("resolve server grants: %w", err)
 	}
 	for _, grant := range serverGrants {
+		if recycledIDs[grant.ServerID] {
+			continue
+		}
 		if !authorizationSourceMatches(user, packageActive, grant.SourceType, grant.SourcePackageID) {
 			continue
 		}

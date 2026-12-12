@@ -84,7 +84,7 @@ func (r *TrafficRepository) WebSSHEnabled(ctx context.Context, serverID int64) (
 	}
 	err = r.db.QueryRowContext(ctx, `SELECT w.enabled, s.webssh_enabled
 		FROM webssh_installation w CROSS JOIN remote_servers s CROSS JOIN installed_plugins p
-		WHERE w.id = 1 AND p.id = 'webssh' AND s.id = ?`, serverID).Scan(&global, &node)
+		WHERE w.id = 1 AND p.id = 'webssh' AND s.id = ? AND s.deleted_at IS NULL`, serverID).Scan(&global, &node)
 	return
 }
 
@@ -93,7 +93,7 @@ func (r *TrafficRepository) SetWebSSHEnabled(ctx context.Context, founder string
 	if serverID > 0 && r.IsFederatedServer(ctx, serverID) {
 		return false, nil
 	}
-	query := `UPDATE remote_servers SET webssh_enabled = ? WHERE id = ?`
+	query := `UPDATE remote_servers SET webssh_enabled = ? WHERE id = ? AND deleted_at IS NULL`
 	if serverID == 0 {
 		query = `UPDATE webssh_installation SET enabled = ? WHERE id = ?`
 		serverID = 1

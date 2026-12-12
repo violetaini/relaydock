@@ -118,7 +118,7 @@ func (r *TrafficRepository) FinishRemoteProbeSwitch(ctx context.Context, id int6
 	if result == "success" {
 		res, err := tx.ExecContext(ctx, `UPDATE remote_servers SET xray_mode=?,xray_running=?,
 			xray_version=CASE WHEN ?='probe' THEN '' ELSE xray_version END,
-			updated_at=CURRENT_TIMESTAMP WHERE id=? AND xray_mode=?`, target, target == "embedded", target, id, from)
+			updated_at=CURRENT_TIMESTAMP WHERE id=? AND xray_mode=? AND deleted_at IS NULL`, target, target == "embedded", target, id, from)
 		if err != nil {
 			return err
 		}

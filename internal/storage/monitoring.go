@@ -86,7 +86,7 @@ func (r *TrafficRepository) SaveMonitoringPoints(ctx context.Context, points []M
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO monitoring_history
 		(server_id, at, cpu, memory, disk, upload, download, load1, processes, cloudflare, alidns, cloudflare_failure, alidns_failure)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-		WHERE EXISTS (SELECT 1 FROM remote_servers WHERE id = ?)
+		WHERE EXISTS (SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL)
 		  AND EXISTS (SELECT 1 FROM installed_plugins WHERE id = 'monitoring')
 		  AND COALESCE((SELECT value FROM system_settings WHERE key = 'monitoring_enabled'), '1') = '1'
 		ON CONFLICT(server_id, at) DO UPDATE SET

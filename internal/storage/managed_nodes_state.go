@@ -240,7 +240,7 @@ WHERE username = ? AND server_id = ?`, username, offer.ServerID))
 	       COALESCE(n.node_type, 'physical'), COALESCE(n.protocol, ''), COALESCE(n.clash_config, ''), COALESCE(n.original_server, ''),
 	       rs.name, COALESCE(rs.xray_mode, 'external'), COALESCE(n.inbound_tag, '')
 FROM users u, nodes n, remote_servers rs
-WHERE u.username = ? AND n.id = ? AND rs.id = ?`, username, offer.NodeID, offer.ServerID).Scan(
+WHERE u.username = ? AND n.id = ? AND rs.id = ? AND rs.deleted_at IS NULL`, username, offer.NodeID, offer.ServerID).Scan(
 		&userEnabled, &nodeEnabled, &nodeType, &nodeProtocol, &nodeClashConfig, &originalServer, &serverName, &xrayMode, &nodeInbound,
 	); errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrManagedServerMismatch
@@ -987,7 +987,7 @@ JOIN users u ON u.username = s.username AND u.is_active = 1
 JOIN user_server_grants g ON g.id = sel.grant_id AND g.username = s.username AND g.server_id = s.server_id
 JOIN self_service_node_offers o ON o.id = sel.offer_id AND o.enabled = 1
 	AND o.server_id = s.server_id AND o.inbound_tag = s.inbound_tag
-JOIN remote_servers rs ON rs.id = o.server_id AND LOWER(TRIM(COALESCE(rs.xray_mode, 'external'))) = 'embedded'
+JOIN remote_servers rs ON rs.id = o.server_id AND rs.deleted_at IS NULL AND LOWER(TRIM(COALESCE(rs.xray_mode, 'external'))) = 'embedded'
 JOIN nodes n ON n.id = o.node_id AND n.id = s.node_id AND n.enabled = 1
 	AND LOWER(TRIM(COALESCE(n.node_type, 'physical'))) = 'physical'
 	AND COALESCE(n.original_server, '') = rs.name

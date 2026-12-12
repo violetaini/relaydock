@@ -470,6 +470,10 @@ func (h *XrayServerHandler) FinalizeRemoteInstallation(w http.ResponseWriter, r 
 	// finalization so a healthy new server is not left displayed as Xray offline.
 	// Node reconciliation remains on the regular scan/reconnect path.
 	if h.remoteManager != nil {
+		if snap, snapErr := h.repo.GetCurrentXraySnapshot(context.Background(), server.ID); snapErr == nil && snap != nil && strings.TrimSpace(snap.ConfigJSON) != "" {
+			h.remoteManager.SetExpectRecovery(server.ID)
+			go h.remoteManager.SyncXrayConfigOnReconnect(context.Background(), server.ID, storage.RemoteServerStatusOffline)
+		}
 		go h.remoteManager.refreshXrayStatusNow(server.ID)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"success": true})

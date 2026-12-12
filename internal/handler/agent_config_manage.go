@@ -145,13 +145,15 @@ type RemoteServerCreateRequest struct {
 
 // RemoteServerResponse 表示带有远程服务器数据的响应
 type RemoteServerResponse struct {
-	Success        bool                  `json:"success"`
-	Message        string                `json:"message"`
-	DeletionStatus string                `json:"deletion_status,omitempty"`
-	Server         *storage.RemoteServer `json:"server,omitempty"`
+	Success         bool                  `json:"success"`
+	Message         string                `json:"message"`
+	DeletionStatus  string                `json:"deletion_status,omitempty"`
+	Recycled        bool                  `json:"recycled,omitempty"`
+	PurgeAfter      *time.Time            `json:"purge_after,omitempty"`
+	Server          *storage.RemoteServer `json:"server,omitempty"`
 	InstallCommand  string                `json:"install_command,omitempty"`
 	InstallCommands map[string]string     `json:"install_commands,omitempty"`
-	IsLocal        bool                  `json:"is_local,omitempty"`
+	IsLocal         bool                  `json:"is_local,omitempty"`
 }
 
 // RemoteServerInboundInfo 表示远程服务器的入站信息
@@ -182,9 +184,10 @@ type RemoteServerExtended struct {
 
 // RemoteServersListResponse 表示所有远程服务器的响应
 type RemoteServersListResponse struct {
-	Success bool                   `json:"success"`
-	Message string                 `json:"message"`
-	Servers []RemoteServerExtended `json:"servers,omitempty"`
+	Success         bool                   `json:"success"`
+	Message         string                 `json:"message"`
+	Servers         []RemoteServerExtended `json:"servers,omitempty"`
+	RecycleBinCount int64                  `json:"recycle_bin_count,omitempty"`
 }
 
 // RemoteServerDeleteRequest 表示删除远程服务器的请求
@@ -192,6 +195,7 @@ type RemoteServerDeleteRequest struct {
 	ID             int64 `json:"id"`
 	UninstallAgent bool  `json:"uninstall_agent,omitempty"`
 	Force          bool  `json:"force,omitempty"`
+	Permanent      bool  `json:"permanent,omitempty"`
 }
 
 type RemoteServerDeleteImpactServer struct {
@@ -340,9 +344,11 @@ func (h *XrayServerHandler) BuildRemoteServersList(ctx context.Context) RemoteSe
 		extendedServers = append(extendedServers, extended)
 	}
 
+	recycleCount, _ := h.repo.CountRecycledRemoteServers(ctx)
 	return RemoteServersListResponse{
-		Success: true,
-		Servers: extendedServers,
+		Success:         true,
+		Servers:         extendedServers,
+		RecycleBinCount: recycleCount,
 	}
 }
 
@@ -523,6 +529,7 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "failed to build install command"})
 		return
 	}
+	h.markServerRecoveryIfSnapshotExists(ctx, server.ID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"success":         true,
@@ -1118,9 +1125,17 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	}
 	if err := h.repo.CreateRemoteServer(ctx, server); err != nil {
 		w.Header().Set("Content-Type", "application/json")
+		msg := fmt.Sprintf("创建服务器失败: %s", err.Error())
+		if errors.Is(err, storage.ErrRemoteServerRecycledExists) {
+			w.WriteHeader(stdhttp.StatusConflict)
+			msg = "回收站中存在同名服务器，请先从回收站恢复或彻底清除"
+		} else if errors.Is(err, storage.ErrRemoteServerExists) {
+			w.WriteHeader(stdhttp.StatusConflict)
+			msg = "服务器名称已存在"
+		}
 		json.NewEncoder(w).Encode(RemoteServerResponse{
 			Success: false,
-			Message: fmt.Sprintf("创建服务器失败: %s", err.Error()),
+			Message: msg,
 		})
 		return
 	}
@@ -1259,15 +1274,21 @@ func (h *XrayServerHandler) DeleteRemoteServer(w stdhttp.ResponseWriter, r *stdh
 	if req.Force {
 		// Servers that have expired and already been destroyed cannot answer remote
 		// uninstall commands or callbacks; allow explicit record-only deletion while
-		// still enforcing local dependency/installation checks inside deleteRemoteServerRecord.
-		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "已强制仅删除面板服务器记录（未卸载远端 Agent）")
+		// still enforcing local dependency/installation checks inside delete/recycle.
+		if !req.Permanent {
+			if retentionDays := h.repo.GetServerRecycleRetentionDays(r.Context()); retentionDays > 0 {
+				h.recycleRemoteServerRecord(w, r.Context(), req.ID, "强制仅删面板记录", retentionDays)
+				return
+			}
+		}
+		h.deleteRemoteServerRecord(w, r.Context(), req.ID, "已强制彻底删除面板服务器记录（未卸载远端 Agent）")
 		return
 	}
 	if !req.UninstallAgent {
 		writeRemoteServerDeleteFailure(w, stdhttp.StatusBadRequest, "删除自有服务器必须同时卸载远端 Agent")
 		return
 	}
-	h.uninstallAgentAndDeleteRemoteServer(w, r, req.ID)
+	h.uninstallAgentAndDeleteRemoteServer(w, r, req.ID, req.Permanent)
 }
 
 func (h *XrayServerHandler) deleteRemoteServerRecord(w stdhttp.ResponseWriter, parent context.Context, serverID int64, successMessage string) {
@@ -1793,6 +1814,12 @@ func (h *XrayServerHandler) invalidateDeletedRemoteServer(serverID int64) {
 	if h.remoteManager != nil && h.remoteManager.inboundCache != nil {
 		h.remoteManager.inboundCache.Invalidate(serverID)
 	}
+	if h.wsHandler != nil {
+		h.wsHandler.CloseByServerID(serverID)
+	}
+	if h.probeStore != nil {
+		h.probeStore.Delete(serverID)
+	}
 }
 
 func (h *XrayServerHandler) finalizeConfirmedRemoteServerDeletion(serverID int64) {
@@ -1811,6 +1838,17 @@ func (h *XrayServerHandler) finalizeConfirmedRemoteServerDeletion(serverID int64
 	}
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteServerDeleteCommitTimeout)
 	defer cancel()
+	if retentionDays := h.repo.GetServerRecycleRetentionDays(deleteCtx); retentionDays > 0 {
+		if _, err := h.repo.RecycleRemoteServer(deleteCtx, serverID, "已卸载远端 Agent", retentionDays); err != nil {
+			if !errors.Is(err, storage.ErrRemoteServerNotFound) {
+				_ = h.repo.SetRemoteServerDeletionTaskError(context.Background(), serverID, "Agent 已卸载，等待移入回收站: "+err.Error())
+				log.Printf("[Agent Uninstall] server %d cleanup confirmed but panel recycle failed: %v", serverID, err)
+			}
+			return
+		}
+		h.invalidateDeletedRemoteServer(serverID)
+		return
+	}
 	if err := h.repo.DeleteRemoteServer(deleteCtx, serverID); err != nil {
 		if !errors.Is(err, storage.ErrRemoteServerNotFound) {
 			_ = h.repo.SetRemoteServerDeletionTaskError(context.Background(), serverID, "Agent 已卸载，等待删除面板记录: "+err.Error())
@@ -1821,9 +1859,29 @@ func (h *XrayServerHandler) finalizeConfirmedRemoteServerDeletion(serverID int64
 	h.invalidateDeletedRemoteServer(serverID)
 }
 
-func (h *XrayServerHandler) deleteConfirmedRemoteServer(w stdhttp.ResponseWriter, ctx context.Context, serverID int64) {
+func (h *XrayServerHandler) deleteConfirmedRemoteServer(w stdhttp.ResponseWriter, ctx context.Context, serverID int64, permanent bool) {
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteServerDeleteCommitTimeout)
 	defer cancel()
+	if !permanent {
+		if retentionDays := h.repo.GetServerRecycleRetentionDays(deleteCtx); retentionDays > 0 {
+			recycled, err := h.repo.RecycleRemoteServer(deleteCtx, serverID, "已卸载远端 Agent", retentionDays)
+			if err != nil {
+				writeRemoteServerDeleteFailureWithStatus(w, stdhttp.StatusInternalServerError,
+					"远端 Agent 已完成清理，但移入回收站失败，记录已保留: "+err.Error(),
+					storage.RemoteServerDeletionAgentUninstalled)
+				return
+			}
+			h.invalidateDeletedRemoteServer(serverID)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(RemoteServerResponse{
+				Success:    true,
+				Recycled:   true,
+				PurgeAfter: recycled.PurgeAfter,
+				Message:    fmt.Sprintf("远端 Agent 已卸载，服务器已移入回收站（保留 %d 天）", retentionDays),
+			})
+			return
+		}
+	}
 	if err := h.repo.DeleteRemoteServer(deleteCtx, serverID); err != nil {
 		writeRemoteServerDeleteFailureWithStatus(w, stdhttp.StatusInternalServerError,
 			"远端 Agent 已完成清理，但删除面板记录失败，记录已保留: "+err.Error(),
@@ -1876,7 +1934,7 @@ func (h *XrayServerHandler) waitForPersistedRemoteServerDeletion(w stdhttp.Respo
 		}
 		switch task.Status {
 		case storage.RemoteServerDeletionAgentUninstalled:
-			h.deleteConfirmedRemoteServer(w, ctx, serverID)
+			h.deleteConfirmedRemoteServer(w, ctx, serverID, false)
 			return
 		case storage.RemoteServerDeletionFailed:
 			message := strings.TrimSpace(task.LastError)
@@ -1895,7 +1953,7 @@ func (h *XrayServerHandler) waitForPersistedRemoteServerDeletion(w stdhttp.Respo
 	}
 }
 
-func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.ResponseWriter, r *stdhttp.Request, serverID int64) {
+func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.ResponseWriter, r *stdhttp.Request, serverID int64, permanent bool) {
 	timeout := h.agentUninstallTimeout
 	if timeout <= 0 {
 		timeout = agentUninstallCallbackWaitTimeout
@@ -1957,7 +2015,7 @@ func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.Respon
 		case storage.RemoteServerDeletionAgentUninstalled:
 			// The callback is durable. Retrying after a browser disconnect or
 			// panel restart must never contact the already removed Agent again.
-			h.deleteConfirmedRemoteServer(w, ctx, serverID)
+			h.deleteConfirmedRemoteServer(w, ctx, serverID, permanent)
 			return
 		case storage.RemoteServerDeletionPending:
 			if task.CleanupID == "" {
@@ -2106,7 +2164,7 @@ func (h *XrayServerHandler) uninstallAgentAndDeleteRemoteServer(w stdhttp.Respon
 
 	// DeleteRemoteServer re-enters this exclusive lease and repeats the durable
 	// deletion checks inside its own transaction before committing.
-	h.deleteConfirmedRemoteServer(w, ctx, serverID)
+	h.deleteConfirmedRemoteServer(w, ctx, serverID, permanent)
 }
 
 func (h *XrayServerHandler) agentSupportsSafeUninstall(ctx context.Context, serverID int64) (bool, error) {
@@ -2478,8 +2536,14 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		msg := "更新服务器失败"
 		if errors.Is(err, storage.ErrRemoteServerNotFound) {
 			msg = "服务器不存在"
+		} else if errors.Is(err, storage.ErrRemoteServerRecycledExists) {
+			msg = "回收站中存在同名服务器，请先从回收站恢复或彻底清除"
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(stdhttp.StatusConflict)
 		} else if errors.Is(err, storage.ErrRemoteServerExists) {
 			msg = "服务器名称已存在"
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(stdhttp.StatusConflict)
 		} else if errors.Is(err, storage.ErrRemoteInstallationActive) {
 			msg = "服务器正在安装，暂不能修改"
 			w.Header().Set("Content-Type", "application/json")

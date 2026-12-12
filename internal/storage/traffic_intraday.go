@@ -21,9 +21,10 @@ CREATE TABLE IF NOT EXISTS traffic_intraday (
 CREATE INDEX IF NOT EXISTS idx_traffic_intraday_bucket ON traffic_intraday(bucket_at);
 INSERT OR IGNORE INTO system_settings(key, value) VALUES ('traffic_intraday_started_at', CAST(unixepoch() AS TEXT));
 
-CREATE TRIGGER IF NOT EXISTS traffic_intraday_system
+DROP TRIGGER IF EXISTS traffic_intraday_system;
+CREATE TRIGGER traffic_intraday_system
 AFTER UPDATE OF system_last_seen_rx, system_last_seen_tx ON remote_servers
-WHEN NEW.traffic_source = 'system' AND
+WHEN NEW.deleted_at IS NULL AND NEW.traffic_source = 'system' AND
      (NEW.system_rx_cycle > OLD.system_rx_cycle OR NEW.system_tx_cycle > OLD.system_tx_cycle)
 BEGIN
     INSERT INTO traffic_intraday(username, bucket_at, used_bytes)
@@ -39,7 +40,8 @@ BEGIN
         MIN(excluded.used_bytes, 9223372036854775807 - used_bytes);
 END;
 
-CREATE TRIGGER IF NOT EXISTS traffic_intraday_xray
+DROP TRIGGER IF EXISTS traffic_intraday_xray;
+CREATE TRIGGER traffic_intraday_xray
 AFTER UPDATE OF last_uplink, last_downlink ON node_traffic
 WHEN (NEW.uplink > OLD.uplink OR NEW.downlink > OLD.downlink)
 BEGIN
@@ -54,7 +56,7 @@ BEGIN
             )
             ELSE (NEW.uplink - OLD.uplink) + (NEW.downlink - OLD.downlink)
         END AS delta
-        FROM remote_servers WHERE id = NEW.server_id AND COALESCE(traffic_source, 'xray') != 'system'
+        FROM remote_servers WHERE id = NEW.server_id AND deleted_at IS NULL AND COALESCE(traffic_source, 'xray') != 'system'
     ) WHERE delta > 0
     ON CONFLICT(username, bucket_at) DO UPDATE SET used_bytes = used_bytes +
         MIN(excluded.used_bytes, 9223372036854775807 - used_bytes);

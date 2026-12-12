@@ -246,6 +246,8 @@ var (
 	ErrPackageExists                             = errors.New("package already exists")
 	ErrRemoteServerNotFound                      = errors.New("remote server not found")
 	ErrRemoteServerExists                        = errors.New("remote server already exists")
+	ErrRemoteServerRecycledExists                = errors.New("remote server name already exists in recycle bin")
+	ErrRemoteServerNotRecycled                   = errors.New("remote server is not in recycle bin")
 	ErrRemoteListenPortMismatch                  = errors.New("remote Agent listen port mismatch")
 	ErrRemoteInstallationActive                  = errors.New("remote server installation is already active")
 	ErrRemoteInstallationInvalid                 = errors.New("remote server installation is invalid or expired")
@@ -1110,6 +1112,9 @@ type RemoteServer struct {
 	LastTrafficResetAt *time.Time `json:"last_traffic_reset_at,omitempty"`
 	IsFederated        bool       `json:"is_federated"`      // 是否为接入的"分享服务器"(联邦)，非持久化字段
 	FederationPrefix   string     `json:"federation_prefix"` // 分享服务器上新增入站的 tag 前缀，非持久化字段
+	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
+	PurgeAfter         *time.Time `json:"purge_after,omitempty"`
+	DeleteReason       string     `json:"delete_reason,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 }
@@ -2727,6 +2732,17 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	if err := r.ensureRemoteServerColumn("auto_update_agent", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
+	// 服务器软删除回收站字段
+	if err := r.ensureRemoteServerColumn("deleted_at", "TIMESTAMP"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("purge_after", "TIMESTAMP"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("delete_reason", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	_, _ = r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_remote_servers_deleted_at ON remote_servers(deleted_at)`)
 	if err := r.migrateWebSSH(); err != nil {
 		return err
 	}
@@ -8567,7 +8583,7 @@ func (r *TrafficRepository) UpsertRemoteServerSystemTraffic(ctx context.Context,
 	err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE(system_last_seen_rx, 0), COALESCE(system_last_seen_tx, 0),
 		       COALESCE(system_boot_time_unix, 0)
-		FROM remote_servers WHERE id = ?`, serverID).Scan(&lastRx, &lastTx, &lastBoot)
+		FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, serverID).Scan(&lastRx, &lastTx, &lastBoot)
 	if err != nil {
 		return fmt.Errorf("read server system traffic state: %w", err)
 	}
@@ -8592,7 +8608,7 @@ func (r *TrafficRepository) UpsertRemoteServerSystemTraffic(ctx context.Context,
 			system_boot_time_unix = ?,
 			system_traffic_updated_at = CURRENT_TIMESTAMP,
 			updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`,
+		WHERE id = ? AND deleted_at IS NULL`,
 		rxDelta, txDelta, rxTotal, txTotal, bootTimeUnix, serverID)
 	if err != nil {
 		return fmt.Errorf("update server system traffic: %w", err)
@@ -10543,6 +10559,7 @@ func (r *TrafficRepository) ListServerIDsForUserSubaccounts(ctx context.Context,
 		INNER JOIN remote_servers rs ON rs.name = n.original_server
 		WHERE (sa.is_active = 1 OR sa.revoke_pending = 1 OR sa.activation_pending = 1)
 		  AND sa.username = ? AND n.node_type = 'routed'
+		  AND rs.deleted_at IS NULL
 	`, username)
 	if err != nil {
 		return nil, err
@@ -12119,12 +12136,50 @@ func (r *TrafficRepository) SetPanelAutoUpdateEnabled(ctx context.Context, enabl
 	return r.setBoolSystemSetting(ctx, panelAutoUpdateKey, enabled)
 }
 
+const (
+	serverRecycleRetentionDaysKey     = "server_recycle_retention_days"
+	DefaultServerRecycleRetentionDays = 7
+	MaxServerRecycleRetentionDays     = 365
+)
+
+// NormalizeServerRecycleRetentionDays clamps retention days to [0, 365] (0 = bypass recycle bin).
+func NormalizeServerRecycleRetentionDays(days int) int {
+	if days < 0 {
+		return 0
+	}
+	if days > MaxServerRecycleRetentionDays {
+		return MaxServerRecycleRetentionDays
+	}
+	return days
+}
+
+// GetServerRecycleRetentionDays reads configured recycle bin retention days (default 7, 0 = disabled).
+func (r *TrafficRepository) GetServerRecycleRetentionDays(ctx context.Context) int {
+	if r == nil || r.db == nil {
+		return DefaultServerRecycleRetentionDays
+	}
+	v, err := r.GetSystemSetting(ctx, serverRecycleRetentionDaysKey)
+	if err != nil || strings.TrimSpace(v) == "" {
+		return DefaultServerRecycleRetentionDays
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return DefaultServerRecycleRetentionDays
+	}
+	return NormalizeServerRecycleRetentionDays(n)
+}
+
+// SetServerRecycleRetentionDays persists server recycle bin retention days (0..365).
+func (r *TrafficRepository) SetServerRecycleRetentionDays(ctx context.Context, days int) error {
+	return r.SetSystemSetting(ctx, serverRecycleRetentionDaysKey, strconv.Itoa(NormalizeServerRecycleRetentionDays(days)))
+}
+
 func (r *TrafficRepository) CountRemoteServers(ctx context.Context) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, errors.New("traffic repository not initialized")
 	}
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM remote_servers`).Scan(&count); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM remote_servers WHERE deleted_at IS NULL`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count remote servers: %w", err)
 	}
 	return count, nil
@@ -12193,7 +12248,7 @@ func (r *TrafficRepository) CreateRemoteServerInstallTicket(ctx context.Context,
 	}
 	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO remote_server_install_tickets (ticket_hash, server_id, created_at, expires_at, consumed_at)
-		SELECT ?, id, ?, ?, NULL FROM remote_servers WHERE id = ?
+		SELECT ?, id, ?, ?, NULL FROM remote_servers WHERE id = ? AND deleted_at IS NULL
 		ON CONFLICT(ticket_hash) DO NOTHING`,
 		remoteInstallationNonceHash(ticket), now.UnixNano(), expiresAt.UnixNano(), serverID)
 	if err != nil {
@@ -12203,7 +12258,7 @@ func (r *TrafficRepository) CreateRemoteServerInstallTicket(ctx context.Context,
 		return fmt.Errorf("create remote server install ticket rows affected: %w", err)
 	} else if affected == 0 {
 		var exists int
-		if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ?`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 			return ErrRemoteServerNotFound
 		} else if err != nil {
 			return fmt.Errorf("check remote server for install ticket: %w", err)
@@ -12714,7 +12769,7 @@ func (r *TrafficRepository) beginRemoteServerInstallationLocked(ctx context.Cont
 		INSERT INTO remote_server_installations (
 			server_id, nonce_hash, started_at, expires_at, ready_at, prepared_at, completed_at, rolling_back_at, aborted_at
 		)
-		SELECT id, ?, ?, ?, NULL, NULL, NULL, NULL, NULL FROM remote_servers WHERE id = ?
+		SELECT id, ?, ?, ?, NULL, NULL, NULL, NULL, NULL FROM remote_servers WHERE id = ? AND deleted_at IS NULL
 		ON CONFLICT(server_id) DO UPDATE SET
 			nonce_hash = excluded.nonce_hash,
 			started_at = excluded.started_at,
@@ -12752,7 +12807,7 @@ func (r *TrafficRepository) beginRemoteServerInstallationLocked(ctx context.Cont
 			}
 		}
 		var exists int
-		if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ?`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 			return ErrRemoteServerNotFound
 		} else if err != nil {
 			return fmt.Errorf("check remote server after installation conflict: %w", err)
@@ -13148,7 +13203,7 @@ func (r *TrafficRepository) AbortRemoteServerInstallation(ctx context.Context, s
 		INSERT INTO remote_server_installations (
 			server_id, nonce_hash, started_at, expires_at, ready_at, prepared_at, completed_at, rolling_back_at, aborted_at
 		)
-		SELECT id, ?, ?, ?, NULL, NULL, NULL, NULL, ? FROM remote_servers WHERE id = ?
+		SELECT id, ?, ?, ?, NULL, NULL, NULL, NULL, ? FROM remote_servers WHERE id = ? AND deleted_at IS NULL
 		ON CONFLICT(server_id) DO UPDATE SET
 			nonce_hash = excluded.nonce_hash,
 			started_at = excluded.started_at,
@@ -13170,7 +13225,7 @@ func (r *TrafficRepository) AbortRemoteServerInstallation(ctx context.Context, s
 	} else if affected == 0 {
 		if installation == nil {
 			var exists int
-			if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ?`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, serverID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 				return ErrRemoteServerNotFound
 			} else if err != nil {
 				return fmt.Errorf("check remote server after abort conflict: %w", err)
@@ -13230,7 +13285,7 @@ func (r *TrafficRepository) ListRemoteServers(ctx context.Context) ([]RemoteServ
 		EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id = remote_servers.id),
 		COALESCE((SELECT prefix FROM federated_servers fs WHERE fs.server_id = remote_servers.id), ''),
 		created_at, updated_at
-		FROM remote_servers ORDER BY sort_order ASC, id ASC`
+		FROM remote_servers WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC`
 	rows, err := r.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("list remote servers: %w", err)
@@ -13367,7 +13422,7 @@ func (r *TrafficRepository) GetRemoteServer(ctx context.Context, id int64) (*Rem
 		last_traffic_reset_at,
 		COALESCE(auto_update_agent, 1),
 		created_at, updated_at
-		FROM remote_servers WHERE id = ?`
+		FROM remote_servers WHERE id = ? AND deleted_at IS NULL`
 
 	var server RemoteServer
 	var lastHeartbeat, tokenExpiresAt, lastTokenRefresh, lastPullAt sql.NullTime
@@ -13466,7 +13521,7 @@ func (r *TrafficRepository) GetRemoteServerByToken(ctx context.Context, token st
 		COALESCE(ddns_enabled, 0), COALESCE(ddns_provider_id, 0), ddns_last_synced_at, COALESCE(ddns_last_error, ''), COALESCE(ddns_pending, 0),
 		COALESCE(auto_update_agent, 1),
 		created_at, updated_at
-		FROM remote_servers WHERE token = ?`
+		FROM remote_servers WHERE token = ? AND deleted_at IS NULL`
 
 	var server RemoteServer
 	var lastHeartbeat, tokenExpiresAt, lastTokenRefresh, lastPullAt sql.NullTime
@@ -13548,7 +13603,7 @@ func (r *TrafficRepository) GetRemoteServerByName(ctx context.Context, name stri
 		COALESCE(ddns_enabled, 0), COALESCE(ddns_provider_id, 0), ddns_last_synced_at, COALESCE(ddns_last_error, ''), COALESCE(ddns_pending, 0),
 		COALESCE(auto_update_agent, 1),
 		created_at, updated_at
-		FROM remote_servers WHERE name = ?`
+		FROM remote_servers WHERE name = ? AND deleted_at IS NULL`
 
 	var server RemoteServer
 	var lastHeartbeat, tokenExpiresAt, lastTokenRefresh, lastPullAt sql.NullTime
@@ -13621,7 +13676,11 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 		return errors.New("remote server name is required")
 	}
 	var existingID int64
-	if err := r.db.QueryRowContext(ctx, `SELECT id FROM remote_servers WHERE name = ? LIMIT 1`, server.Name).Scan(&existingID); err == nil {
+	var deletedAt sql.NullTime
+	if err := r.db.QueryRowContext(ctx, `SELECT id, deleted_at FROM remote_servers WHERE name = ? LIMIT 1`, server.Name).Scan(&existingID, &deletedAt); err == nil {
+		if deletedAt.Valid {
+			return ErrRemoteServerRecycledExists
+		}
 		return ErrRemoteServerExists
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check remote server name: %w", err)
@@ -13750,7 +13809,7 @@ func (r *TrafficRepository) UpdateRemoteServerWarpInstalled(ctx context.Context,
 		installedInt = 1
 	}
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE remote_servers SET warp_installed = ?, updated_at = CURRENT_TIMESTAMP WHERE token = ?`,
+		`UPDATE remote_servers SET warp_installed = ?, updated_at = CURRENT_TIMESTAMP WHERE token = ? AND deleted_at IS NULL`,
 		installedInt, token)
 	return err
 }
@@ -13786,7 +13845,7 @@ func (r *TrafficRepository) UpdateRemoteServerHeartbeat(ctx context.Context, tok
 		offline_since = NULL,
 		offline_notified = 0,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE token = ?`
+		WHERE token = ? AND deleted_at IS NULL`
 
 	res, err := r.db.ExecContext(ctx, stmt, RemoteServerStatusConnected, ipAddress, ipAddressV6, ipAddressV6, token)
 	if err != nil {
@@ -13825,7 +13884,7 @@ func (r *TrafficRepository) MarkRemoteServerOfflineByID(ctx context.Context, ser
 		return "", "", "", errors.New("traffic repository not initialized")
 	}
 	var prevStatus, name, ip string
-	checkStmt := `SELECT name, status, COALESCE(ip_address, '') FROM remote_servers WHERE id = ?`
+	checkStmt := `SELECT name, status, COALESCE(ip_address, '') FROM remote_servers WHERE id = ? AND deleted_at IS NULL`
 	if err := r.db.QueryRowContext(ctx, checkStmt, serverID).Scan(&name, &prevStatus, &ip); err != nil {
 		return "", "", "", fmt.Errorf("check server status: %w", err)
 	}
@@ -13834,7 +13893,7 @@ func (r *TrafficRepository) MarkRemoteServerOfflineByID(ctx context.Context, ser
 		return prevStatus, name, ip, nil
 	}
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE remote_servers SET status = ?, offline_since = CURRENT_TIMESTAMP, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?`,
+		`UPDATE remote_servers SET status = ?, offline_since = CURRENT_TIMESTAMP, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ? AND deleted_at IS NULL`,
 		RemoteServerStatusOffline, serverID, RemoteServerStatusConnected,
 	)
 	if err != nil {
@@ -13855,7 +13914,7 @@ func (r *TrafficRepository) UpdateRemoteServerLastActivity(ctx context.Context, 
 	// 首先检查当前状态以记录状态更改
 	var currentStatus, serverName, ipAddress string
 	var prevOfflineNotified bool
-	checkStmt := `SELECT name, status, COALESCE(ip_address, ''), COALESCE(offline_notified, 0) FROM remote_servers WHERE id = ?`
+	checkStmt := `SELECT name, status, COALESCE(ip_address, ''), COALESCE(offline_notified, 0) FROM remote_servers WHERE id = ? AND deleted_at IS NULL`
 	if err := r.db.QueryRowContext(ctx, checkStmt, serverID).Scan(&serverName, &currentStatus, &ipAddress, &prevOfflineNotified); err == nil {
 		if currentStatus == RemoteServerStatusOffline {
 			log.Printf("[Online Detection] Server %s (ID=%d) status changing: OFFLINE -> CONNECTED (received traffic data)",
@@ -13863,7 +13922,7 @@ func (r *TrafficRepository) UpdateRemoteServerLastActivity(ctx context.Context, 
 		}
 	}
 
-	const stmt = `UPDATE remote_servers SET status = ?, last_heartbeat = CURRENT_TIMESTAMP, offline_since = NULL, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET status = ?, last_heartbeat = CURRENT_TIMESTAMP, offline_since = NULL, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 
 	_, err := r.db.ExecContext(ctx, stmt, RemoteServerStatusConnected, serverID)
 	if err != nil {
@@ -13958,7 +14017,7 @@ func (r *TrafficRepository) UpdateRemoteServerHeartbeatWithRestart(ctx context.C
 		offline_since = NULL,
 		offline_notified = 0,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE token = ?`
+		WHERE token = ? AND deleted_at IS NULL`
 
 	_, err = r.db.ExecContext(ctx, stmt,
 		RemoteServerStatusConnected,
@@ -14034,7 +14093,7 @@ func (r *TrafficRepository) RefreshRemoteServerToken(ctx context.Context, oldTok
 		token_expires_at = ?,
 		last_token_refresh = CURRENT_TIMESTAMP,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, newToken, newExpiresAt, server.ID)
 	if err != nil {
@@ -14076,7 +14135,7 @@ func (r *TrafficRepository) ResetServerToken(ctx context.Context, serverID int64
 		token_expires_at = ?,
 		last_token_refresh = CURRENT_TIMESTAMP,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, newToken, newExpiresAt, serverID)
 	if err != nil {
@@ -14118,7 +14177,7 @@ func (r *TrafficRepository) ResetAgentToken(ctx context.Context, serverID int64)
 		agent_token_expires_at = ?,
 		last_agent_token_refresh = CURRENT_TIMESTAMP,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, newToken, newExpiresAt, serverID)
 	if err != nil {
@@ -14160,7 +14219,7 @@ func (r *TrafficRepository) ResetAllTokens(ctx context.Context, serverID int64) 
 		agent_token_expires_at = ?,
 		last_agent_token_refresh = CURRENT_TIMESTAMP,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, newServerToken, newExpiresAt, newAgentToken, newExpiresAt, serverID)
 	if err != nil {
@@ -14196,7 +14255,7 @@ func (r *TrafficRepository) UpdateRemoteServerConfig(ctx context.Context, id int
 		return errors.New("invalid connection mode")
 	}
 
-	const stmt = `UPDATE remote_servers SET connection_mode = ?, pull_address = ?, pull_port = ?, pull_token = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET connection_mode = ?, pull_address = ?, pull_port = ?, pull_token = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, connectionMode, pullAddress, pullPort, pullToken, id)
 	if err != nil {
@@ -14225,7 +14284,7 @@ func (r *TrafficRepository) UpdateRemoteServerLastPull(ctx context.Context, id i
 		return errors.New("remote server id is required")
 	}
 
-	const stmt = `UPDATE remote_servers SET last_pull_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET last_pull_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, id)
 	if err != nil {
@@ -14254,7 +14313,7 @@ func (r *TrafficRepository) UpdateRemoteServerSpeed(ctx context.Context, id int6
 		return errors.New("remote server id is required")
 	}
 
-	const stmt = `UPDATE remote_servers SET current_upload_speed = ?, current_download_speed = ?, speed_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET current_upload_speed = ?, current_download_speed = ?, speed_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, uploadSpeed, downloadSpeed, id)
 	if err != nil {
@@ -14283,7 +14342,7 @@ func (r *TrafficRepository) UpdateRemoteServerSpeedByToken(ctx context.Context, 
 		return errors.New("token is required")
 	}
 
-	const stmt = `UPDATE remote_servers SET current_upload_speed = ?, current_download_speed = ?, speed_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE token = ?`
+	const stmt = `UPDATE remote_servers SET current_upload_speed = ?, current_download_speed = ?, speed_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE token = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, uploadSpeed, downloadSpeed, token)
 	if err != nil {
@@ -14316,7 +14375,7 @@ func (r *TrafficRepository) UpdateRemoteServerXrayStatus(ctx context.Context, id
 
 	// 先读旧值用于判断状态翻转
 	var prev int
-	if scanErr := r.db.QueryRowContext(ctx, `SELECT COALESCE(xray_running, 0) FROM remote_servers WHERE id = ?`, id).Scan(&prev); scanErr != nil {
+	if scanErr := r.db.QueryRowContext(ctx, `SELECT COALESCE(xray_running, 0) FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, id).Scan(&prev); scanErr != nil {
 		if errors.Is(scanErr, sql.ErrNoRows) {
 			return false, ErrRemoteServerNotFound
 		}
@@ -14328,7 +14387,7 @@ func (r *TrafficRepository) UpdateRemoteServerXrayStatus(ctx context.Context, id
 		runningVal = 1
 	}
 
-	const stmt = `UPDATE remote_servers SET xray_running = ?, xray_version = ?, xray_scanned_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET xray_running = ?, xray_version = ?, xray_scanned_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 
 	result, execErr := r.db.ExecContext(ctx, stmt, runningVal, version, id)
 	if execErr != nil {
@@ -14360,7 +14419,7 @@ func (r *TrafficRepository) UpdateRemoteServerListenPort(ctx context.Context, id
 		return errors.New("listen_port out of range")
 	}
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE remote_servers SET listen_port = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, port, id)
+		`UPDATE remote_servers SET listen_port = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, port, id)
 	if err != nil {
 		return fmt.Errorf("update remote server listen_port: %w", err)
 	}
@@ -14379,7 +14438,7 @@ func (r *TrafficRepository) UpdateRemoteServerXrayMode(ctx context.Context, id i
 		return nil
 	}
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE remote_servers SET xray_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, mode, id)
+		`UPDATE remote_servers SET xray_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, mode, id)
 	if err != nil {
 		return fmt.Errorf("update remote server xray_mode: %w", err)
 	}
@@ -14395,7 +14454,7 @@ func (r *TrafficRepository) RemoteServerXrayBootstrapPending(ctx context.Context
 	}
 	var pending int
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(xray_bootstrap_pending, 0) FROM remote_servers WHERE id = ?`, id,
+		`SELECT COALESCE(xray_bootstrap_pending, 0) FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, id,
 	).Scan(&pending); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrRemoteServerNotFound
@@ -14417,7 +14476,7 @@ func (r *TrafficRepository) SetRemoteServerXrayBootstrapPending(ctx context.Cont
 		value = 1
 	}
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE remote_servers SET xray_bootstrap_pending = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, value, id)
+		`UPDATE remote_servers SET xray_bootstrap_pending = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, value, id)
 	if err != nil {
 		return fmt.Errorf("update remote server Xray bootstrap state: %w", err)
 	}
@@ -14447,7 +14506,7 @@ func (r *TrafficRepository) IncrementRemoteServerPushFailCount(ctx context.Conte
 		push_fail_count = push_fail_count + 1,
 		last_push_fail = CURRENT_TIMESTAMP,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	if _, err := r.db.ExecContext(ctx, updateStmt, id); err != nil {
 		return false, fmt.Errorf("increment push fail count: %w", err)
@@ -14456,7 +14515,7 @@ func (r *TrafficRepository) IncrementRemoteServerPushFailCount(ctx context.Conte
 	// 检查我们是否应该后退
 	var failCount int
 	var fallbackToPull bool
-	const selectStmt = `SELECT push_fail_count, fallback_to_pull FROM remote_servers WHERE id = ?`
+	const selectStmt = `SELECT push_fail_count, fallback_to_pull FROM remote_servers WHERE id = ? AND deleted_at IS NULL`
 	if err := r.db.QueryRowContext(ctx, selectStmt, id).Scan(&failCount, &fallbackToPull); err != nil {
 		return false, fmt.Errorf("get push fail count: %w", err)
 	}
@@ -14472,7 +14531,7 @@ func (r *TrafficRepository) IncrementRemoteServerPushFailCount(ctx context.Conte
 			fallback_to_pull = 1,
 			fallback_at = CURRENT_TIMESTAMP,
 			updated_at = CURRENT_TIMESTAMP
-			WHERE id = ?`
+			WHERE id = ? AND deleted_at IS NULL`
 		if _, err := r.db.ExecContext(ctx, fallbackStmt, id); err != nil {
 			return false, fmt.Errorf("set fallback to pull: %w", err)
 		}
@@ -14497,7 +14556,7 @@ func (r *TrafficRepository) ResetRemoteServerPushFailCount(ctx context.Context, 
 		fallback_to_pull = 0,
 		fallback_at = NULL,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND deleted_at IS NULL`
 
 	_, err := r.db.ExecContext(ctx, stmt, id)
 	if err != nil {
@@ -14548,7 +14607,11 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 	ctx = leasedCtx
 
 	var existingID int64
-	if err := r.db.QueryRowContext(ctx, `SELECT id FROM remote_servers WHERE name = ? AND id != ? LIMIT 1`, name, id).Scan(&existingID); err == nil {
+	var deletedAt sql.NullTime
+	if err := r.db.QueryRowContext(ctx, `SELECT id, deleted_at FROM remote_servers WHERE name = ? AND id != ? LIMIT 1`, name, id).Scan(&existingID, &deletedAt); err == nil {
+		if deletedAt.Valid {
+			return ErrRemoteServerRecycledExists
+		}
 		return ErrRemoteServerExists
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check remote server name: %w", err)
@@ -14583,7 +14646,7 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
 	args = append(args, id)
 
-	stmt := `UPDATE remote_servers SET ` + strings.Join(setClauses, ", ") + ` WHERE id = ?`
+	stmt := `UPDATE remote_servers SET ` + strings.Join(setClauses, ", ") + ` WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, args...)
 	if err != nil {
@@ -14605,7 +14668,7 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 // UpdateRemoteServerTrafficDisplayLimit updates the server's displayed allowance.
 // Package quotas and server grants are stored independently.
 func (r *TrafficRepository) UpdateRemoteServerTrafficDisplayLimit(ctx context.Context, id, limit int64) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, limit, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, limit, id)
 	if err != nil {
 		return fmt.Errorf("update server traffic display limit: %w", err)
 	}
@@ -14623,7 +14686,7 @@ func (r *TrafficRepository) UpdateRemoteServerTrafficOffset(ctx context.Context,
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_used_offset = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, offset, id)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_used_offset = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, offset, id)
 	if err != nil {
 		return fmt.Errorf("update traffic_used_offset: %w", err)
 	}
@@ -14635,7 +14698,7 @@ func (r *TrafficRepository) UpdateRemoteServerTrafficMeta(ctx context.Context, i
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, traffic_reset_day = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, trafficLimit, trafficResetDay, id)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, traffic_reset_day = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, trafficLimit, trafficResetDay, id)
 	if err != nil {
 		return fmt.Errorf("update traffic meta: %w", err)
 	}
@@ -14647,7 +14710,7 @@ func (r *TrafficRepository) UpdateRemoteServerStealMode(ctx context.Context, id 
 		return errors.New("traffic repository not initialized")
 	}
 	stealSelf := stealMode == "tunnel" || stealMode == "fallback"
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET steal_mode = ?, steal_self = ?, use_443 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, stealMode, stealSelf, stealSelf, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET steal_mode = ?, steal_self = ?, use_443 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, stealMode, stealSelf, stealSelf, id)
 	if err != nil {
 		return fmt.Errorf("update steal_mode: %w", err)
 	}
@@ -14666,7 +14729,7 @@ func (r *TrafficRepository) UpdateRemoteServerNginxMode(ctx context.Context, id 
 	if nginxMode != "managed" && nginxMode != "reuse_existing" {
 		return errors.New("invalid nginx mode")
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET nginx_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, nginxMode, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET nginx_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, nginxMode, id)
 	if err != nil {
 		return fmt.Errorf("update nginx_mode: %w", err)
 	}
@@ -14689,7 +14752,7 @@ func (r *TrafficRepository) UpdateRemoteServerSiteConfig(ctx context.Context, id
 		return errors.New("invalid site_type")
 	}
 	siteValue = strings.TrimSpace(siteValue)
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET site_type = ?, site_value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, siteType, siteValue, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET site_type = ?, site_value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, siteType, siteValue, id)
 	if err != nil {
 		return fmt.Errorf("update site_config: %w", err)
 	}
@@ -14709,7 +14772,7 @@ func (r *TrafficRepository) UpdateRemoteServerDomain(ctx context.Context, id int
 		return errors.New("remote server id is required")
 	}
 	domain = strings.ToLower(strings.TrimSpace(domain))
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET domain = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, domain, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET domain = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, domain, id)
 	if err != nil {
 		return fmt.Errorf("update domain: %w", err)
 	}
@@ -14730,7 +14793,7 @@ func (r *TrafficRepository) SetRemoteServerCountryCodeIfEmpty(ctx context.Contex
 	if code == "" {
 		return nil
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET country_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(country_code, '') = ''`, code, id)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET country_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND COALESCE(country_code, '') = ''`, code, id)
 	return err
 }
 
@@ -14743,7 +14806,7 @@ func (r *TrafficRepository) UpdateRemoteServerCountryCode(ctx context.Context, i
 		return errors.New("remote server id is required")
 	}
 	code := strings.ToUpper(strings.TrimSpace(countryCode))
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET country_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, code, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET country_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, code, id)
 	if err != nil {
 		return fmt.Errorf("update remote server country_code: %w", err)
 	}
@@ -14784,7 +14847,7 @@ func (r *TrafficRepository) ReorderRemoteServers(ctx context.Context, ids []int6
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.PrepareContext(ctx, `UPDATE remote_servers SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE remote_servers SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`)
 	if err != nil {
 		return fmt.Errorf("prepare reorder: %w", err)
 	}
@@ -14804,9 +14867,13 @@ type remoteServerDeletionQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func validateRemoteServerDeletion(ctx context.Context, querier remoteServerDeletionQuerier, id int64) (string, error) {
+func validateRemoteServerDeletion(ctx context.Context, querier remoteServerDeletionQuerier, id int64, allowRecycled bool) (string, error) {
+	query := `SELECT name FROM remote_servers WHERE id = ? AND deleted_at IS NULL`
+	if allowRecycled {
+		query = `SELECT name FROM remote_servers WHERE id = ? AND deleted_at IS NOT NULL`
+	}
 	var name string
-	switch err := querier.QueryRowContext(ctx, `SELECT name FROM remote_servers WHERE id = ?`, id).Scan(&name); err {
+	switch err := querier.QueryRowContext(ctx, query, id).Scan(&name); err {
 	case nil:
 		// ok
 	case sql.ErrNoRows:
@@ -14926,7 +14993,7 @@ func (r *TrafficRepository) ValidateRemoteServerDeletion(ctx context.Context, id
 		return err
 	}
 	defer release()
-	_, err = validateRemoteServerDeletion(leasedCtx, r.db, id)
+	_, err = validateRemoteServerDeletion(leasedCtx, r.db, id, false)
 	return err
 }
 
@@ -14967,7 +15034,7 @@ func (r *TrafficRepository) GetRemoteServerDeletionConflicts(ctx context.Context
 		return nil, errors.New("remote server id is required")
 	}
 	var name string
-	if err := r.db.QueryRowContext(ctx, `SELECT name FROM remote_servers WHERE id = ?`, id).Scan(&name); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT name FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, id).Scan(&name); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrRemoteServerNotFound
 		}
@@ -15121,6 +15188,10 @@ WHERE server_id = ?
 }
 
 func (r *TrafficRepository) DeleteRemoteServer(ctx context.Context, id int64) error {
+	return r.deleteRemoteServerByID(ctx, id, false)
+}
+
+func (r *TrafficRepository) deleteRemoteServerByID(ctx context.Context, id int64, allowRecycled bool) error {
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
@@ -15144,7 +15215,7 @@ func (r *TrafficRepository) DeleteRemoteServer(ctx context.Context, id int64) er
 	// Re-check inside the delete transaction. A compound remote-uninstall flow
 	// runs the same validation before touching the Agent, but the final database
 	// mutation must remain independently safe for every caller.
-	name, err := validateRemoteServerDeletion(ctx, tx, id)
+	name, err := validateRemoteServerDeletion(ctx, tx, id, allowRecycled)
 	if err != nil {
 		return err
 	}
@@ -15281,7 +15352,7 @@ func (r *TrafficRepository) MarkOfflineRemoteServers(ctx context.Context, timeou
 	cutoff := time.Now().UTC().Add(-timeout)
 
 	// 首先，查询哪些服务器将被标记为离线以进行日志记录
-	queryStmt := `SELECT id, name, COALESCE(ip_address, ''), last_heartbeat FROM remote_servers WHERE status = ? AND last_heartbeat < ?`
+	queryStmt := `SELECT id, name, COALESCE(ip_address, ''), last_heartbeat FROM remote_servers WHERE status = ? AND last_heartbeat < ? AND deleted_at IS NULL`
 	rows, err := r.db.QueryContext(ctx, queryStmt, RemoteServerStatusConnected, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("query servers to mark offline: %w", err)
@@ -15316,7 +15387,7 @@ func (r *TrafficRepository) MarkOfflineRemoteServers(ctx context.Context, timeou
 	}
 
 	// 现在执行更新
-	const stmt = `UPDATE remote_servers SET status = ?, offline_since = CURRENT_TIMESTAMP, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE status = ? AND last_heartbeat < ?`
+	const stmt = `UPDATE remote_servers SET status = ?, offline_since = CURRENT_TIMESTAMP, offline_notified = 0, updated_at = CURRENT_TIMESTAMP WHERE status = ? AND last_heartbeat < ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, stmt, RemoteServerStatusOffline, RemoteServerStatusConnected, cutoff)
 	if err != nil {
@@ -15349,7 +15420,7 @@ func (r *TrafficRepository) TakeOfflineServersToNotify(ctx context.Context, tole
 	cutoff := time.Now().UTC().Add(-tolerance)
 
 	const q = `SELECT id, name, COALESCE(ip_address, '') FROM remote_servers
-		WHERE status = ? AND offline_notified = 0 AND offline_since IS NOT NULL AND offline_since <= ?`
+		WHERE status = ? AND offline_notified = 0 AND offline_since IS NOT NULL AND offline_since <= ? AND deleted_at IS NULL`
 	rows, err := r.db.QueryContext(ctx, q, RemoteServerStatusOffline, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("query offline servers to notify: %w", err)
@@ -15370,7 +15441,7 @@ func (r *TrafficRepository) TakeOfflineServersToNotify(ctx context.Context, tole
 
 	// 标记为已通知,避免下轮重复发。用同一 cutoff + 同一 WHERE,只会命中上面选出的那批。
 	const upd = `UPDATE remote_servers SET offline_notified = 1, updated_at = CURRENT_TIMESTAMP
-		WHERE status = ? AND offline_notified = 0 AND offline_since IS NOT NULL AND offline_since <= ?`
+		WHERE status = ? AND offline_notified = 0 AND offline_since IS NOT NULL AND offline_since <= ? AND deleted_at IS NULL`
 	if _, err := r.db.ExecContext(ctx, upd, RemoteServerStatusOffline, cutoff); err != nil {
 		return nil, fmt.Errorf("mark offline_notified: %w", err)
 	}
@@ -16105,7 +16176,7 @@ func (r *TrafficRepository) UpdateRemoteServerLastTrafficResetAt(ctx context.Con
 	if id <= 0 {
 		return errors.New("remote server id is required")
 	}
-	const stmt = `UPDATE remote_servers SET last_traffic_reset_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	const stmt = `UPDATE remote_servers SET last_traffic_reset_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`
 	_, err := r.db.ExecContext(ctx, stmt, t, id)
 	if err != nil {
 		return fmt.Errorf("update remote server last_traffic_reset_at: %w", err)
@@ -16148,13 +16219,13 @@ func (r *TrafficRepository) resetRemoteServerTrafficCycle(ctx context.Context, s
 	}
 	if resetAt == nil {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE remote_servers SET traffic_used_offset = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			`UPDATE remote_servers SET traffic_used_offset = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
 			-aggregated, serverID); err != nil {
 			return fmt.Errorf("reset remote server traffic offset: %w", err)
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE remote_servers SET traffic_used_offset = ?, last_traffic_reset_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			`UPDATE remote_servers SET traffic_used_offset = ?, last_traffic_reset_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
 			-aggregated, *resetAt, serverID); err != nil {
 			return fmt.Errorf("reset remote server traffic offset and timestamp: %w", err)
 		}
@@ -16578,7 +16649,7 @@ func (r *TrafficRepository) MarkDDNSPending(ctx context.Context, serverID int64)
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, serverID)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, serverID)
 	return err
 }
 
@@ -16590,10 +16661,10 @@ func (r *TrafficRepository) UpdateRemoteServerDDNSStatus(ctx context.Context, se
 		return errors.New("traffic repository not initialized")
 	}
 	if errMsg == "" {
-		_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 0, ddns_last_synced_at = CURRENT_TIMESTAMP, ddns_last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, serverID)
+		_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 0, ddns_last_synced_at = CURRENT_TIMESTAMP, ddns_last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, serverID)
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 0, ddns_last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, errMsg, serverID)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_pending = 0, ddns_last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, errMsg, serverID)
 	return err
 }
 
@@ -16611,7 +16682,7 @@ func (r *TrafficRepository) UpdateRemoteServerAutoUpdateAgent(ctx context.Contex
 	if enabled {
 		val = 1
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET auto_update_agent = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, val, id)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET auto_update_agent = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, val, id)
 	return err
 }
 
@@ -16624,10 +16695,10 @@ func (r *TrafficRepository) UpdateRemoteServerDDNSConfig(ctx context.Context, se
 		enabledInt = 1
 	}
 	if !enabled {
-		_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_enabled = ?, ddns_provider_id = ?, ddns_last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, enabledInt, providerID, serverID)
+		_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_enabled = ?, ddns_provider_id = ?, ddns_last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, enabledInt, providerID, serverID)
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_enabled = ?, ddns_provider_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, enabledInt, providerID, serverID)
+	_, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET ddns_enabled = ?, ddns_provider_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, enabledInt, providerID, serverID)
 	return err
 }
 
@@ -16637,7 +16708,7 @@ func (r *TrafficRepository) ListDDNSRetryCandidates(ctx context.Context) ([]Remo
 	if r == nil || r.db == nil {
 		return nil, errors.New("traffic repository not initialized")
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id FROM remote_servers WHERE ddns_enabled = 1 AND ddns_last_error <> '' AND status = 'connected'`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM remote_servers WHERE ddns_enabled = 1 AND ddns_last_error <> '' AND status = 'connected' AND deleted_at IS NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("list ddns retry candidates: %w", err)
 	}
@@ -17427,7 +17498,7 @@ JOIN (
 func (r *TrafficRepository) CreateServerSystemTrafficSnapshot(ctx context.Context, serverID int64, date string) error {
 	const stmt = `
 INSERT INTO server_system_traffic_snapshots (server_id, date, rx_cycle, tx_cycle)
-SELECT id, ?, COALESCE(system_rx_cycle, 0), COALESCE(system_tx_cycle, 0) FROM remote_servers WHERE id = ?
+SELECT id, ?, COALESCE(system_rx_cycle, 0), COALESCE(system_tx_cycle, 0) FROM remote_servers WHERE id = ? AND deleted_at IS NULL
 ON CONFLICT(server_id, date) DO UPDATE SET rx_cycle = excluded.rx_cycle, tx_cycle = excluded.tx_cycle`
 	_, err := r.db.ExecContext(ctx, stmt, date, serverID)
 	return err
@@ -17494,7 +17565,7 @@ UPDATE remote_servers SET
   traffic_used_offset = 0,
   system_traffic_updated_at = CURRENT_TIMESTAMP,
   updated_at = CURRENT_TIMESTAMP
-WHERE id = ?`
+WHERE id = ? AND deleted_at IS NULL`
 	if _, err := r.db.ExecContext(ctx, updateCycleStmt, serverID, serverID, serverID); err != nil {
 		return fmt.Errorf("migrate cycle to xray baseline: %w", err)
 	}

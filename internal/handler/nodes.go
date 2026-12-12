@@ -347,6 +347,7 @@ func (h *nodesHandler) handleList(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
+		nodes = filterNodesExcludingRecycled(r.Context(), h.repo, nodes)
 		if r.URL.Query().Get("include_private") == "1" {
 			respondJSON(w, http.StatusOK, map[string]any{"nodes": convertAdminNodes(r.Context(), h.repo, nodes)})
 			return
@@ -642,7 +643,25 @@ func collectUserVisibleNodes(ctx context.Context, repo *storage.TrafficRepositor
 			seen[nodeID] = true
 		}
 	}
-	return nodes, nil
+	return filterNodesExcludingRecycled(ctx, repo, nodes), nil
+}
+
+func filterNodesExcludingRecycled(ctx context.Context, repo *storage.TrafficRepository, nodes []storage.Node) []storage.Node {
+	if len(nodes) == 0 || repo == nil {
+		return nodes
+	}
+	_, recycledNames, err := repo.ListRecycledRemoteServerSets(ctx)
+	if err != nil || len(recycledNames) == 0 {
+		return nodes
+	}
+	filtered := make([]storage.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if recycledNames[strings.TrimSpace(n.OriginalServer)] {
+			continue
+		}
+		filtered = append(filtered, n)
+	}
+	return filtered
 }
 
 func substituteNodesForUser(ctx context.Context, repo *storage.TrafficRepository, username string, nodes []storage.Node) []storage.Node {

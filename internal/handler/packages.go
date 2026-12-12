@@ -2207,6 +2207,7 @@ func (h *PackageAssignHandler) packageFixedNodeCredentialsComplete(ctx context.C
 		return false, errors.New("package template is unavailable")
 	}
 	seenInbounds := make(map[string]struct{}, len(pkg.Nodes))
+	_, recycledNames, _ := h.repo.ListRecycledRemoteServerSets(ctx)
 	for _, nodeID := range pkg.Nodes {
 		node, err := h.repo.GetNodeByID(ctx, nodeID)
 		if err != nil {
@@ -2215,7 +2216,7 @@ func (h *PackageAssignHandler) packageFixedNodeCredentialsComplete(ctx context.C
 			}
 			return false, err
 		}
-		if !node.Enabled {
+		if !node.Enabled || recycledNames[strings.TrimSpace(node.OriginalServer)] {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(node.NodeType), "routed") {

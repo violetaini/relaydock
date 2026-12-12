@@ -1302,6 +1302,7 @@ func (h *SubscriptionHandler) subscriptionNodeProxies(ctx context.Context, subsc
 		}
 		nodes = allNodes
 	}
+	nodes = filterNodesExcludingRecycled(ctx, h.repo, nodes)
 
 	// 按订阅创建者的 nodeOrder 重排 nodes — 影响 __PROXY_NODES__ 占位符展开顺序、
 	// 也直接决定订阅顶层 proxies 数组顺序。

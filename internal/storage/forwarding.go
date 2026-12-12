@@ -892,7 +892,7 @@ func validateTunnelServersTx(ctx context.Context, tx *sql.Tx, hops []TunnelTempl
 		err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(xray_running, 0),
        COALESCE(NULLIF(ip_address, ''), NULLIF(ip_address_v6, ''), ''),
        NOT EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=remote_servers.id)
-FROM remote_servers WHERE id = ? AND xray_mode <> ?`, hop.ServerID, XrayModeProbe).Scan(&status, &xrayRunning, &host, &locallyOwned)
+FROM remote_servers WHERE id = ? AND xray_mode <> ? AND deleted_at IS NULL`, hop.ServerID, XrayModeProbe).Scan(&status, &xrayRunning, &host, &locallyOwned)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForwardingInvalid
 		}
@@ -1616,7 +1616,7 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tunnel_template_hops WHERE tunnel_id=?`, t.ID).Scan(&expectedHops); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT h.id,h.position,h.server_id,COALESCE(h.connect_host,''),COALESCE(rs.name,''),COALESCE(NULLIF(rs.ip_address,''),NULLIF(rs.ip_address_v6,''),''),rs.status,COALESCE(rs.xray_running,0),EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=rs.id) FROM tunnel_template_hops h JOIN remote_servers rs ON rs.id=h.server_id WHERE h.tunnel_id=? ORDER BY h.position`, t.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT h.id,h.position,h.server_id,COALESCE(h.connect_host,''),COALESCE(rs.name,''),COALESCE(NULLIF(rs.ip_address,''),NULLIF(rs.ip_address_v6,''),''),rs.status,COALESCE(rs.xray_running,0),EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=rs.id) FROM tunnel_template_hops h JOIN remote_servers rs ON rs.id=h.server_id AND rs.deleted_at IS NULL WHERE h.tunnel_id=? ORDER BY h.position`, t.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -133,7 +133,7 @@ func (r *TrafficRepository) validateAndNormalizePackageBundle(ctx context.Contex
 			return fmt.Errorf("invalid package server grant for server %d: %w", entry.ServerID, err)
 		}
 		var exists int
-		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_servers WHERE id = ?)`, entry.ServerID).Scan(&exists); err != nil {
+		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL)`, entry.ServerID).Scan(&exists); err != nil {
 			return fmt.Errorf("validate package server grant: %w", err)
 		}
 		if exists == 0 {

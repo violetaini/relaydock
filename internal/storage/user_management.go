@@ -83,13 +83,14 @@ func (r *TrafficRepository) ListUserManagementResources(ctx context.Context) ([]
  CASE WHEN s.last_error<>'' AND s.generation<>s.applied_generation THEN 'provision_failed'
  WHEN s.generation<>s.applied_generation THEN 'pending' ELSE s.observed_state END,0
  FROM user_inbound_access_sources s JOIN nodes n ON n.id=s.node_id
+ LEFT JOIN remote_servers rs ON rs.id=s.server_id
  LEFT JOIN user_node_grants g ON g.access_source_id=s.id
  LEFT JOIN user_node_selections sel ON sel.access_source_id=s.id
  LEFT JOIN user_server_grants sg ON sg.id=sel.grant_id
- WHERE s.desired_state='active'
+ WHERE s.desired_state='active' AND (rs.id IS NULL OR rs.deleted_at IS NULL)
  UNION ALL
  SELECT g.username,'server',g.server_id,r.name,g.source_type,COALESCE(g.source_package_id,0),g.expires_at,'authorized',g.traffic_limit_bytes
- FROM user_server_grants g JOIN remote_servers r ON r.id=g.server_id WHERE g.enabled=1
+ FROM user_server_grants g JOIN remote_servers r ON r.id=g.server_id WHERE g.enabled=1 AND r.deleted_at IS NULL
  UNION ALL
  SELECT us.username,'subscription',f.id,f.name,COALESCE(us.source_type,'manual'),COALESCE(us.source_package_id,0),NULL,'authorized',0
  FROM user_subscriptions us JOIN subscribe_files f ON f.id=us.subscription_id

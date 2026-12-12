@@ -408,7 +408,7 @@ func (r *TrafficRepository) GetOrCreateRemoteServerGuardSecret(ctx context.Conte
 		return "", ErrManagedInvalidArgument
 	}
 	var exists int
-	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_servers WHERE id = ?)`, serverID).Scan(&exists); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL)`, serverID).Scan(&exists); err != nil {
 		return "", fmt.Errorf("check remote server for guard secret: %w", err)
 	}
 	if exists == 0 {
@@ -887,7 +887,7 @@ SELECT n.enabled, COALESCE(n.node_type, 'physical'), LOWER(COALESCE(n.protocol, 
        COALESCE(n.clash_config, ''), COALESCE(n.inbound_tag, ''),
        COALESCE(n.original_server, ''), rs.name, COALESCE(rs.xray_mode, 'external')
 FROM nodes n
-JOIN remote_servers rs ON rs.id = ?
+JOIN remote_servers rs ON rs.id = ? AND rs.deleted_at IS NULL
 WHERE n.id = ?`, serverID, nodeID).Scan(
 		&nodeEnabled, &nodeType, &nodeProtocol, &clashConfig, &inboundTag, &originalServer, &serverName, &xrayMode,
 	)
@@ -1208,7 +1208,7 @@ func (r *TrafficRepository) CreateUserServerGrant(ctx context.Context, grant Use
 	defer r.managedNodeMu.Unlock()
 	var userExists, serverExists int
 	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE username = ?),
-EXISTS(SELECT 1 FROM remote_servers WHERE id = ?)`, grant.Username, grant.ServerID).Scan(&userExists, &serverExists); err != nil {
+EXISTS(SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL)`, grant.Username, grant.ServerID).Scan(&userExists, &serverExists); err != nil {
 		return nil, fmt.Errorf("validate user server grant: %w", err)
 	}
 	if userExists == 0 {

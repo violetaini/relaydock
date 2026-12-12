@@ -73,7 +73,10 @@ func (r *TrafficRepository) ListFederatedServers(ctx context.Context) ([]Federat
 		return nil, err
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT server_id, owner_url, share_token, COALESCE(prefix, '') FROM federated_servers`)
+		`SELECT fs.server_id, fs.owner_url, fs.share_token, COALESCE(fs.prefix, '')
+		 FROM federated_servers fs
+		 JOIN remote_servers rs ON rs.id = fs.server_id
+		 WHERE rs.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}

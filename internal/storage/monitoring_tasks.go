@@ -205,7 +205,7 @@ func (r *TrafficRepository) migrateMonitoringTasks() error {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO monitoring_ping_task_servers (task_id, server_id)
-				SELECT ?, id FROM remote_servers`, taskID); err != nil {
+				SELECT ?, id FROM remote_servers WHERE deleted_at IS NULL`, taskID); err != nil {
 				return err
 			}
 		}
@@ -415,7 +415,7 @@ func (r *TrafficRepository) CreateMonitoringPingTask(ctx context.Context, task M
 		}
 		seen[sid] = true
 		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO monitoring_ping_task_servers (task_id, server_id)
-			SELECT ?, id FROM remote_servers WHERE id = ?`, id, sid)
+			SELECT ?, id FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, id, sid)
 		if err != nil {
 			return MonitoringPingTask{}, err
 		}
@@ -481,7 +481,7 @@ func (r *TrafficRepository) UpdateMonitoringPingTask(ctx context.Context, task M
 		}
 		seen[sid] = true
 		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO monitoring_ping_task_servers (task_id, server_id)
-			SELECT ?, id FROM remote_servers WHERE id = ?`, task.ID, sid)
+			SELECT ?, id FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, task.ID, sid)
 		if err != nil {
 			return MonitoringPingTask{}, err
 		}
@@ -519,7 +519,7 @@ func (r *TrafficRepository) SetServerMonitoringPingTasks(ctx context.Context, se
 	defer tx.Rollback()
 
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ?`, serverID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL`, serverID).Scan(&exists); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_ping_task_servers WHERE server_id = ?`, serverID); err != nil {
@@ -550,7 +550,7 @@ func (r *TrafficRepository) SaveMonitoringPingPoints(ctx context.Context, points
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO monitoring_ping_history (server_id, task_id, at, latency_ms, failed)
 		SELECT ?, ?, ?, ?, ?
-		WHERE EXISTS (SELECT 1 FROM remote_servers WHERE id = ?)
+		WHERE EXISTS (SELECT 1 FROM remote_servers WHERE id = ? AND deleted_at IS NULL)
 		  AND EXISTS (SELECT 1 FROM monitoring_ping_tasks WHERE id = ?)
 		  AND EXISTS (SELECT 1 FROM installed_plugins WHERE id = 'monitoring')
 		  AND COALESCE((SELECT value FROM system_settings WHERE key = 'monitoring_enabled'), '1') = '1'

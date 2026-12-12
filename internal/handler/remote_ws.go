@@ -2040,6 +2040,32 @@ func (h *RemoteWSHandler) SendDomainLatencyProbe(serverID int64, domains []strin
 	}
 }
 
+// CloseByServerID 断开并移除指定服务器的所有活跃 WebSocket 连接(删除/移入回收站或被接管时调用)。
+func (h *RemoteWSHandler) CloseByServerID(serverID int64) {
+	if h == nil || serverID <= 0 {
+		return
+	}
+	var toClose []*RemoteWSConnection
+	var keys []any
+	h.conns.Range(func(key, value any) bool {
+		if wsConn, ok := value.(*RemoteWSConnection); ok && wsConn != nil && wsConn.ServerID == serverID {
+			keys = append(keys, key)
+			toClose = append(toClose, wsConn)
+		}
+		return true
+	})
+	for i, key := range keys {
+		h.conns.Delete(key)
+		wsConn := toClose[i]
+		if wsConn != nil && wsConn.Conn != nil {
+			wsConn.mu.Lock()
+			_ = wsConn.Conn.Close()
+			wsConn.mu.Unlock()
+		}
+	}
+	h.clearUserSpeedCache(serverID)
+}
+
 // 按服务器 ID 返回服务器的 WebSocket 连接
 func (h *RemoteWSHandler) GetConnectionByServerID(serverID int64) (*RemoteWSConnection, bool) {
 	var found *RemoteWSConnection

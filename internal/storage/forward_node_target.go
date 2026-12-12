@@ -21,7 +21,7 @@ func (r *TrafficRepository) ReplaceForwardNode(ctx context.Context, before, afte
 	}
 	defer tx.Rollback()
 	for _, change := range domains {
-		res, err := tx.ExecContext(ctx, `UPDATE remote_servers SET domain=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND COALESCE(domain,'')=?`, change.After, change.ServerID, change.Before)
+		res, err := tx.ExecContext(ctx, `UPDATE remote_servers SET domain=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND COALESCE(domain,'')=?`, change.After, change.ServerID, change.Before)
 		if err != nil {
 			return err
 		}

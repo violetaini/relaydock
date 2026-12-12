@@ -608,6 +608,7 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	h.markServerRecoveryIfSnapshotExists(r.Context(), server.ID)
 	job, err := h.repo.GetRemoteProbeSwitch(r.Context(), server.ID)
 	if err != nil || job.Active() {
 		http.Error(w, "A probe switch is in progress", http.StatusConflict)

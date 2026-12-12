@@ -40,7 +40,8 @@ func (h *RemoteManageHandler) SyncXrayConfigOnReconnect(ctx context.Context, ser
 	if !remoteInstallationAllowsAutoDeploy(fctx, h.repo, serverID, "Xray snapshot sync") {
 		return
 	}
-	expectRecovery := strings.EqualFold(strings.TrimSpace(prevStatus), storage.RemoteServerStatusOffline) && h.consumeExpectRecovery(serverID)
+	trimmedPrev := strings.TrimSpace(prevStatus)
+	expectRecovery := (strings.EqualFold(trimmedPrev, storage.RemoteServerStatusOffline) || strings.EqualFold(trimmedPrev, storage.RemoteServerStatusPending)) && h.consumeExpectRecovery(serverID)
 	leasedCtx, release, err := h.repo.AcquireRemoteServerExclusiveMutationLease(fctx, serverID)
 	if err != nil {
 		log.Printf("[XrayAuthority] reconnect server=%d lease failed: %v", serverID, err)

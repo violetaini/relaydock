@@ -395,7 +395,7 @@ FROM nodes WHERE id = ?`, nodeID).Scan(&node.ID, &node.Username, &node.NodeName,
 	node.Enabled = enabled != 0
 	var server RemoteServer
 	if err := tx.QueryRowContext(ctx, `SELECT id, name, COALESCE(xray_mode, 'external')
-FROM remote_servers WHERE name = ?`, node.OriginalServer).Scan(&server.ID, &server.Name, &server.XrayMode); errors.Is(err, sql.ErrNoRows) {
+FROM remote_servers WHERE name = ? AND deleted_at IS NULL`, node.OriginalServer).Scan(&server.ID, &server.Name, &server.XrayMode); errors.Is(err, sql.ErrNoRows) {
 		return user, node, server, ErrRemoteServerNotFound
 	} else if err != nil {
 		return user, node, server, fmt.Errorf("load direct grant server: %w", err)

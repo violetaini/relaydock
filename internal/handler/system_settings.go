@@ -914,6 +914,49 @@ func (h *SystemSettingsHandler) SetPanelAutoUpdateEnabled(w http.ResponseWriter,
 	})
 }
 
+// GetServerRecycleBin returns the server recycle bin retention duration in days (default 7, 0 = disabled).
+func (h *SystemSettingsHandler) GetServerRecycleBin(w http.ResponseWriter, r *http.Request) {
+	days := h.repo.GetServerRecycleRetentionDays(r.Context())
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"success":                      true,
+		"server_recycle_retention_days": days,
+	})
+}
+
+// SetServerRecycleBin updates how many days soft-deleted servers stay in the recycle bin (0..365).
+func (h *SystemSettingsHandler) SetServerRecycleBin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ServerRecycleRetentionDays *int `json:"server_recycle_retention_days"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ServerRecycleRetentionDays == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "请求格式错误"})
+		return
+	}
+	if *req.ServerRecycleRetentionDays < 0 || *req.ServerRecycleRetentionDays > storage.MaxServerRecycleRetentionDays {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": fmt.Sprintf("回收站保留天数须在 0 到 %d 天之间", storage.MaxServerRecycleRetentionDays)})
+		return
+	}
+	if err := h.repo.SetServerRecycleRetentionDays(r.Context(), *req.ServerRecycleRetentionDays); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "保存失败"})
+		return
+	}
+	days := h.repo.GetServerRecycleRetentionDays(r.Context())
+	logger.Info("Server recycle bin retention updated", "days", days)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"success":                      true,
+		"server_recycle_retention_days": days,
+		"message":                      "服务器回收站保留时间已更新",
+	})
+}
+
 // GetSubscriptionOutputFormat / SetSubscriptionOutputFormat — Clash 订阅序列化格式 yaml/json 切换
 func (h *SystemSettingsHandler) GetSubscriptionOutputFormat(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.repo.GetSystemConfig(r.Context())

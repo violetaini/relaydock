@@ -546,6 +546,10 @@ func main() {
 	mux.Handle("/api/admin/remote-servers/delete-impact", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.GetRemoteServerDeleteImpact)))
 	mux.Handle("/api/admin/remote-servers/cleanup-forwarding", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CleanupRemoteServerForwardingConflicts)))
 	mux.Handle("/api/admin/remote-servers/delete", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.DeleteRemoteServer)))
+	mux.Handle("/api/admin/remote-servers/recycle-bin", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.ListRecycledRemoteServers)))
+	mux.Handle("/api/admin/remote-servers/recycle-bin/restore", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.RestoreRecycledRemoteServer)))
+	mux.Handle("/api/admin/remote-servers/recycle-bin/adopt", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.AdoptReplacementIntoRecycledServer)))
+	mux.Handle("/api/admin/remote-servers/recycle-bin/purge", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.PurgeRecycledRemoteServer)))
 	mux.Handle("/api/admin/check-same-ip", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CheckSameIP)))
 
 	// 远程服务器公共端点（无管理员身份验证，基于令牌）
@@ -1244,6 +1248,17 @@ func main() {
 		}
 	})))
 
+	mux.Handle("/api/admin/system-settings/server-recycle-bin", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			systemSettingsHandler.GetServerRecycleBin(w, r)
+		case http.MethodPut:
+			systemSettingsHandler.SetServerRecycleBin(w, r)
+		default:
+			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		}
+	})))
+
 	mux.Handle("/api/admin/system-settings/subscription-output-format", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -1341,6 +1356,7 @@ func main() {
 		{Key: "user_config", Path: "/api/user/config", Handler: handler.NewUserConfigHandler(repo)},
 		{Key: "oauth_config", Path: "/api/admin/oauth/config", Handler: http.HandlerFunc(oauthHandler.GetAdminConfig)},
 		{Key: "panel_auto_update", Path: "/api/admin/system-settings/panel-auto-update", Handler: http.HandlerFunc(systemSettingsHandler.GetPanelAutoUpdateEnabled)},
+		{Key: "server_recycle_bin", Path: "/api/admin/system-settings/server-recycle-bin", Handler: http.HandlerFunc(systemSettingsHandler.GetServerRecycleBin)},
 	})
 	mux.Handle("/api/admin/system-settings/bundle", auth.RequireAdmin(tokenStore, userRepo, settingsBundleHandler))
 
@@ -1525,6 +1541,8 @@ func main() {
 	go trafficCollector.StartSpeedCollection(collectorCtx)
 	// 启动每日快照和清理任务
 	go startDailySnapshotTask(collectorCtx, repo, trafficHandler, trafficCollector)
+	// 启动服务器回收站到期自动彻底清理任务（每小时扫一次）
+	go startServerRecycleBinPurgeTask(collectorCtx, repo)
 	// WAL 巡检:每 5 分钟 wal_checkpoint(TRUNCATE),把 -wal 抽干并截断,防止长跑容器里 arcway.db-wal 无界膨胀。
 	go startWALCheckpointTask(collectorCtx, repo)
 	// 一次性补:上一轮已切到 traffic_source='system' 但 daily snapshot baseline 缺失的 server。
@@ -1798,6 +1816,39 @@ func startWALCheckpointTask(ctx context.Context, repo *storage.TrafficRepository
 			if err := repo.Checkpoint(); err != nil {
 				log.Printf("[WAL] periodic checkpoint failed: %v", err)
 			}
+		}
+	}
+}
+
+func startServerRecycleBinPurgeTask(ctx context.Context, repo *storage.TrafficRepository) {
+	run := func() {
+		purgeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		purged, err := repo.PurgeExpiredRecycledServers(purgeCtx, time.Now().UTC())
+		if err != nil {
+			log.Printf("[ServerRecycleBin] auto purge failed: %v", err)
+			return
+		}
+		if len(purged) > 0 {
+			log.Printf("[ServerRecycleBin] auto-purged %d expired server(s): %v", len(purged), purged)
+		}
+	}
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+		run()
+	}
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
 		}
 	}
 }

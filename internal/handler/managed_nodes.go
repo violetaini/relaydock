@@ -378,6 +378,9 @@ func (h *ManagedNodesHandler) reconcileSourceCurrentLocked(ctx context.Context, 
 }
 
 func (h *ManagedNodesHandler) reconcileSourceLocked(ctx context.Context, source storage.UserInboundAccessSource) error {
+	if recycled, err := h.repo.IsRemoteServerRecycled(ctx, source.ServerID); err == nil && recycled {
+		return nil
+	}
 	recycleCredential := false
 	var directGrant *storage.UserNodeGrant
 	if source.SourceType == storage.ManagedSourceSelection {
@@ -867,6 +870,9 @@ func (h *ManagedNodesHandler) reconcileUserManagedNodeCreations(ctx context.Cont
 		return
 	}
 	for _, creation := range creations {
+		if recycled, _ := h.repo.IsRemoteServerRecycled(ctx, creation.ServerID); recycled {
+			continue
+		}
 		if creation.State == storage.UserManagedNodeCreating {
 			if promoted, _ := h.recoverAndPromoteUserManagedNodeCreation(ctx, creation); promoted != nil {
 				creation = *promoted
@@ -1022,7 +1028,11 @@ func (h *ManagedNodesHandler) syncManagedUsage(ctx context.Context, now time.Tim
 	if err != nil {
 		return
 	}
+	recycledIDs, _, _ := h.repo.ListRecycledRemoteServerSets(ctx)
 	for _, grant := range grants {
+		if recycledIDs[grant.ServerID] {
+			continue
+		}
 		if grant.ResetPolicy == storage.ManagedResetMonthly && grant.NextResetAt != nil && !now.Before(*grant.NextResetAt) {
 			next := nextManagedMonthlyReset(now, grant.ResetDay, grant.BillingTimezone)
 			location, locationErr := time.LoadLocation(grant.BillingTimezone)
@@ -1342,9 +1352,13 @@ func (h *ManagedNodesHandler) grantResponses(ctx context.Context, username strin
 		}
 	}
 
+	recycledIDs, _, _ := h.repo.ListRecycledRemoteServerSets(ctx)
 	now := time.Now().UTC()
 	responses := make([]managedGrantResponse, 0, len(grants))
 	for _, grant := range grants {
+		if recycledIDs[grant.ServerID] {
+			continue
+		}
 		uplink, downlink, billed, usageErr := h.repo.GetUserServerGrantUsage(ctx, grant.ID)
 		if usageErr != nil {
 			return nil, usageErr
@@ -1592,11 +1606,12 @@ func (h *ManagedNodesHandler) selectionResponses(ctx context.Context, username s
 		offerMap[offer.ID] = offer
 	}
 
+	recycledIDs, _, _ := h.repo.ListRecycledRemoteServerSets(ctx)
 	responses := make([]managedSelectionResponse, 0, len(selections))
 	for _, selection := range selections {
 		grant, grantOK := grantMap[selection.GrantID]
 		offer, offerOK := offerMap[selection.OfferID]
-		if !grantOK || !offerOK {
+		if !grantOK || !offerOK || recycledIDs[offer.ServerID] {
 			continue
 		}
 		var source *storage.UserInboundAccessSource
@@ -1756,8 +1771,12 @@ func (h *ManagedNodesHandler) catalogResponses(ctx context.Context, username str
 	if err != nil {
 		return nil, err
 	}
+	recycledIDs, _, _ := h.repo.ListRecycledRemoteServerSets(ctx)
 	responses := make([]managedCatalogResponse, 0, len(entries))
 	for _, entry := range entries {
+		if recycledIDs[entry.Offer.ServerID] {
+			continue
+		}
 		server, _ := h.repo.GetRemoteServer(ctx, entry.Offer.ServerID)
 		selected := entry.Selection != nil && entry.Selection.DesiredEnabled
 		selectionID := int64(0)
