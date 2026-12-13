@@ -500,7 +500,8 @@ func (h *WebSSHHandler) Browser(w http.ResponseWriter, r *http.Request) {
 		}
 		h.audit("connected", s)
 		defer h.audit("closed", s)
-		h.bridge(conn, agent, s, r.URL.Query().Get("rtt") == "1")
+		query := r.URL.Query()
+		h.bridge(conn, agent, s, query.Get("rtt") == "1", query.Get("segments") == "1")
 	case <-timer.C:
 		webSSHClose(conn, "Agent did not join")
 	}
@@ -558,7 +559,7 @@ func (h *WebSSHHandler) bridgeCloseReason(ctx context.Context, s *webSSHSession,
 	return ""
 }
 
-func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession, measureRTT bool) {
+func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession, measureRTT, segments bool) {
 	defer agent.Close()
 	for _, conn := range []*websocket.Conn{browser, agent} {
 		conn.SetReadLimit(webSSHFrameLimit)
@@ -570,16 +571,26 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession,
 	stop := make(chan error, 2)
 	var ready atomic.Bool
 	readyBy := time.Now().Add(10 * time.Second)
+	// Time the Agent portion of the same probe on the controller's monotonic clock.
+	type probe struct {
+		id   string
+		sent time.Time
+	}
+	var pending atomic.Pointer[probe]
 	if measureRTT {
 		agent.SetPongHandler(func(data string) error {
 			if err := agent.SetReadDeadline(time.Now().Add(40 * time.Second)); err != nil {
 				return err
 			}
 			// Pong handlers run in the Agent reader, so they share its single browser writer.
-			if ready.Load() && webSSHRTTProbe(data) {
-				return writeWebSSHFrame(browser, websocket.TextMessage, []byte(data))
+			p := pending.Load()
+			if p == nil || data != p.id || !pending.CompareAndSwap(p, nil) {
+				return nil
 			}
-			return nil
+			if segments {
+				data += ":" + strconv.FormatInt(time.Since(p.sent).Microseconds(), 10)
+			}
+			return writeWebSSHFrame(browser, websocket.TextMessage, []byte(data))
 		})
 	}
 	go func() {
@@ -594,6 +605,7 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession,
 					return nil
 				}
 				lastProbe = now
+				pending.Store(&probe{id: string(data), sent: now})
 				// The Agent answers this standard WebSocket Ping without touching the shell.
 				return agent.WriteControl(websocket.PingMessage, data, now.Add(3*time.Second))
 			}

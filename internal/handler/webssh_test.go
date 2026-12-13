@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,12 +20,15 @@ import (
 )
 
 func TestWebSSHBindsSessionAndAgentTicketsAndRevokesLiveConnection(t *testing.T) {
-	t.Run("legacy browser", func(t *testing.T) { testWebSSHSession(t, false) })
-	t.Run("browser measuring RTT", func(t *testing.T) { testWebSSHSession(t, true) })
+	t.Run("legacy browser", func(t *testing.T) { testWebSSHSession(t, "") })
+	t.Run("browser measuring RTT", func(t *testing.T) { testWebSSHSession(t, "?rtt=1") })
+	t.Run("segmented RTT", func(t *testing.T) { testWebSSHSession(t, "?rtt=1&segments=1") })
 }
 
-func testWebSSHSession(t *testing.T, measureRTT bool) {
+func testWebSSHSession(t *testing.T, query string) {
 	t.Helper()
+	measureRTT := query != ""
+	segments := strings.Contains(query, "segments=1")
 	h := newWebSSHHandler()
 	var enabled atomic.Bool
 	enabled.Store(true)
@@ -121,10 +125,7 @@ func testWebSSHSession(t *testing.T, measureRTT bool) {
 			t.Fatalf("expected frame %d %q: %d %q %v", kind, value, got, body, err)
 		}
 	}
-	browserPath := "/api/plugins/webssh/browser"
-	if measureRTT {
-		browserPath += "?rtt=1"
-	}
+	browserPath := "/api/plugins/webssh/browser" + query
 	br := connect(browserPath, http.Header{"Origin": {server.URL}})
 	defer br.Close()
 	write(br, websocket.TextMessage, ticket)
@@ -149,12 +150,25 @@ func testWebSSHSession(t *testing.T, measureRTT bool) {
 	read(br, websocket.TextMessage, "ready")
 	if measureRTT {
 		read(br, websocket.TextMessage, "rtt:ready")
+		if segments {
+			pong := agent.PingHandler()
+			agent.SetPingHandler(func(data string) error {
+				time.Sleep(15 * time.Millisecond)
+				return pong(data)
+			})
+		}
 		write(br, websocket.TextMessage, "rtt:1")
 		write(br, websocket.TextMessage, "rtt:2")
 	}
 	write(br, websocket.TextMessage, `{"rows":32,"cols":104}`)
 	read(agent, websocket.TextMessage, `{"rows":32,"cols":104}`)
-	if measureRTT {
+	if segments {
+		kind, payload, err := br.ReadMessage()
+		us, parseErr := strconv.ParseInt(strings.TrimPrefix(string(payload), "rtt:1:"), 10, 64)
+		if err != nil || kind != websocket.TextMessage || !strings.HasPrefix(string(payload), "rtt:1:") || parseErr != nil || us < 15000 {
+			t.Fatalf("missing Agent time in RTT reply %q: %v", payload, err)
+		}
+	} else if measureRTT {
 		read(br, websocket.TextMessage, "rtt:1")
 	}
 	write(br, websocket.BinaryMessage, "test input")
