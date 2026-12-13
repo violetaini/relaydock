@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +55,55 @@ func TestSystemSettingsBundleHandlerAggregatesAndToleratesPartialFailure(t *test
 	}
 	if _, ok := parsed.Errors["broken_setting"]; !ok {
 		t.Fatalf("expected broken_setting in errors")
+	}
+}
+
+func TestAgentMasterURLEffectiveResolutionAndCallback(t *testing.T) {
+	repo, _ := newProbePublicRepository(t)
+	h := NewSystemSettingsHandler(repo, nil)
+	if err := repo.SetSystemSetting(t.Context(), "master_url", "https://panel.example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCh := make(chan string, 4)
+	h.SetOnAgentMasterURLChanged(func(_ context.Context, updated string) {
+		gotCh <- updated
+	})
+
+	// Plain HTTP non-loopback must be rejected.
+	w := httptest.NewRecorder()
+	h.SetAgentMasterURL(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"agent_master_url":"http://agent.example.com"}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-HTTPS agent_master_url, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Setting valid HTTPS URL saves and notifies with agent_master_url.
+	w = httptest.NewRecorder()
+	h.SetAgentMasterURL(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"agent_master_url":"https://agent.example.com/"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", w.Code, w.Body.String())
+	}
+	if notified := <-gotCh; notified != "https://agent.example.com" {
+		t.Fatalf("expected callback with agent URL, got %q", notified)
+	}
+
+	eff, ok, err := EffectiveConfiguredAgentMasterURL(t.Context(), repo)
+	if err != nil || !ok || eff != "https://agent.example.com" {
+		t.Fatalf("expected https://agent.example.com, got (%q, %v, %v)", eff, ok, err)
+	}
+
+	// Clearing agent_master_url falls back to master_url and notifies fallback.
+	w = httptest.NewRecorder()
+	h.SetAgentMasterURL(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"agent_master_url":""}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on clear, got %d %s", w.Code, w.Body.String())
+	}
+	if notified := <-gotCh; notified != "https://panel.example.com" {
+		t.Fatalf("expected fallback callback with master_url, got %q", notified)
+	}
+
+	eff, ok, err = EffectiveConfiguredAgentMasterURL(t.Context(), repo)
+	if err != nil || !ok || eff != "https://panel.example.com" {
+		t.Fatalf("expected fallback https://panel.example.com, got (%q, %v, %v)", eff, ok, err)
 	}
 }

@@ -1097,6 +1097,16 @@ func main() {
 			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
 		}
 	})))
+	mux.Handle("/api/admin/system-settings/agent-master-url", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			systemSettingsHandler.GetAgentMasterURL(w, r)
+		case http.MethodPut:
+			systemSettingsHandler.SetAgentMasterURL(w, r)
+		default:
+			http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		}
+	})))
 	mux.Handle("/api/admin/system-settings/redeem-template", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -1332,6 +1342,7 @@ func main() {
 	// 系统设置聚合只读接口:将设置页 28 个分散 GET 请求合并为 1 次 HTTP 往返,复用现有子 handler 保证字段完全一致
 	settingsBundleHandler := handler.NewSystemSettingsBundleHandler([]handler.SettingsBundleEntry{
 		{Key: "master_url", Path: "/api/admin/system-settings/master-url", Handler: http.HandlerFunc(systemSettingsHandler.GetMasterURL)},
+		{Key: "agent_master_url", Path: "/api/admin/system-settings/agent-master-url", Handler: http.HandlerFunc(systemSettingsHandler.GetAgentMasterURL)},
 		{Key: "default_theme", Path: "/api/admin/system-settings/default-theme", Handler: http.HandlerFunc(systemSettingsHandler.GetDefaultTheme)},
 		{Key: "login_wallpaper", Path: "/api/admin/system-settings/login-wallpaper", Handler: http.HandlerFunc(systemSettingsHandler.GetLoginWallpaper)},
 		{Key: "branding", Path: "/api/admin/system-settings/branding", Handler: http.HandlerFunc(systemSettingsHandler.GetBranding)},
@@ -1369,6 +1380,7 @@ func main() {
 		certHandler.SetLocalDeployer(childManageHandler.DeployCertificateFiles)
 	}
 	certHandler.SetOnMasterURLChanged(remoteManageHandler.BroadcastMasterURLUpdate)
+	systemSettingsHandler.SetOnAgentMasterURLChanged(remoteManageHandler.BroadcastMasterURLUpdate)
 	certHandler.SetRemoteManage(remoteManageHandler) // 联邦服务器证书下发走拥有方主控
 	remoteManageHandler.SetCertificateHandler(certHandler)
 	// Refresh the Agent Xray snapshot before using it to reconcile panel-managed

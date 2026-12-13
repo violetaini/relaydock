@@ -715,14 +715,9 @@ func (h *XrayServerHandler) effectiveRemoteInstallMasterURL(ctx context.Context,
 	if h == nil || h.repo == nil {
 		return "", false, errors.New("remote server repository is unavailable")
 	}
-	if masterURL, err := h.repo.GetSystemSetting(ctx, "master_url"); err == nil && strings.TrimSpace(masterURL) != "" {
-		normalized, normalizeErr := normalizeMasterURL(masterURL)
-		if normalizeErr != nil {
-			return "", false, fmt.Errorf("configured master URL is invalid: %w", normalizeErr)
-		}
-		if !masterURLAllowsNodeInstall(normalized) {
-			return "", false, errors.New("remote node installation requires an HTTPS master URL")
-		}
+	if normalized, ok, err := EffectiveConfiguredAgentMasterURL(ctx, h.repo); err != nil {
+		return "", false, err
+	} else if ok {
 		return normalized, true, nil
 	}
 	host := strings.TrimSpace(r.Host)

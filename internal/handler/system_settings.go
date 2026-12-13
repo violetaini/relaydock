@@ -23,10 +23,11 @@ import (
 )
 
 type SystemSettingsHandler struct {
-	repo      *storage.TrafficRepository
-	crypto    *CryptoConfig
-	collector *traffic.Collector // 可选,SetIntervals 时调 hot-reload ticker;nil 时仅落库
-	wsHandler *RemoteWSHandler   // 可选,SetDashboardRefresh 后广播 config_update 给所有 WS-mode agent
+	repo                    *storage.TrafficRepository
+	crypto                  *CryptoConfig
+	collector               *traffic.Collector // 可选,SetIntervals 时调 hot-reload ticker;nil 时仅落库
+	wsHandler               *RemoteWSHandler   // 可选,SetDashboardRefresh 后广播 config_update 给所有 WS-mode agent
+	onAgentMasterURLChanged func(context.Context, string)
 }
 
 func NewSystemSettingsHandler(repo *storage.TrafficRepository, crypto *CryptoConfig) *SystemSettingsHandler {
@@ -39,6 +40,11 @@ func (h *SystemSettingsHandler) SetCollector(c *traffic.Collector) { h.collector
 
 // SetWSHandler 注入 WS handler 让 SetDashboardRefresh 后向所有 agent 广播 config_update。
 func (h *SystemSettingsHandler) SetWSHandler(ws *RemoteWSHandler) { h.wsHandler = ws }
+
+// SetOnAgentMasterURLChanged registers a callback fired when the effective agent master URL changes.
+func (h *SystemSettingsHandler) SetOnAgentMasterURLChanged(fn func(context.Context, string)) {
+	h.onAgentMasterURLChanged = fn
+}
 
 type GetAPITokenResponse struct {
 	Success bool   `json:"success"`
@@ -114,6 +120,48 @@ func (h *SystemSettingsHandler) GetMasterURL(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "master_url": value})
+}
+
+// GetAgentMasterURL returns the optional dedicated master URL used by remote Agents.
+func (h *SystemSettingsHandler) GetAgentMasterURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		return
+	}
+
+	value, err := h.repo.GetSystemSetting(r.Context(), "agent_master_url")
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "获取 Agent 接入地址失败"})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"success": true, "agent_master_url": value})
+}
+
+// EffectiveConfiguredAgentMasterURL returns the authoritative master URL for Agents,
+// preferring agent_master_url over master_url when set.
+func EffectiveConfiguredAgentMasterURL(ctx context.Context, repo *storage.TrafficRepository) (string, bool, error) {
+	if repo == nil {
+		return "", false, errors.New("remote server repository is unavailable")
+	}
+	for _, key := range []string{"agent_master_url", "master_url"} {
+		raw, err := repo.GetSystemSetting(ctx, key)
+		if err != nil || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		normalized, normalizeErr := normalizeMasterURL(raw)
+		if normalizeErr != nil {
+			return "", false, fmt.Errorf("configured %s is invalid: %w", key, normalizeErr)
+		}
+		if !masterURLAllowsNodeInstall(normalized) {
+			return "", false, errors.New("remote node installation requires an HTTPS master URL")
+		}
+		return normalized, true, nil
+	}
+	return "", false, nil
 }
 
 func normalizeMasterURL(raw string) (string, error) {
@@ -261,6 +309,62 @@ func (h *SystemSettingsHandler) SetMasterURL(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "message": "主服务器地址已更新"})
+}
+
+// SetAgentMasterURL saves the optional dedicated Agent master URL and broadcasts
+// the updated effective Agent URL to connected remote Agents when it changed.
+func (h *SystemSettingsHandler) SetAgentMasterURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		AgentMasterURL string `json:"agent_master_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "请求格式错误"})
+		return
+	}
+
+	normalized, err := normalizeMasterURL(req.AgentMasterURL)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	if normalized != "" && !masterURLAllowsNodeInstall(normalized) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "Agent 接入地址需要 HTTPS 协议（回环地址除外）"})
+		return
+	}
+
+	prev, _ := h.repo.GetSystemSetting(r.Context(), "agent_master_url")
+	if err := h.repo.SetSystemSetting(r.Context(), "agent_master_url", normalized); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "保存失败"})
+		return
+	}
+
+	if prev != normalized && h.onAgentMasterURLChanged != nil {
+		effective := normalized
+		if effective == "" {
+			if fallback, ok, err := EffectiveConfiguredAgentMasterURL(r.Context(), h.repo); err == nil && ok {
+				effective = fallback
+			}
+		}
+		if effective != "" {
+			go h.onAgentMasterURLChanged(context.Background(), effective)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"success": true, "message": "Agent 接入地址已更新"})
 }
 
 // 伪装探针配置。公开页只消费白名单 DTO；这些键只控制公开展示，

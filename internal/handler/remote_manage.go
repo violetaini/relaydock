@@ -1676,6 +1676,12 @@ func (h *RemoteManageHandler) ForwardToServer(ctx context.Context, serverID int6
 
 // BroadcastMasterURLUpdate 向所有已连接的非本机 agent 推送新的 master_url。
 func (h *RemoteManageHandler) BroadcastMasterURLUpdate(ctx context.Context, newMasterURL string) {
+	if effective, ok, err := EffectiveConfiguredAgentMasterURL(ctx, h.repo); err == nil && ok && effective != "" {
+		newMasterURL = effective
+	}
+	if strings.TrimSpace(newMasterURL) == "" {
+		return
+	}
 	servers, err := h.repo.ListRemoteServers(ctx)
 	if err != nil {
 		log.Printf("[BroadcastMasterURL] Failed to list servers: %v", err)
