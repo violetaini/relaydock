@@ -1435,7 +1435,7 @@ func (h *XrayServerHandler) GetRemoteServerDeleteImpact(w stdhttp.ResponseWriter
 			localBlocked = !permanent
 			message = "请先在套餐管理中解除关联。"
 			if owned {
-				message = "移入回收站前需先解除套餐关联。勾选「直接彻底删除」可在删除时自动解绑。"
+				message = "移入回收站前需先解除套餐关联。开启「跳过回收站」可在删除时自动解绑。"
 			}
 		}
 		if localBlocked {
