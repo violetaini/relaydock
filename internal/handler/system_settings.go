@@ -1162,7 +1162,7 @@ const (
 
 	defaultBrandingName       = "RelayDock"
 	defaultLoginBackgroundURL = "https://api.timelessq.com/bing/random"
-	brandingImageMaxBytes     = 128 * 1024
+	brandingImageMaxBytes     = 1024 * 1024
 	brandingNameMaxRunes      = 64
 )
 
@@ -1266,7 +1266,7 @@ func normalizeBrandingImage(raw string) (string, error) {
 		return "", nil
 	}
 	if len(value) > brandingImageMaxBytes {
-		return "", errors.New("图片不能超过 128 KB")
+		return "", errors.New("图片不能超过 1 MB")
 	}
 	if strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
 		return "", errors.New("图片地址不能包含空白或控制字符")
