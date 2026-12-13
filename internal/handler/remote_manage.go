@@ -4026,6 +4026,9 @@ func (h *RemoteManageHandler) autoSyncInboundToNodes(ctx context.Context, server
 		return
 	}
 
+	if h.limiterPusher != nil {
+		go h.limiterPusher.PushToServer(context.Background(), serverID)
+	}
 	log.Printf("[Remote Manage] Auto-synced inbound %s to nodes table for server %s", inboundTag, server.Name)
 }
 
@@ -5339,6 +5342,9 @@ func (h *RemoteManageHandler) syncInboundsToNodesLeased(ctx context.Context, ser
 		}
 	}
 
+	if h.limiterPusher != nil && response.CreatedCount+response.ClaimedCount > 0 {
+		go h.limiterPusher.PushToServer(context.Background(), server.ID)
+	}
 	response.Message = fmt.Sprintf("已同步 %d 个节点(绑定 %d 个，新增 %d 个)，跳过 %d 个",
 		response.SyncedCount, response.ClaimedCount, response.CreatedCount, response.SkippedCount)
 	if len(response.Errors) > 0 {

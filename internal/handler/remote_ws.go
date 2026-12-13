@@ -170,21 +170,8 @@ type WSTrafficPayload struct {
 }
 
 // connCountsByServer 存各 server 最近一次上报的 group→当前并发连接数(内存、非持久)。用户视图"当前连接数"用。
-var connCountsByServer sync.Map // serverID(int64) -> map[string]int64
-
-// AggregateUserConnCounts 把所有 server 的 group 连接数按 username 聚合(group="<user>|<nodeID>" 取 user 段求和)。
 func AggregateUserConnCounts() map[string]int64 {
-	out := make(map[string]int64)
-	connCountsByServer.Range(func(_, v interface{}) bool {
-		m, _ := v.(map[string]int64)
-		for group, n := range m {
-			if i := strings.LastIndex(group, "|"); i > 0 {
-				out[group[:i]] += n
-			}
-		}
-		return true
-	})
-	return out
+	return AggregateUserConnCountsWithRepo(context.Background(), nil)
 }
 
 // WSLimiterConfigPayload 表示限速配置下发消息 (Master -> Agent)
@@ -871,6 +858,7 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 		log.Printf("[Remote WS] Connection closed for server %s (%d)", wsConn.ServerName, wsConn.ServerID)
 		if cur, ok := h.conns.Load(wsConn.Token); ok && cur == wsConn {
 			h.conns.Delete(wsConn.Token)
+			clearServerConnCounts(wsConn.ServerID)
 			// 没有新连接接管 → 真的下线了,立即标 offline + 发通知(否则要等 traffic collector 下一轮 60s+ 检测)
 			// MarkOffline 用带超时的 ctx;通知发送用 context.Background() —— SendServer* 内部异步 go routine 发 telegram,
 			// 函数返回后 ctx 取消会把 telegram HTTP 请求一起 abort,通知发不出去。
@@ -1342,8 +1330,7 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 	}
 
 	// 存最近一次 group 并发连接数(nil = 该 server 当前无连接,覆盖清零)。
-	connCountsByServer.Store(wsConn.ServerID, trafficPayload.ConnCounts)
-	recordManagementConnections(wsConn.ServerID, trafficPayload.ConnCounts, time.Now())
+	recordServerConnCounts(wsConn.ServerID, trafficPayload.ConnCounts, time.Now())
 
 	// 系统级网卡累计 — 同 HTTP path 的 RemoteTrafficHandler 处理。WS path 之前漏了这段,
 	// 导致 source=system 的 server 在 WS 连接模式下 system_*_cycle 永远不动 → traffic_used 静止。
@@ -2064,6 +2051,7 @@ func (h *RemoteWSHandler) CloseByServerID(serverID int64) {
 		}
 	}
 	h.clearUserSpeedCache(serverID)
+	clearServerConnCounts(serverID)
 }
 
 // 按服务器 ID 返回服务器的 WebSocket 连接

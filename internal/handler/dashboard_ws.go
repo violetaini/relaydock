@@ -243,7 +243,7 @@ func (h *DashboardWSHub) buildAdminSnapshot(ctx context.Context, username string
 	snap := map[string]any{
 		"type":            "realtime",
 		"servers":         h.servers.BuildRemoteServersList(ctx).Servers,
-		"userConnections": AggregateUserConnCounts(),
+		"userConnections": AggregateUserConnCountsWithRepo(ctx, h.repo),
 	}
 	if s := h.callJSON(h.trafficSummary, "/api/traffic/summary", username); s != nil {
 		snap["trafficSummary"] = s

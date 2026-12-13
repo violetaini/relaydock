@@ -220,6 +220,7 @@ func (h *XrayServerHandler) AdoptReplacementIntoRecycledServer(w stdhttp.Respons
 	isPullConnected := restored.ConnectionMode == storage.ConnectionModePull && !restored.UsesPortableAgent()
 	if !isPullConnected && restored.Status == storage.RemoteServerStatusConnected {
 		_, _, _, _ = h.repo.MarkRemoteServerOfflineByID(r.Context(), restored.ID)
+		clearServerConnCounts(restored.ID)
 		restored.Status = storage.RemoteServerStatusOffline
 	}
 	h.markServerRecoveryIfSnapshotExists(r.Context(), restored.ID)

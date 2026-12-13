@@ -1072,6 +1072,9 @@ func (h *MigrateHandler) PatchClientEmails(w http.ResponseWriter, r *http.Reques
 						ServerID: s.ID, ServerName: s.Name, InboundTag: tag, Email: cli.email, WasNew: wasNew,
 					})
 				}
+				if h.rm != nil && h.rm.limiterPusher != nil {
+					go h.rm.limiterPusher.PushToServer(context.Background(), s.ID)
+				}
 			}
 		}()
 	}

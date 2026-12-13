@@ -460,6 +460,96 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 		usernames[sa.Username] = true
 	}
 
+	// Collect physical node owners and routed admin nodes so node owners (including admin)
+	// receive unlimited ConnGroup entries and have their live connections tracked on Agent.
+	type physicalOwnerNode struct {
+		nodeID   int64
+		username string
+		protocol string
+	}
+	physicalOwnersByTag := make(map[string][]physicalOwnerNode)
+	physicalTagByNodeID := make(map[int64]string)
+	nodeByID := make(map[int64]storage.Node)
+	type routedAdminTarget struct {
+		nodeID    int64
+		parentTag string
+		email     string
+		owner     string
+	}
+	var routedAdminTargets []routedAdminTarget
+	if serverName != "" {
+		deletingCreationOwners := make(map[string]bool)
+		if creations, cErr := p.repo.ListUserManagedNodeCreations(ctx, "", 0); cErr == nil {
+			for _, cr := range creations {
+				if cr.ServerID == serverID && cr.State == storage.UserManagedNodeDeleting {
+					deletingCreationOwners[cr.InboundTag+"\x00"+cr.Username] = true
+				}
+			}
+		}
+		if nodes, nErr := p.repo.ListAllNodes(ctx); nErr == nil {
+			for _, n := range nodes {
+				nodeByID[n.ID] = n
+				isPhysical := n.NodeType != "routed" && (n.ParentNodeID == nil || *n.ParentNodeID == 0)
+				if isPhysical && n.OriginalServer == serverName && n.InboundTag != "" {
+					physicalTagByNodeID[n.ID] = n.InboundTag
+					if !n.Enabled {
+						continue
+					}
+					owner := strings.TrimSpace(n.Username)
+					if owner == "" {
+						owner = "admin"
+					}
+					if deletingCreationOwners[n.InboundTag+"\x00"+owner] {
+						continue
+					}
+					if canonicalManagedProtocol(n.Protocol) == "wireguard" {
+						provisionable, provErr := p.repo.ManagedWireGuardNodeAuthorityProvisionable(ctx, n.ID)
+						if provErr != nil || !provisionable {
+							continue
+						}
+					}
+					physicalOwnersByTag[n.InboundTag] = append(physicalOwnersByTag[n.InboundTag], physicalOwnerNode{
+						nodeID: n.ID, username: owner, protocol: n.Protocol,
+					})
+					usernames[owner] = true
+				}
+			}
+			for tag, list := range physicalOwnersByTag {
+				sort.Slice(list, func(i, j int) bool { return list[i].nodeID < list[j].nodeID })
+				physicalOwnersByTag[tag] = list
+			}
+			if adminRefs, aErr := p.repo.ListRoutedAdminEmailNodes(ctx); aErr == nil {
+				for _, ref := range adminRefs {
+					n, ok := nodeByID[ref.NodeID]
+					if !ok || !n.Enabled || strings.TrimSpace(ref.Email) == "" {
+						continue
+					}
+					parentTag := ""
+					if n.ParentNodeID != nil && *n.ParentNodeID > 0 {
+						parentTag = physicalTagByNodeID[*n.ParentNodeID]
+					}
+					if parentTag == "" && n.OriginalServer == serverName {
+						parentTag = strings.TrimSpace(n.InboundTag)
+					}
+					if parentTag == "" {
+						continue
+					}
+					owner := strings.TrimSpace(ref.Username)
+					if owner == "" {
+						owner = strings.TrimSpace(n.Username)
+					}
+					if owner == "" {
+						owner = "admin"
+					}
+					routedAdminTargets = append(routedAdminTargets, routedAdminTarget{
+						nodeID: n.ID, parentTag: parentTag, email: ref.Email, owner: owner,
+					})
+					usernames[owner] = true
+				}
+			}
+		}
+	}
+
 	// 缓存 user 对象(指针)和套餐(指针);**不预算限速值** — 现在同一用户在不同 inbound 上限速可能不同,
 	// 推迟到内层按 (user, pkg, node_id) lookup。
 	userMap := make(map[string]*storage.User)
@@ -556,6 +646,29 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 	tagUsers := make(map[string][]WSUserLimitInfo)
 	tagWireGuardPeers := make(map[string]map[string]string)
 	tagPkgIDs := make(map[string]map[int64]bool)
+	emittedTagEmails := make(map[string]map[string]bool)
+	recordEmittedTagEmail := func(tag, email string) bool {
+		if emittedTagEmails[tag] == nil {
+			emittedTagEmails[tag] = make(map[string]bool)
+		}
+		if emittedTagEmails[tag][email] {
+			return false
+		}
+		emittedTagEmails[tag][email] = true
+		return true
+	}
+	// Track every known credential email on each inbound (including revoked/inactive configs)
+	// so base desired/snapshot fallback never re-authorizes or misattributes another user's email.
+	allServerConfigEmails := make(map[string]map[string]bool)
+	for _, c := range configs {
+		if allServerConfigEmails[c.InboundTag] == nil {
+			allServerConfigEmails[c.InboundTag] = make(map[string]bool)
+		}
+		allServerConfigEmails[c.InboundTag][c.Username+"__"+c.InboundTag] = true
+		if credEmail := extractLimiterCredentialEmail(c.CredentialJSON); credEmail != "" {
+			allServerConfigEmails[c.InboundTag][credEmail] = true
+		}
+	}
 	// Empty snapshots are intentional. They clear stale per-user limits that may
 	// remain on an Agent after the last user is removed from an inbound.
 	for tag := range allInboundTags {
@@ -661,7 +774,17 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 			strings.EqualFold(strings.TrimSpace(c.Protocol), "wireguard") &&
 			!hasManagedAccess && !hasDirectAccess && !hasPackageAccess &&
 			(!managedState.present || managedState.peerRemovalUnconfirmed || hasLegacyPackageCredentialProvenance)
-		if !hasManagedAccess && !hasDirectAccess && !hasPackageAccess &&
+		var ownerNodeID int64
+		ownsNode := false
+		for _, ownerNode := range physicalOwnersByTag[c.InboundTag] {
+			if ownerNode.username == c.Username {
+				ownerNodeID = ownerNode.nodeID
+				ownsNode = true
+				break
+			}
+		}
+		hasOwnerAccess := ownsNode && user.IsActive && !pendingDeletionUsers[c.Username] && !pendingDisableUsers[c.Username] && !overLimitUsers[c.Username]
+		if !hasOwnerAccess && !hasManagedAccess && !hasDirectAccess && !hasPackageAccess &&
 			!hasOverLimitPackageResidual && !hasDeletionResidual && !hasDisableResidual && !hasManagedRevocationResidual &&
 			!hasWireGuardCredentialResidual {
 			continue
@@ -732,6 +855,9 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 			evalRefs = []storage.InboundNodeRef{{}}
 		}
 		physicalNodeID := evalRefs[0].NodeID
+		if physicalNodeID == 0 && ownsNode {
+			physicalNodeID = ownerNodeID
+		}
 		nodeTrafficDenied := false
 		speedMbps, deviceLimit := float64(0), 0
 		if hasManagedAccess && hasManagedLimit {
@@ -758,7 +884,7 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 				speedMbps = strictestPositiveFloat(speedMbps, nodeSpeed)
 				deviceLimit = strictestPositiveInt(deviceLimit, nodeDevices)
 			}
-		} else if !hasDeletionResidual && !hasDisableResidual && !hasOverLimitPackageResidual && !hasManagedRevocationResidual &&
+		} else if !hasOwnerAccess && !hasDeletionResidual && !hasDisableResidual && !hasOverLimitPackageResidual && !hasManagedRevocationResidual &&
 			!hasWireGuardCredentialResidual {
 			// A desired source can briefly outlive its grant state until the
 			// reconciler versions it inactive. It must not fall through to an
@@ -772,6 +898,12 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 			deviceLimit = revocationResidualDenyConnectionLimit
 		}
 		limitEmail := user.Username + "__" + c.InboundTag
+		if credEmail := extractLimiterCredentialEmail(c.CredentialJSON); credEmail != "" && (ownsNode || user.Role == storage.RoleAdmin) {
+			limitEmail = credEmail
+		}
+		if !recordEmittedTagEmail(c.InboundTag, limitEmail) {
+			continue
+		}
 		tagUsers[c.InboundTag] = append(tagUsers[c.InboundTag], WSUserLimitInfo{
 			// email 必须与 generateCredential 写进 xray inbound 的 client email 一致 —— 强制 <username>__<inboundTag>
 			// (自动子账户格式)。此前这里用纯 username,导致限速器按 username 记账、xray 流量走子账户 email,
@@ -855,6 +987,9 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 		if physID == 0 {
 			physID = ref.NodeID // 兜底:父未知时按自身,避免 group="user|0" 把不同节点误并
 		}
+		if !recordEmittedTagEmail(sa.InboundTag, sa.Email) {
+			continue
+		}
 		tagUsers[sa.InboundTag] = append(tagUsers[sa.InboundTag], WSUserLimitInfo{
 			Email:       sa.Email,
 			SpeedLimit:  speedBytes,
@@ -867,6 +1002,120 @@ func (p *LimiterConfigPusher) BuildLimiterConfigForServer(ctx context.Context, s
 				tagPkgIDs[sa.InboundTag] = make(map[int64]bool)
 			}
 			tagPkgIDs[sa.InboundTag][user.PackageID] = true
+		}
+	}
+
+	// Base creation-time / imported owner credentials in desired or snapshot inbound JSON,
+	// plus routed admin placeholders, so owner traffic (such as admin) also gets ConnGroup entries.
+	if len(physicalOwnersByTag) > 0 || len(routedAdminTargets) > 0 {
+		allUsers, _ := p.repo.ListUsers(ctx, 100000)
+		allUsersByEmail := make(map[string]string, len(allUsers))
+		for _, u := range allUsers {
+			if u.Email != "" {
+				allUsersByEmail[u.Email] = u.Username
+			}
+		}
+		allSubaccountEmails := make(map[string]bool)
+		if allSubs, sErr := p.repo.ListAllSubaccounts(ctx); sErr == nil {
+			for _, sub := range allSubs {
+				if sub.Email != "" {
+					allSubaccountEmails[sub.Email] = true
+				}
+			}
+		}
+		desiredByTag := make(map[string]storage.DesiredInbound)
+		if desiredList, dErr := p.repo.ListActiveDesiredInbounds(ctx, serverID); dErr == nil {
+			for _, d := range desiredList {
+				desiredByTag[d.InboundTag] = d
+			}
+		}
+		var snapshotInbounds map[string][]limiterSnapshotInboundClient
+		loadSnapshotInbounds := func() map[string][]limiterSnapshotInboundClient {
+			if snapshotInbounds != nil {
+				return snapshotInbounds
+			}
+			snapshotInbounds = make(map[string][]limiterSnapshotInboundClient)
+			if snap, sErr := p.repo.GetCurrentXraySnapshot(ctx, serverID); sErr == nil && snap != nil {
+				snapshotInbounds = extractSnapshotLimiterClients(snap.ConfigJSON)
+			}
+			return snapshotInbounds
+		}
+
+		ownerTags := make([]string, 0, len(physicalOwnersByTag))
+		for tag := range physicalOwnersByTag {
+			ownerTags = append(ownerTags, tag)
+		}
+		sort.Strings(ownerTags)
+		for _, tag := range ownerTags {
+			var ownerNode physicalOwnerNode
+			var ownerFound bool
+			for _, candidate := range physicalOwnersByTag[tag] {
+				ownerUser := userMap[candidate.username]
+				if ownerUser != nil && ownerUser.IsActive &&
+					!pendingDeletionUsers[candidate.username] &&
+					!pendingDisableUsers[candidate.username] &&
+					!overLimitUsers[candidate.username] {
+					ownerNode = candidate
+					ownerFound = true
+					break
+				}
+			}
+			if !ownerFound || canonicalManagedProtocol(ownerNode.protocol) == "wireguard" {
+				continue
+			}
+
+			var clientEmails []string
+			protocol := canonicalManagedProtocol(ownerNode.protocol)
+			if desired, ok := desiredByTag[tag]; ok {
+				proto, emails := extractInboundLimiterClients(string(desired.InboundJSON))
+				if proto != "" {
+					protocol = canonicalManagedProtocol(proto)
+				}
+				clientEmails = emails
+			} else if existingDesired, gErr := p.repo.GetDesiredInbound(ctx, serverID, tag); gErr == nil && existingDesired == nil {
+				for _, item := range loadSnapshotInbounds()[tag] {
+					if item.protocol != "" {
+						protocol = canonicalManagedProtocol(item.protocol)
+					}
+					clientEmails = append(clientEmails, item.email)
+				}
+			}
+			if protocol == "wireguard" {
+				continue
+			}
+
+			for _, clientEmail := range clientEmails {
+				if clientEmail == "" ||
+					strings.HasPrefix(clientEmail, "_admin__") ||
+					strings.HasPrefix(clientEmail, "_arcway_wireguard_probe_") ||
+					allSubaccountEmails[clientEmail] ||
+					allServerConfigEmails[tag][clientEmail] ||
+					limiterEmailBelongsToOtherUser(clientEmail, ownerNode.username, allUsers, allUsersByEmail) {
+					continue
+				}
+				if !recordEmittedTagEmail(tag, clientEmail) {
+					continue
+				}
+				tagUsers[tag] = append(tagUsers[tag], WSUserLimitInfo{
+					Email:     clientEmail,
+					ConnGroup: connGroupKey(ownerNode.username, ownerNode.nodeID),
+				})
+			}
+		}
+
+		for _, target := range routedAdminTargets {
+			ownerUser := userMap[target.owner]
+			if ownerUser == nil || !ownerUser.IsActive ||
+				pendingDeletionUsers[target.owner] || pendingDisableUsers[target.owner] || overLimitUsers[target.owner] {
+				continue
+			}
+			if !recordEmittedTagEmail(target.parentTag, target.email) {
+				continue
+			}
+			tagUsers[target.parentTag] = append(tagUsers[target.parentTag], WSUserLimitInfo{
+				Email:     target.email,
+				ConnGroup: connGroupKey(target.owner, target.nodeID),
+			})
 		}
 	}
 
@@ -1548,4 +1797,108 @@ func (p *LimiterConfigPusher) PushToAllEmbeddedServers(ctx context.Context) {
 			p.PushToServer(ctx, s.ID)
 		}
 	}
+}
+
+
+type limiterSnapshotInboundClient struct {
+	protocol string
+	email    string
+}
+
+func extractLimiterCredentialEmail(credentialJSON string) string {
+	if strings.TrimSpace(credentialJSON) == "" {
+		return ""
+	}
+	var obj map[string]interface{}
+	if err := json.Unmarshal([]byte(credentialJSON), &obj); err != nil {
+		return ""
+	}
+	email, _ := obj["email"].(string)
+	return strings.TrimSpace(email)
+}
+
+func extractInboundLimiterClients(inboundJSON string) (string, []string) {
+	if strings.TrimSpace(inboundJSON) == "" {
+		return "", nil
+	}
+	var doc struct {
+		Protocol string                 `json:"protocol"`
+		Settings map[string]interface{} `json:"settings"`
+	}
+	if err := json.Unmarshal([]byte(inboundJSON), &doc); err != nil || doc.Settings == nil {
+		return doc.Protocol, nil
+	}
+	var emails []string
+	seen := make(map[string]bool)
+	for _, listKey := range []string{"clients", "users", "accounts", "peers"} {
+		rawList, ok := doc.Settings[listKey]
+		if !ok {
+			continue
+		}
+		items, ok := rawList.([]interface{})
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			m, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			em, _ := m["email"].(string)
+			em = strings.TrimSpace(em)
+			if em != "" && !seen[em] {
+				seen[em] = true
+				emails = append(emails, em)
+			}
+		}
+	}
+	return doc.Protocol, emails
+}
+
+func extractSnapshotLimiterClients(configJSON string) map[string][]limiterSnapshotInboundClient {
+	if strings.TrimSpace(configJSON) == "" {
+		return nil
+	}
+	var root struct {
+		Inbounds []json.RawMessage `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(configJSON), &root); err != nil {
+		return nil
+	}
+	out := make(map[string][]limiterSnapshotInboundClient, len(root.Inbounds))
+	for _, raw := range root.Inbounds {
+		var header struct {
+			Tag string `json:"tag"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil || strings.TrimSpace(header.Tag) == "" {
+			continue
+		}
+		proto, emails := extractInboundLimiterClients(string(raw))
+		tag := strings.TrimSpace(header.Tag)
+		for _, email := range emails {
+			out[tag] = append(out[tag], limiterSnapshotInboundClient{protocol: proto, email: email})
+		}
+	}
+	return out
+}
+
+func limiterEmailBelongsToOtherUser(email, ownerUsername string, users []storage.User, usersByEmail map[string]string) bool {
+	if matchedUser, ok := usersByEmail[email]; ok && matchedUser != ownerUsername {
+		return true
+	}
+	bestMatch := ""
+	bestPrefixLen := 0
+	for _, u := range users {
+		if email == u.Username {
+			return u.Username != ownerUsername
+		}
+		if len(u.Username) > bestPrefixLen && strings.HasPrefix(email, u.Username+"__") {
+			bestPrefixLen = len(u.Username)
+			bestMatch = u.Username
+		}
+	}
+	if bestMatch != "" && bestMatch != ownerUsername {
+		return true
+	}
+	return false
 }

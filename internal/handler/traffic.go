@@ -380,7 +380,7 @@ func (h *TrafficHandler) handleUserConnections(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	h.writeJSON(w, http.StatusOK, map[string]any{"success": true, "connections": AggregateUserConnCounts()})
+	h.writeJSON(w, http.StatusOK, map[string]any{"success": true, "connections": AggregateUserConnCountsWithRepo(r.Context(), h.repo)})
 }
 
 // emailBaseline 加载 <= date 的 email 级 baseline,key = "<server_id>|<email>"。
@@ -938,7 +938,9 @@ func (h *RemoteTrafficHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	recordManagementConnections(serverID, req.ConnCounts, time.Now())
+	if req.Stats != nil || req.ConnCounts != nil {
+		recordServerConnCounts(serverID, req.ConnCounts, time.Now())
+	}
 
 	// 系统级网卡累计:把 delta 累加到 server.system_*_cycle(用于 traffic_source='system')。
 	// 老 agent 不上报 → req.System == nil → 跳过,server 视图自动回退 xray 路径。

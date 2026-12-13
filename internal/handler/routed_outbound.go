@@ -332,6 +332,9 @@ func (h *RoutedOutboundHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.remoteManage != nil && h.remoteManage.limiterPusher != nil {
+		go h.remoteManage.limiterPusher.PushToServer(context.Background(), serverID)
+	}
 	log.Printf("[RoutedOutbound] created routed node id=%d tag=%s parent=%d creator=%s", created.ID, outboundTag, parent.ID, creatorUsername)
 	respondJSON(w, http.StatusOK, map[string]any{
 		"success": true,
