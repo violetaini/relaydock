@@ -10,9 +10,9 @@ for tool in curl sha256sum; do
 done
 
 case "$(uname -m)" in
-    x86_64) arch=amd64 ;;
-    aarch64) arch=arm64 ;;
-    armv7*) arch=armv7 ;;
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    armv7*|armv8l) arch=armv7 ;;
     mips*)
         case "$(sed -n "s/^DISTRIB_ARCH=['\"]*\([^'\"]*\).*/\1/p" /etc/openwrt_release)" in
             mipsel_*) arch=mipsle ;;
@@ -42,6 +42,10 @@ cleanup() {
     restored=1
     if [ "$changed" = 1 ] && [ "$committed" = 0 ]; then
         echo "The probe could not connect. Restoring the previous state." >&2
+        if [ -f "$directory/agent.log" ]; then
+            echo "Recent agent.log:" >&2
+            tail -n 15 "$directory/agent.log" >&2
+        fi
         "$service" stop
         if [ "$previous_enabled" = 0 ]; then "$service" disable; fi
         if [ "$previous" = 1 ]; then
@@ -50,18 +54,17 @@ cleanup() {
             mv -f "$work/previous-init" "$service" || restored=0
             if [ "$previous_running" = 1 ] && [ "$restored" = 1 ]; then "$service" start || restored=0; fi
         else
-            rm -f "$service" "$directory/agent" "$directory/config.yaml" "$directory/identity"
+            rm -f "$service" "$directory/agent" "$directory/config.yaml" "$directory/identity" "$directory/ready" "$directory/agent.log"
+            rm -rf "$directory/xray" "$directory/wss-site"
         fi
     fi
     if [ "$restored" = 0 ]; then
         echo "Unable to restore the previous probe. Staged files are retained at $work." >&2
     elif [ -n "$work" ]; then
-        rm -f "$work/agent" "$work/config.yaml" "$work/init" "$work/checksums.txt" \
-            "$work/previous-agent" "$work/previous-config" "$work/previous-init"
-        rmdir "$work"
+        rm -rf "$work"
     fi
-    if [ "$created" = 1 ] && [ "$committed" = 0 ]; then rmdir "$directory"; fi
-    rmdir "$lock"
+    if [ "$created" = 1 ] && [ "$committed" = 0 ]; then rmdir "$directory" 2>/dev/null || true; fi
+    rmdir "$lock" 2>/dev/null || true
     exit "$result"
 }
 trap cleanup EXIT
@@ -90,16 +93,17 @@ if [ "$INSTALL_MODE" = embedded ]; then
     required_mib=96
     wait_seconds=240
 fi
-free_kb=$(df -Pk "$directory" | awk 'NR == 2 { print $4 }')
+free_kb=$((df -Pk "$directory" 2>/dev/null || df -k "$directory" 2>/dev/null || true) | awk 'END { if (NF >= 4 && $4 ~ /^[0-9]+$/) print $4 }')
 if [ -n "$free_kb" ] && [ "$free_kb" -lt "$((required_mib * 1024))" ]; then
     echo "At least $required_mib MiB of free writable storage is required for this installation." >&2
     exit 1
 fi
 
 asset=relaydock-portable-linux-$arch
+echo "Downloading $asset..."
 curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 60 \
     -o "$work/checksums.txt" "$RELEASE_URL/checksums.txt"
-checksum=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1 }' "$work/checksums.txt")
+checksum=$(awk -v asset="$asset" '{ sub(/\r$/, ""); if ($2 == asset || $2 == "*" asset) print $1 }' "$work/checksums.txt")
 case "$checksum" in ''|*[!a-fA-F0-9]*) echo "Missing or ambiguous checksum for $asset." >&2; exit 1 ;; esac
 [ "${#checksum}" -eq 64 ] || { echo "Invalid checksum for $asset." >&2; exit 1; }
 curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 240 \
@@ -125,7 +129,14 @@ chmod 0755 "$work/init"
 if [ "$previous" = 1 ]; then
     cp "$directory/config.yaml" "$work/previous-config"
     cp -p "$service" "$work/previous-init"
-    if [ "$previous_running" = 1 ]; then "$service" stop; fi
+    if [ "$previous_running" = 1 ]; then
+        "$service" stop
+        stop_wait=0
+        while "$service" running && [ "$stop_wait" -lt 10 ]; do
+            sleep 1
+            stop_wait=$((stop_wait + 1))
+        done
+    fi
 fi
 changed=1
 if [ "$previous" = 1 ]; then mv "$directory/agent" "$work/previous-agent"; fi
@@ -135,6 +146,7 @@ mv -f "$work/agent" "$directory/agent"
 mv -f "$work/config.yaml" "$directory/config.yaml"
 mv -f "$work/init" "$service"
 "$service" start
+echo "Starting RelayDock Agent and waiting for connection..."
 attempts=0
 while [ ! -f "$directory/ready" ] && [ "$attempts" -lt "$wait_seconds" ]; do
     sleep 1

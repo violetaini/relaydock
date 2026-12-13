@@ -1,24 +1,48 @@
 $ErrorActionPreference = 'Stop'
 $admin = [Security.Principal.WindowsBuiltInRole]::Administrator
-$current = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$current = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (!$current.IsInRole($admin)) { throw 'Run this installer in an elevated PowerShell window.' }
 
-$arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
-    'X64' { 'amd64' }
-    'Arm64' { 'arm64' }
-    default { throw 'Supported Windows architectures are x64 and ARM64.' }
+$osArch = $null
+try {
+    $rtArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    if ($null -ne $rtArch) { $osArch = $rtArch.ToString() }
+} catch {}
+if (-not $osArch) {
+    $osArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 }
-$curl = Join-Path $env:WINDIR 'System32\curl.exe'
-if (!(Test-Path -LiteralPath $curl -PathType Leaf)) { throw 'This version of Windows requires the system curl.exe.' }
+if (-not $osArch -and [Environment]::Is64BitOperatingSystem) {
+    $osArch = 'AMD64'
+}
+$arch = switch (($osArch + '').Trim().ToUpperInvariant()) {
+    'X64'   { 'amd64' }
+    'AMD64' { 'amd64' }
+    'ARM64' { 'arm64' }
+    default { throw "Supported Windows architectures are x64 and ARM64 (detected: $osArch)." }
+}
+
+$curl = $null
+foreach ($candidate in @(
+    (Join-Path $env:WINDIR 'System32\curl.exe'),
+    (Join-Path $env:WINDIR 'Sysnative\curl.exe')
+)) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        $curl = $candidate
+        break
+    }
+}
+
 $taskName = 'RelayDock Agent'
-$directory = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RelayDock-Agent'
+$programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { [Environment]::GetFolderPath('ProgramFiles') }
+$directory = Join-Path $programFiles 'RelayDock-Agent'
 $exe = Join-Path $directory 'agent.exe'
 $config = Join-Path $directory 'config.yaml'
 $marker = Join-Path $directory 'identity'
 $ready = Join-Path $directory 'ready'
-$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-$mutex = [Threading.Mutex]::new($false, 'Global\RelayDockAgentInstall')
+$logFile = Join-Path $directory 'agent.log'
+$admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+$mutex = New-Object Threading.Mutex($false, 'Global\RelayDockAgentInstall')
 $locked = $false
 $created = $false
 $changed = $false
@@ -31,15 +55,59 @@ $rollbackSucceeded = $true
 function Stop-ProbeTask {
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 30; $i++) {
-        if ((Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State -ne 'Running') { return }
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($null -eq $task -or $task.State -ne 'Running') { break }
+        Start-Sleep -Milliseconds 200
+    }
+    try {
+        Get-CimInstance Win32_Process -Filter "Name='agent.exe'" -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.Equals($exe, [StringComparison]::OrdinalIgnoreCase)
+        } | ForEach-Object {
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+    for ($i = 0; $i -lt 25; $i++) {
+        $stillRunning = $false
+        try {
+            $match = Get-CimInstance Win32_Process -Filter "Name='agent.exe'" -ErrorAction SilentlyContinue | Where-Object {
+                $_.ExecutablePath -and $_.ExecutablePath.Equals($exe, [StringComparison]::OrdinalIgnoreCase)
+            }
+            if ($match) { $stillRunning = $true }
+        } catch {}
+        if (!$stillRunning) { return }
         Start-Sleep -Milliseconds 200
     }
     throw 'The previous probe did not stop.'
 }
 
 function Get-ReleaseFile($name, $target) {
-    & $curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 240 -o $target "$ReleaseURL/$name"
-    if ($LASTEXITCODE -ne 0) { throw "Unable to download $name." }
+    $uri = "$ReleaseURL/$name"
+    if ($curl) {
+        & $curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 240 -o $target $uri
+        if ($LASTEXITCODE -eq 0) { return }
+        throw "Unable to download $name (curl exit code $LASTEXITCODE)."
+    }
+    $oldProgress = $ProgressPreference
+    $oldTLS = [Net.ServicePointManager]::SecurityProtocol
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        [Net.ServicePointManager]::SecurityProtocol = $oldTLS -bor [Net.SecurityProtocolType]::Tls12
+        $lastError = $null
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $target -TimeoutSec 240
+                return
+            } catch {
+                $lastError = $_
+                if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+            }
+        }
+        throw "Unable to download $name. $lastError"
+    } finally {
+        $ProgressPreference = $oldProgress
+        [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+    }
 }
 
 try {
@@ -65,15 +133,17 @@ try {
         $previousTask = Export-ScheduledTask -TaskName $taskName
         $previousRunning = $existing.State -eq 'Running'
     } else {
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        $created = $true
+        $acl = New-Object Security.AccessControl.DirectorySecurity
         $acl.SetAccessRuleProtection($true, $false)
         $acl.SetOwner($admins)
         foreach ($sid in @($admins, $system)) {
-            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-                $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+            $rule = New-Object Security.AccessControl.FileSystemAccessRule(
+                $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($rule)
         }
-        [IO.Directory]::CreateDirectory($directory, $acl) | Out-Null
-        $created = $true
+        Set-Acl -LiteralPath $directory -AclObject $acl
     }
 
     $work = Join-Path $directory ('.install-' + [guid]::NewGuid().ToString('N'))
@@ -81,10 +151,12 @@ try {
     $asset = "relaydock-portable-windows-$arch.exe"
     $checksums = Join-Path $work 'checksums.txt'
     $binary = Join-Path $work 'agent.exe'
+    Write-Output "Downloading $asset..."
     Get-ReleaseFile 'checksums.txt' $checksums
     $pattern = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($asset) + '$'
     $hashes = @(Get-Content -LiteralPath $checksums | ForEach-Object {
-        if ($_ -match $pattern) { $Matches[1] }
+        $line = ($_ + '').Trim()
+        if ($line -match $pattern) { $Matches[1] }
     })
     if ($hashes.Count -ne 1) { throw "Missing or ambiguous checksum for $asset." }
     Get-ReleaseFile $asset $binary
@@ -99,8 +171,9 @@ try {
     }
     $changed = $true
     Move-Item -LiteralPath $binary -Destination $exe -Force
-    [IO.File]::WriteAllText($config, $ProbeConfig, [Text.UTF8Encoding]::new($false))
-    [IO.File]::WriteAllText($marker, $ProbeID)
+    $utf8NoBom = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($config, $ProbeConfig, $utf8NoBom)
+    [IO.File]::WriteAllText($marker, $ProbeID, $utf8NoBom)
     Remove-Item -LiteralPath $ready -Force -ErrorAction SilentlyContinue
 
     $arguments = '-portable -config "' + $config + '" -ready-file "' + $ready + '"'
@@ -109,9 +182,19 @@ try {
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
+    Write-Output 'Starting RelayDock Agent and waiting for connection...'
     $waitSeconds = if ($InstallMode -eq 'embedded') { 240 } else { 60 }
-    for ($i = 0; $i -lt $waitSeconds -and !(Test-Path -LiteralPath $ready -PathType Leaf); $i++) { Start-Sleep -Seconds 1 }
-    if (!(Test-Path -LiteralPath $ready -PathType Leaf)) { throw "The Agent did not authenticate within $waitSeconds seconds." }
+    for ($i = 0; $i -lt $waitSeconds -and !(Test-Path -LiteralPath $ready -PathType Leaf); $i++) {
+        Start-Sleep -Seconds 1
+    }
+    if (!(Test-Path -LiteralPath $ready -PathType Leaf)) {
+        $detail = ''
+        if (Test-Path -LiteralPath $logFile -PathType Leaf) {
+            $tail = (Get-Content -LiteralPath $logFile -Tail 15 -ErrorAction SilentlyContinue) -join "`n"
+            if ($tail) { $detail = "`nRecent agent.log:`n$tail" }
+        }
+        throw "The Agent did not authenticate within $waitSeconds seconds.$detail"
+    }
     $committed = $true
     Write-Output 'Agent connected to RelayDock.'
 } finally {
@@ -132,13 +215,13 @@ try {
         throw "Unable to restore the previous probe. Staged files are retained at $work. $_"
     } finally {
         if ($work -and $rollbackSucceeded) {
-            $staged = @('checksums.txt', 'agent.exe', 'previous.exe', 'previous.yaml') | ForEach-Object { Join-Path $work $_ }
-            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
         if ($created -and !$committed -and $rollbackSucceeded) {
-            Remove-Item -LiteralPath @($exe, $config, $marker, $ready) -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $directory -Force -ErrorAction SilentlyContinue
+            if ((Test-Path -LiteralPath $directory -PathType Container) -and
+                !((Get-Item -LiteralPath $directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

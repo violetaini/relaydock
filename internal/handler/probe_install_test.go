@@ -103,8 +103,8 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		name, interpreter, filename string
 		required                    []string
 	}{
-		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent"}},
-		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn"}},
+		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory"}},
+		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log"}},
 	} {
 		t.Run(platform.name, func(t *testing.T) {
 			command := result.InstallCommands[platform.name]

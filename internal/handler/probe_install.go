@@ -42,7 +42,7 @@ func (h *XrayServerHandler) writeProbeInstallScript(w http.ResponseWriter, r *ht
 		http.Error(w, "This installer requires an HTTPS master URL and its public key", http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	filename := "install-probe.sh"
 	if platform == "windows" {
 		filename = "install-probe.ps1"
@@ -98,11 +98,11 @@ func (h *XrayServerHandler) buildPortableInstallCommands(r *http.Request, server
 		}
 		scriptURL := masterURL + "/api/remote/install.sh?" + url.Values{"platform": {platform}}.Encode()
 		if platform == "windows" {
-			commands[platform] = fmt.Sprintf(`& { $ErrorActionPreference = 'Stop'; $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); if (!$identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open Windows PowerShell as Administrator' }; $oldTLS = [Net.ServicePointManager]::SecurityProtocol; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{ Authorization = %s } -Uri %s; & ([scriptblock]::Create($response.Content)) } finally { [Net.ServicePointManager]::SecurityProtocol = $oldTLS } }`,
+			commands[platform] = fmt.Sprintf(`& { $ErrorActionPreference = 'Stop'; $identity = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); if (!$identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open Windows PowerShell as Administrator' }; $oldTLS = [Net.ServicePointManager]::SecurityProtocol; try { [Net.ServicePointManager]::SecurityProtocol = $oldTLS -bor [Net.SecurityProtocolType]::Tls12; $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{ Authorization = %s } -Uri %s; $script = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }; & ([scriptblock]::Create($script)) } finally { [Net.ServicePointManager]::SecurityProtocol = $oldTLS } }`,
 				powerShellQuote("Bearer "+ticket), powerShellQuote(scriptURL))
 			continue
 		}
-		commands[platform] = fmt.Sprintf(`(set -eu; [ "$(id -u)" = 0 ] && [ -r /etc/openwrt_release ] || { echo 'OpenWrt root shell required' >&2; exit 1; }; umask 077; if ! command -v curl >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then if command -v apk >/dev/null; then apk add curl ca-bundle; else opkg update && opkg install curl ca-bundle; fi; fi; installer="$(mktemp /tmp/relaydock-probe.XXXXXX)"; trap 'rm -f "$installer"' EXIT; trap 'exit 130' HUP INT TERM; curl -qfsS --proto '=https' --connect-timeout 15 --max-time 90 -H %s -o "$installer" %s; sh "$installer")`,
+		commands[platform] = fmt.Sprintf(`(set -eu; [ "$(id -u)" = 0 ] && [ -r /etc/openwrt_release ] || { echo 'OpenWrt root shell required' >&2; exit 1; }; umask 077; if ! command -v curl >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then if command -v apk >/dev/null; then apk update && apk add curl ca-bundle; else opkg update && opkg install curl ca-bundle; fi; fi; installer="$(mktemp /tmp/relaydock-probe.XXXXXX)"; trap 'rm -f "$installer"' EXIT; trap 'exit 130' HUP INT TERM; curl -qfsS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 -H %s -o "$installer" %s; sh "$installer")`,
 			shellSingleQuote("Authorization: Bearer "+ticket), shellSingleQuote(scriptURL))
 	}
 	return commands, nil
