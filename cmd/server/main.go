@@ -1119,6 +1119,9 @@ func main() {
 		}
 	})))
 	mux.HandleFunc("/api/public/login-wallpaper", systemSettingsHandler.GetLoginWallpaperPublic)
+	backgroundMediaHandler := handler.NewBackgroundMediaHandler(filepath.Join(dataDirectory, "backgrounds"))
+	mux.Handle("/api/admin/system-settings/background-video", auth.RequireAdmin(tokenStore, userRepo, backgroundMediaHandler.AdminHandler()))
+	mux.HandleFunc("/api/public/background-video/", backgroundMediaHandler.HandlePublicServe)
 	// 项目品牌:管理员可自定义名称、Logo 和 favicon；登录前也只读公开这三个无敏感字段。
 	mux.Handle("/api/admin/system-settings/branding", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {

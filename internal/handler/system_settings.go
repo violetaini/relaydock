@@ -1234,7 +1234,7 @@ func (h *SystemSettingsHandler) SetBranding(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	if req.LoginBackgroundMode != "" && req.LoginBackgroundMode != "gradient" && req.LoginBackgroundMode != "fixed" && req.LoginBackgroundMode != "random" {
+	if req.LoginBackgroundMode != "" && req.LoginBackgroundMode != "gradient" && req.LoginBackgroundMode != "fixed" && req.LoginBackgroundMode != "random" && req.LoginBackgroundMode != "video" {
 		http.Error(w, "Invalid background mode", 400)
 		return
 	}
@@ -1345,11 +1345,19 @@ func (h *SystemSettingsHandler) SetLoginWallpaper(w http.ResponseWriter, r *http
 		return
 	}
 	v := strings.TrimSpace(req.LoginWallpaper)
-	if len(v) > 2000 {
+	if len(v) > 2000 || strings.HasPrefix(v, "//") || strings.ContainsAny(v, "\r\n") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "URL 过长"})
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "壁纸地址无效"})
 		return
+	}
+	if v != "" {
+		if u, e := url.Parse(v); e != nil || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "壁纸地址仅支持 HTTP(S) 或站内路径"})
+			return
+		}
 	}
 	if err := h.repo.SetSystemSetting(r.Context(), LoginWallpaperKey, v); err != nil {
 		w.Header().Set("Content-Type", "application/json")
