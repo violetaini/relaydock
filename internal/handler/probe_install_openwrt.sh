@@ -51,10 +51,11 @@ cleanup() {
         if [ "$previous" = 1 ]; then
             if [ -f "$work/previous-agent" ]; then mv -f "$work/previous-agent" "$directory/agent" || restored=0; fi
             mv -f "$work/previous-config" "$directory/config.yaml" || restored=0
+            if [ -f "$work/previous-webssh" ]; then mv -f "$work/previous-webssh" "$directory/webssh.yaml" || restored=0; fi
             mv -f "$work/previous-init" "$service" || restored=0
             if [ "$previous_running" = 1 ] && [ "$restored" = 1 ]; then "$service" start || restored=0; fi
         else
-            rm -f "$service" "$directory/agent" "$directory/config.yaml" "$directory/identity" "$directory/ready" "$directory/agent.log"
+            rm -f "$service" "$directory/agent" "$directory/config.yaml" "$directory/webssh.yaml" "$directory/identity" "$directory/ready" "$directory/agent.log"
             rm -rf "$directory/xray" "$directory/wss-site"
         fi
     fi
@@ -146,6 +147,12 @@ download_release_file "$asset" "$work/agent" 240
 printf '%s  %s\n' "$checksum" "$work/agent" | sha256sum -c - >/dev/null
 chmod 0700 "$work/agent"
 printf '%s' "$PROBE_CONFIG" > "$work/config.yaml"
+case "$(printf '%s' "${RELAYDOCK_WEBSSH:-}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) webssh_enabled=false ;;
+    *) webssh_enabled=true ;;
+esac
+printf 'webssh_enabled: %s\n' "$webssh_enabled" > "$work/webssh.yaml"
+chmod 0600 "$work/webssh.yaml"
 cat > "$work/init" <<'INIT'
 #!/bin/sh /etc/rc.common
 START=95
@@ -163,6 +170,7 @@ chmod 0755 "$work/init"
 
 if [ "$previous" = 1 ]; then
     cp "$directory/config.yaml" "$work/previous-config"
+    if [ -f "$directory/webssh.yaml" ]; then cp -p "$directory/webssh.yaml" "$work/previous-webssh"; fi
     cp -p "$service" "$work/previous-init"
     if [ "$previous_running" = 1 ]; then
         "$service" stop
@@ -179,6 +187,7 @@ rm -f "$directory/ready"
 printf '%s\n' "$PROBE_ID" > "$directory/identity"
 mv -f "$work/agent" "$directory/agent"
 mv -f "$work/config.yaml" "$directory/config.yaml"
+mv -f "$work/webssh.yaml" "$directory/webssh.yaml"
 mv -f "$work/init" "$service"
 "$service" start
 echo "Starting RelayDock Agent and waiting for connection..."

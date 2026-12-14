@@ -2108,6 +2108,14 @@ chmod 0600 /etc/relaydock-agent/config.yaml || exit 1
 
 echo "Configuration saved to /etc/relaydock-agent/config.yaml"
 
+case "$(printf '%s' "${RELAYDOCK_WEBSSH:-}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+        (umask 077; printf 'webssh_enabled: false\n' > /etc/relaydock-agent/webssh.yaml)
+        chmod 0600 /etc/relaydock-agent/webssh.yaml || exit 1
+        echo "WebSSH: disabled by installer option"
+        ;;
+esac
+
 cat > /etc/arcway-expiry-guard.env << EOF
 ARCWAY_GUARD_LISTEN=:${GUARD_PORT}
 ARCWAY_AGENT_URL=http://127.0.0.1:${LISTEN_PORT}

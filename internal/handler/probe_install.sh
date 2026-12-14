@@ -175,6 +175,13 @@ install -d -m 0700 "$directory"
 printf '%s\n' "$PROBE_ID" > "$directory/identity"
 install -m 0700 "$work/agent" "$directory/agent"
 install -m 0600 "$work/config.yaml" "$directory/config.yaml"
+case "${RELAYDOCK_WEBSSH:-}" in
+    0|false|FALSE|no|NO|off|OFF)
+        install -d -m 0700 /etc/relaydock-agent
+        printf 'webssh_enabled: false\n' > /etc/relaydock-agent/webssh.yaml
+        chmod 0600 /etc/relaydock-agent/webssh.yaml
+        ;;
+esac
 install -m 0644 "$work/unit" "$unit_file"
 systemctl daemon-reload
 systemctl start "$unit"

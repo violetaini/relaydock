@@ -37,6 +37,7 @@ $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { [Environment
 $directory = Join-Path $programFiles 'RelayDock-Agent'
 $exe = Join-Path $directory 'agent.exe'
 $config = Join-Path $directory 'config.yaml'
+$websshPolicy = Join-Path $directory 'webssh.yaml'
 $marker = Join-Path $directory 'identity'
 $ready = Join-Path $directory 'ready'
 $logFile = Join-Path $directory 'agent.log'
@@ -193,12 +194,25 @@ try {
     if ($previousTask) {
         Copy-Item -LiteralPath $exe -Destination (Join-Path $work 'previous.exe')
         Copy-Item -LiteralPath $config -Destination (Join-Path $work 'previous.yaml')
+        if (Test-Path -LiteralPath $websshPolicy -PathType Leaf) {
+            Copy-Item -LiteralPath $websshPolicy -Destination (Join-Path $work 'previous-webssh.yaml')
+        }
         Stop-ProbeTask
     }
     $changed = $true
     Move-Item -LiteralPath $binary -Destination $exe -Force
     $utf8NoBom = New-Object Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($config, $ProbeConfig, $utf8NoBom)
+    $websshEnabled = if (($env:RELAYDOCK_WEBSSH + '').Trim() -match '^(0|false|no|off)$') { 'false' } else { 'true' }
+    [IO.File]::WriteAllText($websshPolicy, "webssh_enabled: $websshEnabled`n", $utf8NoBom)
+    $policyAcl = New-Object Security.AccessControl.FileSecurity
+    $policyAcl.SetAccessRuleProtection($true, $false)
+    $policyAcl.SetOwner($admins)
+    foreach ($sid in @($admins, $system)) {
+        $policyRule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')
+        $policyAcl.AddAccessRule($policyRule)
+    }
+    Set-Acl -LiteralPath $websshPolicy -AclObject $policyAcl
     [IO.File]::WriteAllText($marker, $ProbeID, $utf8NoBom)
     Remove-Item -LiteralPath $ready -Force -ErrorAction SilentlyContinue
 
@@ -230,6 +244,11 @@ try {
             if ($previousTask) {
                 Move-Item -LiteralPath (Join-Path $work 'previous.exe') -Destination $exe -Force
                 Move-Item -LiteralPath (Join-Path $work 'previous.yaml') -Destination $config -Force
+                if (Test-Path -LiteralPath (Join-Path $work 'previous-webssh.yaml') -PathType Leaf) {
+                    Move-Item -LiteralPath (Join-Path $work 'previous-webssh.yaml') -Destination $websshPolicy -Force
+                } else {
+                    Remove-Item -LiteralPath $websshPolicy -Force -ErrorAction SilentlyContinue
+                }
                 Register-ScheduledTask -TaskName $taskName -Xml $previousTask -Force | Out-Null
                 if ($previousRunning) { Start-ScheduledTask -TaskName $taskName }
             } else {
