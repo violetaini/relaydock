@@ -124,6 +124,7 @@ type AgentCapabilities struct {
 	// AgentUninstallV2 表示 Agent 支持两阶段安全自卸载。主控在接单回执后
 	// 继续等待一次性 callback 确认清理完成，随后才删除服务器记录。
 	AgentUninstallV2 bool `json:"agent_uninstall_v2,omitempty"`
+	AgentSelfUpgrade bool `json:"agent_self_upgrade,omitempty"`
 	// XrayVersionSelectV1 表示外置 Xray 安装接口接受经过主控白名单校验的目标版本。
 	XrayVersionSelectV1 bool `json:"xray_version_select_v1,omitempty"`
 	// XrayAuthorizationV2 means xray_authorized only reconciles RelayDock-owned
@@ -1144,7 +1145,12 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 
 	// 创建新连接，继承密钥交换阶段的 session
 	if probe {
-		authPayload.Capabilities = AgentCapabilities{WebSSH: authPayload.Capabilities.WebSSH, ProbeSwitch: authPayload.Capabilities.ProbeSwitch}
+		authPayload.Capabilities = AgentCapabilities{
+			WebSSH:           authPayload.Capabilities.WebSSH,
+			ProbeSwitch:      authPayload.Capabilities.ProbeSwitch,
+			AgentSelfUpgrade: authPayload.Capabilities.AgentSelfUpgrade,
+			Stream:           authPayload.Capabilities.Stream && authPayload.Capabilities.AgentSelfUpgrade,
+		}
 	}
 	wsConn := &RemoteWSConnection{
 		probe:        probe,

@@ -1292,10 +1292,6 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 		remoteSSEError(w, "server not found: "+err.Error())
 		return
 	}
-	if server.UsesPortableAgent() {
-		remoteSSEError(w, "Use a fresh installation command to upgrade the Windows or OpenWrt Agent")
-		return
-	}
 	if server.Status != "connected" {
 		remoteSSEError(w, "server not connected")
 		return
@@ -1337,6 +1333,11 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 			return
 		}
 		// WS 不可用,继续走下面老 HTTP 路径(headers 已经写过,无副作用)
+	}
+
+	if server.UsesPortableAgent() || server.XrayMode == storage.XrayModeProbe {
+		remoteSSEError(w, "当前便携版/探针 Agent 版本暂不支持在线自升级，请先在「接入凭据」执行最新安装命令升级一次；升级后将支持在线与自动升级。")
+		return
 	}
 
 	// v4-first → v6-fallback 候选清单

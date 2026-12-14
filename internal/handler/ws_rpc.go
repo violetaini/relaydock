@@ -415,6 +415,9 @@ func (h *RemoteManageHandler) tryWSRPCStream(
 	}
 
 	cleanPath, query := splitPathQuery(path)
+	if wsConn.probe && cleanPath != "/api/child/agent/upgrade-stream" {
+		return false, nil
+	}
 	err := h.wsHandler.CallAgentStream(ctx, serverID, method, cleanPath, query, body, out, flusher, timeout)
 	if err == nil {
 		return true, nil

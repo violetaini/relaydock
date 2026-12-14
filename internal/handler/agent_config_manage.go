@@ -575,10 +575,6 @@ func (h *XrayServerHandler) UpdateRemoteServerAutoUpdate(w stdhttp.ResponseWrite
 		childWriteError(w, stdhttp.StatusBadRequest, "共享服务器不支持修改自动更新设置")
 		return
 	}
-	if server.XrayMode == storage.XrayModeProbe || server.UsesPortableAgent() {
-		childWriteError(w, stdhttp.StatusConflict, "纯探针与便携版设备不支持后台自动更新")
-		return
-	}
 	if err := h.repo.UpdateRemoteServerAutoUpdateAgent(ctx, serverID, *req.AutoUpdateAgent); err != nil {
 		childWriteError(w, stdhttp.StatusInternalServerError, fmt.Sprintf("更新自动更新设置失败: %s", err.Error()))
 		return
@@ -930,9 +926,9 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.DDNSEnabled, req.DDNSProviderID = false, 0
 		if xrayMode == storage.XrayModeProbe {
 			req.TrafficSource = "system"
+			disabled := false
+			req.AutoUpdateAgent = &disabled
 		}
-		disabled := false
-		req.AutoUpdateAgent = &disabled
 	}
 	if xrayMode != storage.XrayModeProbe {
 		xrayMode = "embedded"

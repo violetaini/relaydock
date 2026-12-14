@@ -162,7 +162,7 @@ func TestPortableXrayServerEnrollment(t *testing.T) {
 		t.Fatalf("create portable embedded server: status=%d, body=%s", created.Code, created.Body)
 	}
 	if result.Server.XrayMode != "embedded" || result.Server.ConnectionMode != storage.ConnectionModeWebSocket || !result.Server.UsesPortableAgent() ||
-		result.Server.ListenPort != 0 || result.Server.AutoUpdateAgent || result.InstallCommand != "" {
+		result.Server.ListenPort != 0 || !result.Server.AutoUpdateAgent || result.InstallCommand != "" {
 		t.Fatalf("unexpected portable server configuration: %+v", result.Server)
 	}
 	stored, err := repo.GetRemoteServer(context.Background(), result.Server.ID)
@@ -436,11 +436,15 @@ func TestUpdateRemoteServerAutoUpdateEndpoint(t *testing.T) {
 		t.Fatalf("expected AutoUpdateAgent=true after update, got %+v err=%v", updated, err)
 	}
 
-	// Reject probe server
+	// Toggle on for probe server now supported once agent supports self-upgrade
 	req = httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/auto-update", strings.NewReader(fmt.Sprintf(`{"server_id":%d,"auto_update_agent":true}`, probe.ID)))
 	rec = httptest.NewRecorder()
 	handler.UpdateRemoteServerAutoUpdate(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("probe auto_update status=%d want 409", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe auto_update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	probeUpdated, err := repo.GetRemoteServer(ctx, probe.ID)
+	if err != nil || !probeUpdated.AutoUpdateAgent {
+		t.Fatalf("expected probe AutoUpdateAgent=true after update, got %+v err=%v", probeUpdated, err)
 	}
 }
