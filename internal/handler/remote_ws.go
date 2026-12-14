@@ -82,6 +82,12 @@ type WSAuthPayload struct {
 	XrayMode          string `json:"xray_mode,omitempty"`
 	XrayReady         bool   `json:"xray_ready,omitempty"`
 	ProbeSwitchDetail string `json:"probe_switch_detail,omitempty"`
+	OSName            string `json:"os_name,omitempty"`
+	OSVersion         string `json:"os_version,omitempty"`
+	HostArch          string `json:"host_arch,omitempty"`
+	CPUModel          string `json:"cpu_model,omitempty"`
+	CPUCores          int    `json:"cpu_cores,omitempty"`
+	UptimeSec         int64  `json:"uptime_sec,omitempty"`
 }
 
 // AgentCapabilities 描述 agent 端支持的扩展能力位。
@@ -1209,6 +1215,19 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 	if err := h.repo.UpdateRemoteServerWarpInstalled(updateCtx, authPayload.Token, authPayload.WarpInstalled); err != nil {
 		log.Printf("[Remote WS] Failed to update warp_installed for %s: %v", server.Name, err)
 	}
+	hostWire := ProbeSysWire{
+		OSName:    authPayload.OSName,
+		OSVersion: authPayload.OSVersion,
+		HostArch:  authPayload.HostArch,
+		CPUModel:  authPayload.CPUModel,
+		CPUCores:  authPayload.CPUCores,
+		UptimeSec: authPayload.UptimeSec,
+	}
+	if info, changed := h.probeStore.IngestHostInfo(server.ID, hostWire); changed {
+		if err := h.repo.UpsertRemoteServerHostInfo(updateCtx, server.ID, info); err != nil {
+			log.Printf("[Remote WS] Failed to upsert host info for %s: %v", server.Name, err)
+		}
+	}
 
 	// 通知策略:
 	//   - 抢占式重连(hadPrev=true):**不通知**。这是 supervise-daemon 双开 race / agent 升级 /
@@ -1297,6 +1316,13 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 	// the authority for server identity.
 	if h.probeStore != nil && trafficPayload.Sysmetrics != nil {
 		h.probeStore.IngestSys(wsConn.ServerID, *trafficPayload.Sysmetrics)
+		if info, changed := h.probeStore.IngestHostInfo(wsConn.ServerID, *trafficPayload.Sysmetrics); changed {
+			ctxHost, cancelHost := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := h.repo.UpsertRemoteServerHostInfo(ctxHost, wsConn.ServerID, info); err != nil {
+				log.Printf("[Remote WS] Failed to upsert host info for %s: %v", wsConn.ServerName, err)
+			}
+			cancelHost()
+		}
 	}
 	h.probeStore.ingestMonitoringLatency(wsConn.ServerID, trafficPayload.Latency)
 

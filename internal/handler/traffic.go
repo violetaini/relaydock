@@ -952,6 +952,11 @@ func (h *RemoteTrafficHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	if h.probeStore != nil && req.Sysmetrics != nil {
 		h.probeStore.IngestSys(serverID, *req.Sysmetrics)
+		if info, changed := h.probeStore.IngestHostInfo(serverID, *req.Sysmetrics); changed {
+			if err := h.repo.UpsertRemoteServerHostInfo(ctx, serverID, info); err != nil {
+				log.Printf("[Remote Traffic] Failed to upsert host info for %s: %v", remoteServer.Name, err)
+			}
+		}
 	}
 	h.probeStore.ingestMonitoringLatency(serverID, req.Latency)
 

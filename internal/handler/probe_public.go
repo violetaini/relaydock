@@ -78,6 +78,12 @@ type probeServer struct {
 	DiskUsed  *int64   `json:"disk_used,omitempty"`
 	DiskTotal *int64   `json:"disk_total,omitempty"`
 	DiskPct   *float64 `json:"disk_pct,omitempty"`
+	OSName    string   `json:"os_name,omitempty"`
+	OSVersion string   `json:"os_version,omitempty"`
+	HostArch  string   `json:"host_arch,omitempty"`
+	CPUModel  string   `json:"cpu_model,omitempty"`
+	CPUCores  int      `json:"cpu_cores,omitempty"`
+	UptimeSec *int64   `json:"uptime_sec,omitempty"`
 }
 
 // ServeHTTP handles GET /api/public/probe-servers.  It intentionally returns
@@ -197,6 +203,13 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		}
 		fillProbeMetrics(ctx, h.repo, h.probeStore, &probe, server.ID,
 			showCPU, showMemory, showDisk, probe.MonitoringKey != "")
+		var dbHost *storage.RemoteServerHostInfo
+		if hostInfoMap, err := h.repo.GetRemoteServerHostInfoMap(ctx); err == nil {
+			if info, ok := hostInfoMap[server.ID]; ok {
+				dbHost = &info
+			}
+		}
+		applyProbeHostInfoFallback(&probe, h.probeStore, dbHost, server.ID, showCPU)
 		out = append(out, probe)
 	}
 
@@ -228,6 +241,27 @@ func (h *ProbePublicHandler) settingEnabledByDefault(ctx context.Context, key st
 }
 
 func fillProbeSystemMetrics(dst *probeServer, snapshot ProbeSysSnapshot, showCPU, showMemory, showDisk bool) {
+	if snapshot.OSName != "" {
+		dst.OSName = snapshot.OSName
+	}
+	if snapshot.OSVersion != "" {
+		dst.OSVersion = snapshot.OSVersion
+	}
+	if snapshot.HostArch != "" {
+		dst.HostArch = snapshot.HostArch
+	}
+	if dst.Online && snapshot.UptimeSec > 0 {
+		uptime := snapshot.UptimeSec
+		dst.UptimeSec = &uptime
+	}
+	if showCPU {
+		if snapshot.CPUModel != "" {
+			dst.CPUModel = snapshot.CPUModel
+		}
+		if snapshot.CPUCores > 0 {
+			dst.CPUCores = snapshot.CPUCores
+		}
+	}
 	if showCPU && snapshot.HasCPU {
 		value := snapshot.CPUPct
 		dst.CPUPct = &value
@@ -240,6 +274,34 @@ func fillProbeSystemMetrics(dst *probeServer, snapshot ProbeSysSnapshot, showCPU
 	if showDisk && snapshot.HasDisk {
 		used, total := snapshot.DiskUsed, snapshot.DiskTotal
 		dst.DiskUsed, dst.DiskTotal = &used, &total
+	}
+}
+
+func applyProbeHostInfoFallback(dst *probeServer, store *ProbeMetricsStore, dbHost *storage.RemoteServerHostInfo, serverID int64, showCPU bool) {
+	fillFrom := func(info storage.RemoteServerHostInfo) {
+		if dst.OSName == "" && info.OSName != "" {
+			dst.OSName = sanitizeProbeOSName(info.OSName)
+		}
+		if dst.OSVersion == "" && info.OSVersion != "" {
+			dst.OSVersion = sanitizeProbeText(info.OSVersion, 96)
+		}
+		if dst.HostArch == "" && info.HostArch != "" {
+			dst.HostArch = sanitizeProbeOSName(info.HostArch)
+		}
+		if showCPU {
+			if dst.CPUModel == "" && info.CPUModel != "" {
+				dst.CPUModel = sanitizeProbeText(info.CPUModel, 96)
+			}
+			if dst.CPUCores == 0 && info.CPUCores > 0 && info.CPUCores <= 4096 {
+				dst.CPUCores = info.CPUCores
+			}
+		}
+	}
+	if info, ok := store.HostInfo(serverID); ok {
+		fillFrom(info)
+	}
+	if dbHost != nil {
+		fillFrom(*dbHost)
 	}
 }
 

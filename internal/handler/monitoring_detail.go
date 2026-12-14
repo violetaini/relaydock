@@ -80,6 +80,11 @@ func (m *PluginMarket) monitoringNodeDetail(ctx context.Context, node monitoring
 		store = m.monitoring.store
 	}
 	fillProbeMetrics(ctx, m.repo, store, &detail.probeServer, server.ID, visible["cpu"], visible["memory"], visible["disk"], true)
+	var dbHost *storage.RemoteServerHostInfo
+	if info, ok, err := m.repo.GetRemoteServerHostInfo(ctx, server.ID); err == nil && ok {
+		dbHost = &info
+	}
+	applyProbeHostInfoFallback(&detail.probeServer, store, dbHost, server.ID, visible["cpu"])
 	if visible["speed"] && server.SpeedUpdatedAt != nil && (!online || time.Since(*server.SpeedUpdatedAt) < probeMetricsMaxAge) {
 		detail.UploadSpeed, detail.DownloadSpeed = &server.CurrentUploadSpeed, &server.CurrentDownloadSpeed
 	}

@@ -606,3 +606,67 @@ func TestProbeWSClientIPOnlyTrustsLocalProxyRealIP(t *testing.T) {
 		t.Fatalf("direct client IP=%q, must ignore spoofable headers", got)
 	}
 }
+
+func TestProbePublicHostInfoSanitizationFallbackAndShowCPUGate(t *testing.T) {
+	ctx := context.Background()
+	repo, server := newProbePublicRepository(t)
+	enableProbeForServer(t, repo, server.ID)
+
+	metrics := NewProbeMetricsStore()
+	info, changed := metrics.IngestHostInfo(server.ID, ProbeSysWire{
+		OSName:    "Windows!@#",
+		OSVersion: "Windows 10 IoT\r\nEnterprise LTSC 2021",
+		HostArch:  "amd64",
+		CPUModel:  "Intel(R) Xeon(R) Platinum 8255C\x00 @ 2.50GHz",
+		CPUCores:  4,
+	})
+	if !changed {
+		t.Fatal("expected initial host info ingestion to report changed=true")
+	}
+	if info.OSName != "windows" {
+		t.Fatalf("OSName=%q, want windows", info.OSName)
+	}
+	if strings.ContainsAny(info.OSVersion, "\r\n\x00") || strings.ContainsAny(info.CPUModel, "\r\n\x00") {
+		t.Fatalf("host metadata leaked control chars: %+v", info)
+	}
+	if err := repo.UpsertRemoteServerHostInfo(ctx, server.ID, info); err != nil {
+		t.Fatalf("UpsertRemoteServerHostInfo failed: %v", err)
+	}
+
+	// Simulate fresh restart where store is empty, verifying DB fallback populates host metadata.
+	freshStore := NewProbeMetricsStore()
+	if ok := freshStore.IngestSys(server.ID, ProbeSysWire{
+		HasCPU: true, CPUPct: 12.5, LoadAvg: "0.25 0.15 0.10 1/104", UptimeSec: 2879412,
+	}); !ok {
+		t.Fatal("IngestSys failed")
+	}
+
+	handler := NewProbePublicHandler(repo, nil, freshStore)
+	req := httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	payload := decodeProbePayload(t, rec)
+	servers := payload["servers"].([]any)
+	probe := servers[0].(map[string]any)
+	if probe["os_name"] != "windows" || probe["host_arch"] != "amd64" {
+		t.Fatalf("missing OS fallback metadata: %#v", probe)
+	}
+	if probe["cpu_model"] != info.CPUModel || probe["cpu_cores"] != float64(4) || probe["uptime_sec"] != float64(2879412) {
+		t.Fatalf("missing CPU/uptime metadata: %#v", probe)
+	}
+
+	// Turning off CPU metric visibility must hide CPU model & cores while preserving OS icon info.
+	setProbePublicSetting(t, repo, probeDisguiseMetricCPUKey, "0")
+	rec2 := httptest.NewRecorder()
+	NewProbePublicHandler(repo, nil, freshStore).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil))
+	probeHiddenCPU := decodeProbePayload(t, rec2)["servers"].([]any)[0].(map[string]any)
+	if _, ok := probeHiddenCPU["cpu_model"]; ok {
+		t.Fatalf("expected cpu_model hidden when show_cpu=0: %#v", probeHiddenCPU)
+	}
+	if _, ok := probeHiddenCPU["cpu_cores"]; ok {
+		t.Fatalf("expected cpu_cores hidden when show_cpu=0: %#v", probeHiddenCPU)
+	}
+	if probeHiddenCPU["os_name"] != "windows" {
+		t.Fatalf("expected os_name preserved when show_cpu=0: %#v", probeHiddenCPU)
+	}
+}
