@@ -127,6 +127,24 @@ func sanitizeProbeOSName(raw string) string {
 	return s
 }
 
+func sanitizeProbeCPUModel(raw string) string {
+	s := sanitizeProbeText(raw, 96)
+	if s == "" {
+		return ""
+	}
+	allDigits := true
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return ""
+	}
+	return s
+}
+
 func sanitizeProbeHostInfo(serverID int64, wire ProbeSysWire) storage.RemoteServerHostInfo {
 	cores := wire.CPUCores
 	if cores < 0 || cores > 4096 {
@@ -137,7 +155,7 @@ func sanitizeProbeHostInfo(serverID int64, wire ProbeSysWire) storage.RemoteServ
 		OSName:    sanitizeProbeOSName(wire.OSName),
 		OSVersion: sanitizeProbeText(wire.OSVersion, 96),
 		HostArch:  sanitizeProbeOSName(wire.HostArch),
-		CPUModel:  sanitizeProbeText(wire.CPUModel, 96),
+		CPUModel:  sanitizeProbeCPUModel(wire.CPUModel),
 		CPUCores:  cores,
 	}
 }

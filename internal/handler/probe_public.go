@@ -290,7 +290,7 @@ func applyProbeHostInfoFallback(dst *probeServer, store *ProbeMetricsStore, dbHo
 		}
 		if showCPU {
 			if dst.CPUModel == "" && info.CPUModel != "" {
-				dst.CPUModel = sanitizeProbeText(info.CPUModel, 96)
+				dst.CPUModel = sanitizeProbeCPUModel(info.CPUModel)
 			}
 			if dst.CPUCores == 0 && info.CPUCores > 0 && info.CPUCores <= 4096 {
 				dst.CPUCores = info.CPUCores

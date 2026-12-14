@@ -125,7 +125,7 @@ func (h *XrayServerHandler) buildPortableInstallCommands(r *http.Request, server
 				powerShellQuote("Bearer "+ticket), powerShellQuote(scriptURL))
 			continue
 		}
-		commands[platform] = fmt.Sprintf(`(set -eu; [ "$(id -u)" = 0 ] && [ -r /etc/openwrt_release ] || { echo 'OpenWrt root shell required' >&2; exit 1; }; umask 077; if ! command -v curl >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then if command -v apk >/dev/null; then apk update && apk add curl ca-bundle; else opkg update && opkg install curl ca-bundle; fi; fi; installer="$(mktemp /tmp/relaydock-probe.XXXXXX)"; trap 'rm -f "$installer"' EXIT; trap 'exit 130' HUP INT TERM; curl -qfsS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 -H %s -o "$installer" %s; sh "$installer")`,
+		commands[platform] = fmt.Sprintf(`(set -eu;[ "$(id -u)" = 0 ]&&[ -r /etc/openwrt_release ]||{ echo 'OpenWrt root required'>&2;exit 1;};umask 077;command -v curl >/dev/null&&[ -s /etc/ssl/certs/ca-certificates.crt ]||{ command -v apk >/dev/null&&apk add curl ca-bundle||{ opkg update&&opkg install curl ca-bundle;};};installer=$(mktemp /tmp/rd.XXXXXX);trap 'rm -f "$installer"' EXIT;curl -qfsS --proto =https --proto-redir =https -H %s -o "$installer" %s;sh "$installer")`,
 			shellSingleQuote("Authorization: Bearer "+ticket), shellSingleQuote(scriptURL))
 	}
 	return commands, nil
