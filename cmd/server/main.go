@@ -542,6 +542,7 @@ func main() {
 	// 接入分享服务器(消费方)
 	mux.Handle("/api/admin/remote-servers/add-shared", auth.RequireAdmin(tokenStore, userRepo, handler.NewAddSharedServerHandler(repo)))
 	mux.Handle("/api/admin/remote-servers/update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServer)))
+	mux.Handle("/api/admin/remote-servers/auto-update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServerAutoUpdate)))
 	mux.Handle("/api/admin/remote-servers/reorder", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.ReorderRemoteServers)))
 	mux.Handle("/api/admin/remote-servers/delete-impact", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.GetRemoteServerDeleteImpact)))
 	mux.Handle("/api/admin/remote-servers/cleanup-forwarding", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CleanupRemoteServerForwardingConflicts)))

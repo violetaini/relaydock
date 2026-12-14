@@ -80,34 +80,59 @@ function Stop-ProbeTask {
     throw 'The previous probe did not stop.'
 }
 
+function Resolve-GitHubProxy($raw) {
+    $trimmed = ($raw + '').Trim()
+    if (-not $trimmed) { return '' }
+    if ($trimmed -match '[\s''"`]') { throw 'Invalid GitHub proxy URL.' }
+    $uriObj = $null
+    if (![Uri]::TryCreate($trimmed, [UriKind]::Absolute, [ref]$uriObj) -or $uriObj.Scheme -ne 'https' -or !$uriObj.Host -or $uriObj.UserInfo -or $uriObj.Query -or $uriObj.Fragment) {
+        throw 'GitHub proxy must be a valid HTTPS URL.'
+    }
+    if (!$trimmed.EndsWith('/')) { $trimmed += '/' }
+    return $trimmed
+}
+
+$githubProxy = Resolve-GitHubProxy $(if ($env:RELAYDOCK_GITHUB_PROXY) { $env:RELAYDOCK_GITHUB_PROXY } else { $DefaultGitHubProxy })
+
 function Get-ReleaseFile($name, $target) {
-    $uri = "$ReleaseURL/$name"
-    if ($curl) {
-        & $curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 240 -o $target $uri
-        if ($LASTEXITCODE -eq 0) { return }
-        throw "Unable to download $name (curl exit code $LASTEXITCODE)."
-    }
-    $oldProgress = $ProgressPreference
-    $oldTLS = [Net.ServicePointManager]::SecurityProtocol
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        [Net.ServicePointManager]::SecurityProtocol = $oldTLS -bor [Net.SecurityProtocolType]::Tls12
-        $lastError = $null
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-            try {
-                Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
-                Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $target -TimeoutSec 240
-                return
-            } catch {
-                $lastError = $_
-                if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+    $directUri = "$ReleaseURL/$name"
+    $uris = if ($githubProxy) { @("$githubProxy$directUri", $directUri) } else { @($directUri) }
+    $lastError = $null
+    foreach ($uri in $uris) {
+        if ($curl) {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            & $curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 240 -o $target $uri
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $target -PathType Leaf)) { return }
+            $lastError = "curl exit code $LASTEXITCODE"
+            if ($githubProxy -and $uri -ne $directUri) {
+                Write-Output "GitHub proxy failed for $name ($lastError); falling back to direct GitHub..."
             }
+            continue
         }
-        throw "Unable to download $name. $lastError"
-    } finally {
-        $ProgressPreference = $oldProgress
-        [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+        $oldProgress = $ProgressPreference
+        $oldTLS = [Net.ServicePointManager]::SecurityProtocol
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = $oldTLS -bor [Net.SecurityProtocolType]::Tls12
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                    Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $target -TimeoutSec 240
+                    return
+                } catch {
+                    $lastError = $_
+                    if ($attempt -lt 2) { Start-Sleep -Seconds 2 }
+                }
+            }
+            if ($githubProxy -and $uri -ne $directUri) {
+                Write-Output "GitHub proxy failed for $name; falling back to direct GitHub..."
+            }
+        } finally {
+            $ProgressPreference = $oldProgress
+            [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+        }
     }
+    throw "Unable to download $name ($lastError)."
 }
 
 try {
@@ -151,6 +176,7 @@ try {
     $asset = "relaydock-portable-windows-$arch.exe"
     $checksums = Join-Path $work 'checksums.txt'
     $binary = Join-Path $work 'agent.exe'
+    if ($githubProxy) { Write-Output "Using GitHub proxy: $githubProxy" }
     Write-Output "Downloading $asset..."
     Get-ReleaseFile 'checksums.txt' $checksums
     $pattern = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($asset) + '$'

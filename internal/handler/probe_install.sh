@@ -74,16 +74,51 @@ if [ -e "$directory" ] || [ -L "$directory" ] || [ -e "$unit_file" ] || [ -L "$u
     previous=1
 fi
 
+normalize_github_proxy() {
+    local raw="${1:-}"
+    [ -n "$raw" ] || return 0
+    case "$raw" in
+        *[!A-Za-z0-9:/._~-]*|'')
+            echo "Invalid GitHub proxy URL." >&2
+            return 1
+            ;;
+        https://?*) ;;
+        *)
+            echo "GitHub proxy must use HTTPS." >&2
+            return 1
+            ;;
+    esac
+    case "$raw" in
+        */) printf '%s\n' "$raw" ;;
+        *) printf '%s/\n' "$raw" ;;
+    esac
+}
+GITHUB_PROXY=$(normalize_github_proxy "${RELAYDOCK_GITHUB_PROXY:-${DEFAULT_GITHUB_PROXY:-}}")
+if [ -n "$GITHUB_PROXY" ]; then
+    echo "Using GitHub proxy: $GITHUB_PROXY"
+fi
+download_release_file() {
+    local name="$1" target="$2" timeout="$3"
+    if [ -n "$GITHUB_PROXY" ]; then
+        if curl -qfsSL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time "$timeout" \
+            -o "$target" "${GITHUB_PROXY}${RELEASE_URL}/${name}"; then
+            return 0
+        fi
+        rm -f "$target"
+        echo "GitHub proxy download failed for $name; falling back to direct GitHub..." >&2
+    fi
+    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time "$timeout" \
+        -o "$target" "${RELEASE_URL}/${name}"
+}
+
 asset=relaydock-agent-linux-$arch
-curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 60 \
-    -o "$work/checksums.txt" "$RELEASE_URL/checksums.txt"
+download_release_file "checksums.txt" "$work/checksums.txt" 60
 checksum=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1 }' "$work/checksums.txt")
 if ! [[ "$checksum" =~ ^[a-fA-F0-9]{64}$ ]]; then
     echo "No unambiguous checksum for $asset." >&2
     exit 1
 fi
-curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 180 \
-    -o "$work/agent" "$RELEASE_URL/$asset"
+download_release_file "$asset" "$work/agent" 180
 printf '%s  %s\n' "$checksum" "$work/agent" | sha256sum --check --status
 chmod 0700 "$work/agent"
 if ! "$work/agent" __supports-probe; then

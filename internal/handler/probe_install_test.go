@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -79,7 +80,7 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		t.Fatalf("probe installer status=%d", res.Code)
 	}
 	script := res.Body.String()
-	for _, required := range []string{"xray_mode: probe", "connection_mode: websocket", "Type=notify", "sha256sum --check", "__supports-probe", "relaydock-probe.service"} {
+	for _, required := range []string{"xray_mode: probe", "connection_mode: websocket", "Type=notify", "sha256sum --check", "__supports-probe", "relaydock-probe.service", "RELAYDOCK_GITHUB_PROXY"} {
 		if !strings.Contains(script, required) {
 			t.Errorf("probe installer missing %q", required)
 		}
@@ -103,8 +104,8 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		name, interpreter, filename string
 		required                    []string
 	}{
-		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory"}},
-		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log"}},
+		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory", "RELAYDOCK_GITHUB_PROXY"}},
+		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY"}},
 	} {
 		t.Run(platform.name, func(t *testing.T) {
 			command := result.InstallCommands[platform.name]
@@ -330,5 +331,116 @@ func TestMonitoringProbeWebSocketRequiresEncryptedAuth(t *testing.T) {
 	registered, ok := handler.GetConnectionByServerID(server.ID)
 	if !ok || !registered.probe || !registered.Capabilities.WebSSH || registered.Capabilities.RPC || registered.Capabilities.WebSSHFiles {
 		t.Fatal("probe connection registered with incorrect management permissions")
+	}
+}
+
+func TestInstallScriptGitHubProxyValidationAndDefaults(t *testing.T) {
+	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	identity, err := securechan.LoadOrGenerate(filepath.Join(t.TempDir(), "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
+
+	probe := &storage.RemoteServer{Name: "proxy-probe", Token: "proxy-probe-tok", XrayMode: storage.XrayModeProbe, ConnectionMode: storage.ConnectionModeWebSocket}
+	if err := repo.CreateRemoteServer(context.Background(), probe); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject insecure or malformed github_proxy query parameter
+	for _, badProxy := range []string{"http://ghfast.top/", "https://ghfast.top/ bad", "https://ghfast.top/'inject"} {
+		ticket, err := handler.issueRemoteInstallTicket(&http.Request{}, probe.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?platform=windows&github_proxy="+url.QueryEscape(badProxy), nil)
+		req.Header.Set("Authorization", "Bearer "+ticket)
+		rec := httptest.NewRecorder()
+		handler.GetRemoteInstallScript(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad github_proxy %q status=%d want 400", badProxy, rec.Code)
+		}
+	}
+
+	// Normalize valid HTTPS github_proxy query parameter into default variable
+	ticket, err := handler.issueRemoteInstallTicket(&http.Request{}, probe.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?platform=windows&github_proxy=https://ghfast.top", nil)
+	req.Header.Set("Authorization", "Bearer "+ticket)
+	rec := httptest.NewRecorder()
+	handler.GetRemoteInstallScript(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid github_proxy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "$DefaultGitHubProxy = 'https://ghfast.top/'") {
+		t.Fatalf("expected normalized DefaultGitHubProxy in script:\n%s", rec.Body.String()[:300])
+	}
+}
+
+func TestUpdateRemoteServerAutoUpdateEndpoint(t *testing.T) {
+	ctx := context.Background()
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	handler := NewXrayServerHandler(repo, nil, nil)
+
+	managed := &storage.RemoteServer{
+		Name:            "managed-linux",
+		Token:           "managed-tok",
+		XrayMode:        "embedded",
+		AutoUpdateAgent: true,
+	}
+	if err := repo.CreateRemoteServer(ctx, managed); err != nil {
+		t.Fatal(err)
+	}
+	probe := &storage.RemoteServer{
+		Name:            "probe-linux",
+		Token:           "probe-tok",
+		XrayMode:        storage.XrayModeProbe,
+		AutoUpdateAgent: false,
+	}
+	if err := repo.CreateRemoteServer(ctx, probe); err != nil {
+		t.Fatal(err)
+	}
+
+	// Toggle off for managed server
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/auto-update", strings.NewReader(fmt.Sprintf(`{"server_id":%d,"auto_update_agent":false}`, managed.ID)))
+	rec := httptest.NewRecorder()
+	handler.UpdateRemoteServerAutoUpdate(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable auto_update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updated, err := repo.GetRemoteServer(ctx, managed.ID)
+	if err != nil || updated.AutoUpdateAgent {
+		t.Fatalf("expected AutoUpdateAgent=false after update, got %+v err=%v", updated, err)
+	}
+
+	// Toggle back on for managed server
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/auto-update", strings.NewReader(fmt.Sprintf(`{"server_id":%d,"auto_update_agent":true}`, managed.ID)))
+	rec = httptest.NewRecorder()
+	handler.UpdateRemoteServerAutoUpdate(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable auto_update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updated, err = repo.GetRemoteServer(ctx, managed.ID)
+	if err != nil || !updated.AutoUpdateAgent {
+		t.Fatalf("expected AutoUpdateAgent=true after update, got %+v err=%v", updated, err)
+	}
+
+	// Reject probe server
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/remote-servers/auto-update", strings.NewReader(fmt.Sprintf(`{"server_id":%d,"auto_update_agent":true}`, probe.ID)))
+	rec = httptest.NewRecorder()
+	handler.UpdateRemoteServerAutoUpdate(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("probe auto_update status=%d want 409", rec.Code)
 	}
 }

@@ -727,6 +727,11 @@ func (h *XrayServerHandler) writeManagedInstallScript(w http.ResponseWriter, r *
 		}
 	}
 	releaseAssetBaseURL := fmt.Sprintf("https://github.com/%s/releases/download/v%s", githubRepo, version.Version)
+	defaultGitHubProxy, proxyErr := normalizeGitHubProxyURL(r.URL.Query().Get("github_proxy"))
+	if proxyErr != nil {
+		http.Error(w, proxyErr.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// 返回安装脚本内容
 	script := `#!/bin/bash
@@ -801,6 +806,29 @@ MASTER_PORT=` + shellSingleQuote(h.getMasterPort()) + `
 LISTEN_PORT=` + shellSingleQuote(listenPortParam) + `
 PANEL_SOURCE_IPS=` + shellSingleQuote(strings.Join(panelSourceIPs, " ")) + `
 ASSET_RELEASE_BASE_URL=` + shellSingleQuote(releaseAssetBaseURL) + `
+DEFAULT_GITHUB_PROXY=` + shellSingleQuote(defaultGitHubProxy) + `
+AUTO_UPDATE_OPTION="${RELAYDOCK_AUTO_UPDATE:-}"
+
+normalize_github_proxy() {
+    local raw="${1:-}"
+    [ -n "$raw" ] || return 0
+    case "$raw" in
+        *[!A-Za-z0-9:/._~-]*|'')
+            echo "ERROR: invalid RELAYDOCK_GITHUB_PROXY URL" >&2
+            return 1
+            ;;
+        https://?*) ;;
+        *)
+            echo "ERROR: RELAYDOCK_GITHUB_PROXY must use HTTPS" >&2
+            return 1
+            ;;
+    esac
+    case "$raw" in
+        */) printf '%s\n' "$raw" ;;
+        *) printf '%s/\n' "$raw" ;;
+    esac
+}
+GITHUB_PROXY=$(normalize_github_proxy "${RELAYDOCK_GITHUB_PROXY:-${DEFAULT_GITHUB_PROXY:-}}") || exit 1
 
 # Keep the long-lived node token out of curl argv (/proc/*/cmdline). curl reads
 # these root-only files directly; the enclosing 0700 directory is deleted on exit.
@@ -870,6 +898,14 @@ if [ "$IS_ALPINE" = "1" ]; then
 fi
 echo "Init system: $INIT_NAME"
 echo "Temporary workspace: $DOWNLOAD_DIR"
+if [ -n "$GITHUB_PROXY" ]; then
+    echo "Using GitHub proxy: $GITHUB_PROXY"
+fi
+case "$(printf '%s' "$AUTO_UPDATE_OPTION" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+        echo "Auto-update: disabled"
+        ;;
+esac
 
 # All network downloads and integrity checks complete before the running node is touched.
 echo "[1/7] Downloading and verifying release assets..."
@@ -894,10 +930,23 @@ if ! command -v curl >/dev/null 2>&1; then
     exit 1
 fi
 
+download_github_url_with_proxy() {
+    local url="$1" destination="$2" timeout="$3"
+    if [ -n "$GITHUB_PROXY" ]; then
+        if curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time "$timeout" \
+            -o "$destination" "${GITHUB_PROXY}${url}"; then
+            return 0
+        fi
+        rm -f "$destination"
+        echo "WARNING: GitHub proxy download failed; falling back to direct GitHub..." >&2
+    fi
+    curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time "$timeout" \
+        -o "$destination" "$url"
+}
+
 release_asset_sha256() {
     local asset_name="$1" checksums_url="$2" checksums_file="$3" checksum=""
-    if ! curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 \
-        -o "$checksums_file" "$checksums_url"; then
+    if ! download_github_url_with_proxy "$checksums_url" "$checksums_file" 60; then
         echo "ERROR: unable to download GitHub Release checksums for $asset_name" >&2
         return 1
     fi
@@ -923,6 +972,20 @@ download_verified_github_asset() {
     rm -f "$candidate"
 
     echo "Downloading $label from GitHub Release..."
+    if [ -n "$GITHUB_PROXY" ]; then
+        if curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time 180 \
+            -o "$candidate" "${GITHUB_PROXY}${github_url}"; then
+            actual_sha256=$(sha256sum "$candidate" | awk '{ print $1 }')
+            if [ "$actual_sha256" = "$expected_sha256" ]; then
+                mv -f "$candidate" "$destination"
+                return 0
+            fi
+            echo "WARNING: GitHub proxy $label SHA-256 mismatch; falling back to direct GitHub..." >&2
+        else
+            echo "WARNING: GitHub proxy $label download failed; falling back to direct GitHub..." >&2
+        fi
+        rm -f "$candidate"
+    fi
     if ! curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 180 \
         -o "$candidate" "$github_url"; then
         echo "ERROR: unable to download $label from GitHub Release; check GitHub access and temporary storage" >&2
@@ -944,8 +1007,7 @@ download_verified_asset() {
     rm -f "$candidate"
 
     echo "Downloading $label from GitHub Release..."
-    if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 180 \
-        -o "$candidate" "$github_url"; then
+    if download_github_url_with_proxy "$github_url" "$candidate" 180; then
         actual_sha256=$(sha256sum "$candidate" | awk '{ print $1 }')
         if [ "$actual_sha256" = "$expected_sha256" ]; then
             mv -f "$candidate" "$destination"

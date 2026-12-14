@@ -532,12 +532,62 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 	h.markServerRecoveryIfSnapshotExists(ctx, server.ID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"success":         true,
-		"token":           server.Token,
-		"pull_token":      server.PullToken,
-		"agent_token":     server.AgentToken,
-		"install_command": installCommand,
+		"success":          true,
+		"token":            server.Token,
+		"pull_token":       server.PullToken,
+		"agent_token":      server.AgentToken,
+		"install_command":  installCommand,
 		"install_commands": installCommands,
+	})
+}
+
+// UpdateRemoteServerAutoUpdate toggles background Agent auto-update for a managed server.
+func (h *XrayServerHandler) UpdateRemoteServerAutoUpdate(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	if r.Method != stdhttp.MethodPost && r.Method != stdhttp.MethodPatch {
+		w.Header().Set("Allow", "POST, PATCH")
+		stdhttp.Error(w, "Method not allowed", stdhttp.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID              int64 `json:"id"`
+		ServerID        int64 `json:"server_id"`
+		AutoUpdateAgent *bool `json:"auto_update_agent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		childWriteError(w, stdhttp.StatusBadRequest, "无效的请求参数")
+		return
+	}
+	serverID := req.ServerID
+	if serverID <= 0 {
+		serverID = req.ID
+	}
+	if serverID <= 0 || req.AutoUpdateAgent == nil {
+		childWriteError(w, stdhttp.StatusBadRequest, "缺少 server_id 或 auto_update_agent")
+		return
+	}
+	ctx := r.Context()
+	server, err := h.repo.GetRemoteServer(ctx, serverID)
+	if err != nil || server == nil {
+		childWriteError(w, stdhttp.StatusNotFound, "服务器不存在")
+		return
+	}
+	if server.IsFederated {
+		childWriteError(w, stdhttp.StatusBadRequest, "共享服务器不支持修改自动更新设置")
+		return
+	}
+	if server.XrayMode == storage.XrayModeProbe || server.UsesPortableAgent() {
+		childWriteError(w, stdhttp.StatusConflict, "纯探针与便携版设备不支持后台自动更新")
+		return
+	}
+	if err := h.repo.UpdateRemoteServerAutoUpdateAgent(ctx, serverID, *req.AutoUpdateAgent); err != nil {
+		childWriteError(w, stdhttp.StatusInternalServerError, fmt.Sprintf("更新自动更新设置失败: %s", err.Error()))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"success":           true,
+		"server_id":         serverID,
+		"auto_update_agent": *req.AutoUpdateAgent,
 	})
 }
 
