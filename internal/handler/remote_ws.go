@@ -325,6 +325,8 @@ type RemoteWSConnection struct {
 	// sendMu serializes the complete encrypted write path. gorilla/websocket only
 	// permits one concurrent writer, and Encrypt also assigns the frame sequence.
 	sendMu sync.Mutex
+	// Stream replies belong to the authenticated connection that received the call.
+	pendingStream sync.Map // map[requestID]chan wsStreamFrame
 	// Capabilities 从 auth payload 读到的 agent 能力位。RPC=true 时 forwardToRemoteServer 走 WS RPC,
 	// 否则走 HTTP(老 agent 兼容)。
 	Capabilities      AgentCapabilities
@@ -404,7 +406,6 @@ type RemoteWSHandler struct {
 	stealSelfDeployer func(ctx context.Context, serverID int64) error
 	pendingProbes     sync.Map // 详见上下文
 	pendingRPC        sync.Map // map[requestID]chan WSRPCReplyPayload — WS RPC 反向调用响应路由,详见 ws_rpc.go
-	pendingStream     sync.Map // map[requestID]chan wsStreamFrame — 流式 RPC (SSE 替代)
 	limiterPusher     *LimiterConfigPusher
 	capabilityManager *capabilities.Manager
 	crypto            *CryptoConfig
@@ -741,6 +742,10 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 			}
 			switch msg.Type {
 			case WSMsgTypeTraffic, WSMsgTypeHeartbeat, WSMsgTypeSpeed, WSMsgTypePing, "webssh_status_v1", "webssh_detail_v1":
+			case WSMsgTypeRPCStreamData, WSMsgTypeRPCReply:
+				if !wsConn.Capabilities.Stream || !wsConn.Capabilities.AgentSelfUpgrade {
+					continue
+				}
 			default:
 				continue
 			}
@@ -825,16 +830,18 @@ func (h *RemoteWSHandler) handleConnection(conn *websocket.Conn, remoteAddr stri
 			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 
 		case WSMsgTypeRPCReply:
-			// 反向 RPC 响应(也是流式 RPC 的 end 帧):按 RequestID 路由回等待 channel。
-			// 不需要 authenticated 限制 — RequestID 唯一性已经保证只能匹配本次 connection
-			// 通过 master 主动发起的 pending 调用。routeRPCReply 内部先查 pendingStream(end 帧),
-			// 没命中再查 pendingRPC(普通 reply)。
-			h.routeRPCReply(msg.Payload)
+			if !authenticated {
+				continue
+			}
+			h.routeRPCReply(wsConn, msg.Payload)
 			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 
 		case WSMsgTypeRPCStreamData:
 			// 流式中间数据帧 — push 到 pendingStream 对应 channel。
-			h.routeRPCStreamData(msg.Payload)
+			if !authenticated {
+				continue
+			}
+			wsConn.routeRPCStreamData(msg.Payload)
 			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 
 		case WSMsgTypeScanResult:

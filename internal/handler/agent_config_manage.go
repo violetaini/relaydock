@@ -926,8 +926,10 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.DDNSEnabled, req.DDNSProviderID = false, 0
 		if xrayMode == storage.XrayModeProbe {
 			req.TrafficSource = "system"
-			disabled := false
-			req.AutoUpdateAgent = &disabled
+			if req.InstallPlatform != "windows" {
+				disabled := false
+				req.AutoUpdateAgent = &disabled
+			}
 		}
 	}
 	if xrayMode != storage.XrayModeProbe {
@@ -2400,12 +2402,14 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		return
 	}
 	probe := oldServer.XrayMode == storage.XrayModeProbe
+	if (probe || oldServer.UsesPortableAgent()) && oldServer.InstallPlatform != "windows" {
+		req.AutoUpdateAgent = nil
+	}
 	if oldServer.UsesPortableAgent() {
 		req.ConnectionMode, req.ListenPort = storage.ConnectionModeWebSocket, 0
 		req.PullAddress, req.PullPort, req.PullToken = "", 0, ""
 		req.NginxMode, req.SiteType, req.SiteValue = "", "", ""
 		req.DDNSEnabled, req.DDNSProviderID = false, 0
-		req.AutoUpdateAgent = nil
 	}
 	if strings.EqualFold(strings.TrimSpace(req.XrayMode), "external") {
 		w.Header().Set("Content-Type", "application/json")
@@ -2423,7 +2427,6 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.TrafficSource = oldServer.TrafficSource
 		req.NginxMode, req.SiteType, req.SiteValue = "", "", ""
 		req.DDNSEnabled, req.DDNSProviderID = oldServer.DDNSEnabled, oldServer.DDNSProviderID
-		req.AutoUpdateAgent = nil
 	}
 	oldListenPort := oldServer.ListenPort
 	if oldListenPort <= 0 {

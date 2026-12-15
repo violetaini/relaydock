@@ -94,7 +94,7 @@ if [ "$INSTALL_MODE" = embedded ]; then
     required_mib=96
     wait_seconds=240
 fi
-free_kb=$((df -Pk "$directory" 2>/dev/null || df -k "$directory" 2>/dev/null || true) | awk 'END { if (NF >= 4 && $4 ~ /^[0-9]+$/) print $4 }')
+free_kb=$( (df -Pk "$directory" 2>/dev/null || df -k "$directory" 2>/dev/null || true) | awk 'END { if (NF >= 4 && $4 ~ /^[0-9]+$/) print $4 }')
 if [ -n "$free_kb" ] && [ "$free_kb" -lt "$((required_mib * 1024))" ]; then
     echo "At least $required_mib MiB of free writable storage is required for this installation." >&2
     exit 1

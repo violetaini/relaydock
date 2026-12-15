@@ -66,7 +66,11 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 	}
 	ticket, _, _ := strings.Cut(afterBearer, "'")
 	download := func(credential, platform string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh?xray_mode=embedded&platform="+platform, nil)
+		path := "/api/remote/install.sh?xray_mode=embedded&platform=" + platform
+		if platform == "openwrt" {
+			path = OpenWrtInstallPath
+		}
+		req := httptest.NewRequest(http.MethodGet, "https://panel.example"+path, nil)
 		req.Header.Set("Authorization", "Bearer "+credential)
 		res := httptest.NewRecorder()
 		handler.GetRemoteInstallScript(res, req)
@@ -105,11 +109,21 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		required                    []string
 	}{
 		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
-		{"openwrt", "sh \"$installer\"", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
+		{"openwrt", "|sh)", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
 	} {
 		t.Run(platform.name, func(t *testing.T) {
 			command := result.InstallCommands[platform.name]
-			if !strings.Contains(command, platform.interpreter) || !strings.Contains(command, "platform="+platform.name) || strings.Contains(command, server.Token) {
+			route := "platform=" + platform.name
+			if platform.name == "openwrt" {
+				route = OpenWrtInstallPath
+				if len(command) > 128 || !strings.Contains(command, "&&printf") {
+					t.Fatal("expected a compact command that waits for curl to finish")
+				}
+				if download(server.Token, platform.name).Code != http.StatusUnauthorized {
+					t.Fatal("short route accepted a reusable token")
+				}
+			}
+			if !strings.Contains(command, platform.interpreter) || !strings.Contains(command, route) || strings.Contains(command, server.Token) {
 				t.Fatal("installer command uses the wrong platform or contains the server token")
 			}
 			_, credential, ok := strings.Cut(command, "Bearer ")
@@ -129,6 +143,20 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 				t.Fatalf("portable installer returned %d (%v)", res.Code, res.Header())
 			}
 			body := res.Body.String()
+			if platform.name == "openwrt" {
+				if strings.Contains(body, "$((df") {
+					t.Fatal("df subshell will be parsed as arithmetic by ash")
+				}
+				if bb, err := exec.LookPath("busybox"); err == nil {
+					for _, script := range []string{command, body} {
+						cmd := exec.Command(bb, "ash", "-n")
+						cmd.Stdin = strings.NewReader(script)
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("ash parse failed: %v %s", err, out)
+						}
+					}
+				}
+			}
 			for _, fragment := range append(platform.required, "xray_mode: probe", "master_public_key:", "checksums.txt") {
 				if !strings.Contains(body, fragment) {
 					t.Errorf("installer is missing %q", fragment)
@@ -138,6 +166,34 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 				t.Fatalf("portable installer accepted a consumed ticket: %d", res.Code)
 			}
 		})
+	}
+}
+
+func TestWindowsProbeAutoUpdate(t *testing.T) {
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	identity, err := securechan.LoadOrGenerate(filepath.Join(t.TempDir(), "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
+	for i, option := range []string{"", `,"auto_update_agent":false`} {
+		payload := fmt.Sprintf(`{"name":"win-%d","xray_mode":"probe","install_platform":"windows"%s}`, i, option)
+		res := httptest.NewRecorder()
+		h.CreateRemoteServer(res, httptest.NewRequest(http.MethodPost, "https://panel.example/api/admin/remote-servers/create", strings.NewReader(payload)))
+		var result struct {
+			Server storage.RemoteServer `json:"server"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || result.Server.ID == 0 {
+			t.Fatalf("create Windows probe: %d %v", res.Code, err)
+		}
+		stored, err := repo.GetRemoteServer(context.Background(), result.Server.ID)
+		if err != nil || stored.AutoUpdateAgent != (option == "") {
+			t.Fatalf("wrong Windows auto-update state for %q: %v", option, err)
+		}
 	}
 }
 
@@ -193,7 +249,11 @@ func TestPortableXrayServerEnrollment(t *testing.T) {
 			t.Fatalf("missing fresh portable install ticket for %s", platform)
 		}
 		ticket, _, _ := strings.Cut(afterBearer, "'")
-		request := httptest.NewRequest(http.MethodGet, panel+"/api/remote/install.sh?platform="+platform+"&xray_mode=probe", nil)
+		path := "/api/remote/install.sh?platform=" + platform + "&xray_mode=probe"
+		if platform == "openwrt" {
+			path = OpenWrtInstallPath
+		}
+		request := httptest.NewRequest(http.MethodGet, panel+path, nil)
 		request.Header.Set("Authorization", "Bearer "+ticket)
 		downloaded := httptest.NewRecorder()
 		handler.GetRemoteInstallScript(downloaded, request)
@@ -259,7 +319,7 @@ func TestMonitoringProbeWebSocketRequiresEncryptedAuth(t *testing.T) {
 	}
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	authPayload := json.RawMessage(`{"token":"monitor-ws-test","xray_mode":"probe","capabilities":{"rpc":true,"webssh_v1":true,"webssh_files_v1":true}}`)
+	authPayload := json.RawMessage(`{"token":"monitor-ws-test","xray_mode":"probe","capabilities":{"rpc":true,"stream":true,"agent_self_upgrade":true,"webssh_v1":true,"webssh_files_v1":true}}`)
 	auth := WSMessage{Type: WSMsgTypeAuth, Payload: authPayload}
 	if err := conn.WriteJSON(auth); err != nil {
 		t.Fatal(err)
@@ -331,6 +391,41 @@ func TestMonitoringProbeWebSocketRequiresEncryptedAuth(t *testing.T) {
 	registered, ok := handler.GetConnectionByServerID(server.ID)
 	if !ok || !registered.probe || !registered.Capabilities.WebSSH || registered.Capabilities.RPC || registered.Capabilities.WebSSHFiles {
 		t.Fatal("probe connection registered with incorrect management permissions")
+	}
+	if !registered.Capabilities.Stream || !registered.Capabilities.AgentSelfUpgrade {
+		t.Fatal("missing probe upgrade capabilities")
+	}
+	if err := handler.CallAgentStream(ctx, server.ID, http.MethodPost, "/api/child/other", "", nil, nil, nil, time.Second); err != ErrWSRPCUnavailable {
+		t.Fatal("probe accepted a non-upgrade stream")
+	}
+	ch := make(chan wsStreamFrame, 2)
+	registered.pendingStream.Store("test-upgrade", ch)
+	defer registered.pendingStream.Delete("test-upgrade")
+	for _, msg := range []WSMessage{
+		{Type: WSMsgTypeRPCStreamData, Payload: json.RawMessage(`{"request_id":"test-upgrade","data":"Binary replaced"}`)},
+		{Type: WSMsgTypeRPCReply, Payload: json.RawMessage(`{"request_id":"test-upgrade","status":200}`)},
+	} {
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := session.Encrypt(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-ch:
+			if (i == 0 && string(got.Data) != "Binary replaced") || (i == 1 && (got.End == nil || got.End.Status != 200)) {
+				t.Fatalf("unexpected upgrade frame %d", i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing encrypted upgrade frame %d", i)
+		}
 	}
 }
 

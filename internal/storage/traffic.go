@@ -13734,7 +13734,10 @@ func (r *TrafficRepository) CreateRemoteServer(ctx context.Context, server *Remo
 		server.ConnectionMode = ConnectionModeWebSocket
 		server.ListenPort = 0
 		server.StealSelf, server.Use443 = false, false
-		server.DDNSEnabled, server.AutoUpdateAgent = false, false
+		server.DDNSEnabled = false
+		if server.InstallPlatform != "windows" {
+			server.AutoUpdateAgent = false
+		}
 		trafficSource = "system"
 	}
 	ddnsEnabledInt := 0

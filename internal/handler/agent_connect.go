@@ -585,6 +585,9 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 	}
 
 	platform := r.URL.Query().Get("platform")
+	if r.URL.Path == OpenWrtInstallPath {
+		platform = "openwrt"
+	}
 	if platform != "" && !isPortableInstallPlatform(platform) {
 		http.Error(w, "Unsupported install platform", http.StatusBadRequest)
 		return
@@ -595,6 +598,10 @@ func (h *XrayServerHandler) GetRemoteInstallScript(w http.ResponseWriter, r *htt
 		return
 	}
 	presentedCredential := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
+	if r.URL.Path == OpenWrtInstallPath {
+		// The short endpoint accepts install tickets only, never a server token.
+		presentedCredential = remoteInstallTicketPrefix + presentedCredential
+	}
 	var server *storage.RemoteServer
 	var err error
 	if strings.HasPrefix(presentedCredential, remoteInstallTicketPrefix) {

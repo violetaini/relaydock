@@ -217,14 +217,14 @@ func indexByte(s string, c byte) int {
 //
 // 流式调用复用同一个 WSMsgTypeRPCReply 作为"end 帧",所以这里**先查 pendingStream**;
 // 没命中再查 pendingRPC(普通一次性 reply)。
-func (h *RemoteWSHandler) routeRPCReply(payload json.RawMessage) {
+func (h *RemoteWSHandler) routeRPCReply(wsConn *RemoteWSConnection, payload json.RawMessage) {
 	var reply WSRPCReplyPayload
 	if err := json.Unmarshal(payload, &reply); err != nil {
 		log.Printf("[Remote WS] Invalid rpc_reply payload: %v", err)
 		return
 	}
 	// 流式 end 帧
-	if chAny, ok := h.pendingStream.Load(reply.RequestID); ok {
+	if chAny, ok := wsConn.pendingStream.Load(reply.RequestID); ok {
 		if ch, _ := chAny.(chan wsStreamFrame); ch != nil {
 			endCopy := reply
 			select {
@@ -234,6 +234,9 @@ func (h *RemoteWSHandler) routeRPCReply(payload json.RawMessage) {
 			}
 		}
 		return
+	}
+	if wsConn.probe {
+		return // Probes can only answer their own pending upgrade stream.
 	}
 	// 普通 reply
 	chAny, ok := h.pendingRPC.Load(reply.RequestID)
@@ -264,13 +267,13 @@ type wsStreamFrame struct {
 // routeRPCStreamData 主循环收到 WSMsgTypeRPCStreamData 时调用。
 // channel size = 64(见 CallAgentStream)— 满了说明前端消费太慢,丢帧并 log。
 // SSE 协议 stateless 性质允许丢帧(前端不会等待"缺失的下一帧"),实际操作中前端写多大缓冲就消费多快。
-func (h *RemoteWSHandler) routeRPCStreamData(payload json.RawMessage) {
+func (wsConn *RemoteWSConnection) routeRPCStreamData(payload json.RawMessage) {
 	var frame WSRPCStreamDataPayload
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		log.Printf("[Remote WS] Invalid rpc_stream_data payload: %v", err)
 		return
 	}
-	chAny, ok := h.pendingStream.Load(frame.RequestID)
+	chAny, ok := wsConn.pendingStream.Load(frame.RequestID)
 	if !ok {
 		// 已经 timeout / fallback 走人了,数据丢弃
 		return
@@ -311,6 +314,9 @@ func (h *RemoteWSHandler) CallAgentStream(
 	if !ok {
 		return fmt.Errorf("%w: ws not connected", ErrWSRPCUnavailable)
 	}
+	if wsConn.probe && (!wsConn.Capabilities.AgentSelfUpgrade || method != http.MethodPost || path != "/api/child/agent/upgrade-stream") {
+		return ErrWSRPCUnavailable
+	}
 	if !wsConn.Capabilities.Stream {
 		return fmt.Errorf("%w: agent does not advertise stream capability", ErrWSRPCUnavailable)
 	}
@@ -323,8 +329,8 @@ func (h *RemoteWSHandler) CallAgentStream(
 
 	// 64 帧 buffer — 一次升级 SSE 通常 ~30 行,够用;前端慢消费时丢帧也比卡 agent 强
 	ch := make(chan wsStreamFrame, 64)
-	h.pendingStream.Store(reqID, ch)
-	defer h.pendingStream.Delete(reqID)
+	wsConn.pendingStream.Store(reqID, ch)
+	defer wsConn.pendingStream.Delete(reqID)
 
 	callPayload := WSRPCCallPayload{
 		RequestID: reqID,

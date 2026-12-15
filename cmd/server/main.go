@@ -556,6 +556,7 @@ func main() {
 	// 远程服务器公共端点（无管理员身份验证，基于令牌）
 	mux.Handle("/api/remote/heartbeat", http.HandlerFunc(xrayServerHandler.RemoteHeartbeat))
 	mux.Handle("/api/remote/token/refresh", http.HandlerFunc(xrayServerHandler.RefreshRemoteToken))
+	mux.HandleFunc(handler.OpenWrtInstallPath, xrayServerHandler.GetRemoteInstallScript)
 	mux.Handle("/api/remote/install.sh", http.HandlerFunc(xrayServerHandler.GetRemoteInstallScript))
 	mux.HandleFunc("/api/remote/probe-switch/script", xrayServerHandler.HandleProbeSwitchScript)
 	mux.HandleFunc("/api/remote/probe-switch/result", xrayServerHandler.HandleProbeSwitchResult)
