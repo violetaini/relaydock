@@ -205,6 +205,45 @@ func TestWindowsProbeAutoUpdate(t *testing.T) {
 	}
 }
 
+func TestHostInfoSyncsInstallPlatform(t *testing.T) {
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	identity, err := securechan.LoadOrGenerate(filepath.Join(t.TempDir(), "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
+	res := httptest.NewRecorder()
+	h.CreateRemoteServer(res, httptest.NewRequest(http.MethodPost, "https://panel.example/api/admin/remote-servers/create",
+		strings.NewReader(`{"name":"reinstalled-node","xray_mode":"probe","install_platform":"windows"}`)))
+	var created struct {
+		Server storage.RemoteServer `json:"server"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil || created.Server.ID == 0 {
+		t.Fatalf("create server: %d %v", res.Code, err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		osName string
+		want   string
+	}{
+		{"debian", "linux"},
+		{"istoreos", "openwrt"},
+		{"windows", "windows"},
+	} {
+		if err := repo.UpsertRemoteServerHostInfo(ctx, created.Server.ID, storage.RemoteServerHostInfo{OSName: tc.osName}); err != nil {
+			t.Fatalf("UpsertRemoteServerHostInfo(%s): %v", tc.osName, err)
+		}
+		updated, err := repo.GetRemoteServer(ctx, created.Server.ID)
+		if err != nil || updated.InstallPlatform != tc.want {
+			t.Fatalf("after os_name=%q install_platform=%q, want %q (err=%v)", tc.osName, updated.InstallPlatform, tc.want, err)
+		}
+	}
+}
+
 func TestPortableXrayServerEnrollment(t *testing.T) {
 	t.Setenv(panelSourceIPsEnv, "")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))

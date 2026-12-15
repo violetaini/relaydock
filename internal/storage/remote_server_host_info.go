@@ -61,7 +61,37 @@ ON CONFLICT(server_id) DO UPDATE SET
 	cpu_cores  = CASE WHEN excluded.cpu_cores > 0 THEN excluded.cpu_cores ELSE remote_server_host_info.cpu_cores END,
 	updated_at = CURRENT_TIMESTAMP`,
 		serverID, info.OSName, info.OSVersion, info.HostArch, info.CPUModel, info.CPUCores)
-	return err
+	if err != nil {
+		return err
+	}
+	if inferred := inferInstallPlatformFromOS(info.OSName); inferred != "" {
+		if _, err := r.db.ExecContext(ctx, `
+UPDATE remote_servers
+SET install_platform = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ? AND deleted_at IS NULL AND COALESCE(install_platform, '') <> ?`,
+			inferred, serverID, inferred); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inferInstallPlatformFromOS(osName string) string {
+	lower := strings.ToLower(strings.TrimSpace(osName))
+	if lower == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(lower, "windows"):
+		return "windows"
+	case strings.Contains(lower, "openwrt"),
+		strings.Contains(lower, "istoreos"),
+		strings.Contains(lower, "immortalwrt"),
+		strings.Contains(lower, "lede"):
+		return "openwrt"
+	default:
+		return "linux"
+	}
 }
 
 // GetRemoteServerHostInfo returns persisted host metadata for a single server if available.
