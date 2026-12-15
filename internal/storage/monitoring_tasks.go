@@ -191,8 +191,8 @@ func (r *TrafficRepository) migrateMonitoringTasks() error {
 			target string
 			order  int
 		}{
-			{name: "Cloudflare", typ: "tcp", target: "1.1.1.1:443", order: 1},
-			{name: "阿里云 DNS", typ: "tcp", target: "223.5.5.5:443", order: 2},
+			{name: "Cloudflare", typ: "http", target: "https://1.1.1.1", order: 1},
+			{name: "阿里云 DNS", typ: "http", target: "https://223.5.5.5", order: 2},
 		}
 		for _, item := range defaults {
 			res, err := tx.Exec(`INSERT INTO monitoring_ping_tasks (name, type, target, interval_sec, default_enabled, sort_order)
