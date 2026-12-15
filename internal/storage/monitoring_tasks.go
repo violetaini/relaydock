@@ -267,6 +267,9 @@ func ValidateMonitoringPingTarget(typ, target string) (normType, normTarget, hos
 		normTarget = rawURL
 		return normType, normTarget, host, port, nil
 	case "tcp":
+		if strings.Contains(normTarget, "://") {
+			return "", "", "", 0, errors.New("TCP 目标不支持协议前缀，如需 URL 探测请改选 HTTP 类型")
+		}
 		h, pStr, splitErr := net.SplitHostPort(normTarget)
 		if splitErr != nil {
 			// Allow host without port and default to 80
@@ -279,18 +282,25 @@ func ValidateMonitoringPingTarget(typ, target string) (normType, normTarget, hos
 			}
 		}
 		h = strings.TrimSpace(h)
-		if h == "" {
+		if h == "" || strings.ContainsAny(h, "/?#") || (net.ParseIP(h) == nil && strings.Contains(h, ":")) ||
+			strings.EqualFold(h, "http") || strings.EqualFold(h, "https") {
 			return "", "", "", 0, errors.New("invalid TCP host")
 		}
 		host = h
 		return normType, net.JoinHostPort(host, strconv.Itoa(port)), host, port, nil
 	default: // icmp
+		if strings.Contains(normTarget, "://") {
+			return "", "", "", 0, errors.New("ICMP 目标不支持 http:// 或 https:// 协议前缀，如需 URL 探测请改选 HTTP 类型")
+		}
 		h := normTarget
-		if sh, _, splitErr := net.SplitHostPort(h); splitErr == nil && sh != "" {
-			h = sh
+		if sh, sp, splitErr := net.SplitHostPort(h); splitErr == nil && sh != "" {
+			if p, pErr := strconv.Atoi(sp); pErr == nil && p >= 1 && p <= 65535 {
+				h = sh
+			}
 		}
 		h = strings.Trim(strings.TrimSpace(h), "[]")
-		if h == "" {
+		if h == "" || strings.ContainsAny(h, "/?#") || (net.ParseIP(h) == nil && strings.Contains(h, ":")) ||
+			strings.EqualFold(h, "http") || strings.EqualFold(h, "https") {
 			return "", "", "", 0, errors.New("invalid ICMP host")
 		}
 		host = h
