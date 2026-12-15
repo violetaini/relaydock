@@ -14,7 +14,7 @@ func TestBrandingAppearancePersistsAcrossHandlerReplacement(t *testing.T) {
 	repo, _ := newProbePublicRepository(t)
 	h := NewSystemSettingsHandler(repo, nil)
 	w := httptest.NewRecorder()
-	h.SetBranding(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"name":"Example","login_theme":"glass","login_title":"Welcome","login_kicker":"EXAMPLE","auto_sso":true,"font_preset":"classic-serif"}`)))
+	h.SetBranding(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"name":"Example","login_theme":"glass","login_title":"Welcome","login_kicker":"EXAMPLE","auto_sso":true,"font_preset":"classic-serif","tw_flag_style":"olympic"}`)))
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
@@ -23,8 +23,13 @@ func TestBrandingAppearancePersistsAcrossHandlerReplacement(t *testing.T) {
 	next.GetBrandingPublic(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	var v map[string]any
 	json.Unmarshal(w.Body.Bytes(), &v)
-	if v["auto_sso"] != true || v["login_theme"] != "glass" || v["font_preset"] != "classic-serif" {
+	if v["auto_sso"] != true || v["login_theme"] != "glass" || v["font_preset"] != "classic-serif" || v["tw_flag_style"] != "olympic" {
 		t.Fatal(v)
+	}
+	w = httptest.NewRecorder()
+	next.SetBranding(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"tw_flag_style":"invalid"}`)))
+	if w.Code != 400 {
+		t.Fatal("invalid tw_flag_style accepted")
 	}
 	w = httptest.NewRecorder()
 	next.SetBranding(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"login_theme":"<script>"}`)))

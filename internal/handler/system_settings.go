@@ -1175,6 +1175,7 @@ type brandingSettings struct {
 	LoginSubtitle       string   `json:"login_subtitle"`
 	LoginKicker         string   `json:"login_kicker"`
 	FontPreset          string   `json:"font_preset"`
+	TWFlagStyle         string   `json:"tw_flag_style"`
 
 	Name    string `json:"name"`
 	Logo    string `json:"logo"`
@@ -1216,6 +1217,10 @@ func (h *SystemSettingsHandler) brandingSettings(ctx context.Context) (brandingS
 		return b, err
 	}
 	b.FontPreset, err = h.repo.GetSystemSetting(ctx, "branding_font_preset")
+	if err != nil {
+		return b, err
+	}
+	b.TWFlagStyle, err = h.repo.GetSystemSetting(ctx, "branding_tw_flag_style")
 	if err != nil {
 		return b, err
 	}
@@ -1310,6 +1315,7 @@ func (h *SystemSettingsHandler) GetBranding(w http.ResponseWriter, r *http.Reque
 		"login_subtitle": branding.LoginSubtitle,
 		"login_kicker":   branding.LoginKicker,
 		"font_preset":    branding.FontPreset,
+		"tw_flag_style":  branding.TWFlagStyle,
 	})
 }
 
@@ -1328,7 +1334,7 @@ func (h *SystemSettingsHandler) SetBranding(w http.ResponseWriter, r *http.Reque
 		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "请求格式错误"})
 		return
 	}
-	if (req.LoginTheme != "" && req.LoginTheme != "default" && req.LoginTheme != "glass") || (req.FontPreset != "" && req.FontPreset != "default" && req.FontPreset != "classic-serif") {
+	if (req.LoginTheme != "" && req.LoginTheme != "default" && req.LoginTheme != "glass") || (req.FontPreset != "" && req.FontPreset != "default" && req.FontPreset != "classic-serif") || (req.TWFlagStyle != "" && req.TWFlagStyle != "default" && req.TWFlagStyle != "olympic") {
 		http.Error(w, "Invalid appearance option", 400)
 		return
 	}
@@ -1379,6 +1385,7 @@ func (h *SystemSettingsHandler) SetBranding(w http.ResponseWriter, r *http.Reque
 		{"branding_login_subtitle", req.LoginSubtitle},
 		{"branding_login_kicker", req.LoginKicker},
 		{"branding_font_preset", req.FontPreset},
+		{"branding_tw_flag_style", req.TWFlagStyle},
 	} {
 		if err := h.repo.SetSystemSetting(r.Context(), setting.key, setting.value); err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -1409,6 +1416,7 @@ func (h *SystemSettingsHandler) SetBranding(w http.ResponseWriter, r *http.Reque
 		"login_subtitle": branding.LoginSubtitle,
 		"login_kicker":   branding.LoginKicker,
 		"font_preset":    branding.FontPreset,
+		"tw_flag_style":  branding.TWFlagStyle,
 	})
 }
 

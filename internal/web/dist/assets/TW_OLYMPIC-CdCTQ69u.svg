@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+  <rect width="900" height="600" fill="#ffffff" />
+  <g transform="translate(450,300)">
+    <g fill="#E4002B">
+      <circle cx="0" cy="-118" r="102" />
+      <circle cx="112.2" cy="-36.5" r="102" />
+      <circle cx="69.4" cy="95.5" r="102" />
+      <circle cx="-69.4" cy="95.5" r="102" />
+      <circle cx="-112.2" cy="-36.5" r="102" />
+      <circle cx="0" cy="0" r="115" />
+    </g>
+    <g fill="#ffffff">
+      <circle cx="0" cy="-118" r="80" />
+      <circle cx="112.2" cy="-36.5" r="80" />
+      <circle cx="69.4" cy="95.5" r="80" />
+      <circle cx="-69.4" cy="95.5" r="80" />
+      <circle cx="-112.2" cy="-36.5" r="80" />
+      <circle cx="0" cy="0" r="95" />
+    </g>
+    <g fill="#000095">
+      <circle cx="0" cy="-118" r="65" />
+      <circle cx="112.2" cy="-36.5" r="65" />
+      <circle cx="69.4" cy="95.5" r="65" />
+      <circle cx="-69.4" cy="95.5" r="65" />
+      <circle cx="-112.2" cy="-36.5" r="65" />
+      <circle cx="0" cy="0" r="82" />
+    </g>
+    <g fill="#ffffff">
+      <circle cx="0" cy="-118" r="50" />
+      <circle cx="112.2" cy="-36.5" r="50" />
+      <circle cx="69.4" cy="95.5" r="50" />
+      <circle cx="-69.4" cy="95.5" r="50" />
+      <circle cx="-112.2" cy="-36.5" r="50" />
+      <circle cx="0" cy="0" r="70" />
+    </g>
+    <!-- Sun emblem -->
+    <g transform="translate(0,-66)">
+      <circle r="60" fill="#000095" />
+      <g fill="#ffffff">
+        <polygon points="0,-54 11,-24 -11,-24" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(30)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(60)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(90)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(120)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(150)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(180)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(210)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(240)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(270)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(300)" />
+        <polygon points="0,-54 11,-24 -11,-24" transform="rotate(330)" />
+      </g>
+      <circle r="31" fill="#000095" />
+      <circle r="24" fill="#ffffff" />
+    </g>
+    <!-- Olympic 5 rings -->
+    <g transform="translate(0,55)" fill="none" stroke-width="9">
+      <circle cx="-62" cy="-12" r="24" stroke="#0081C8" />
+      <circle cx="0" cy="-12" r="24" stroke="#000000" />
+      <circle cx="62" cy="-12" r="24" stroke="#EE334E" />
+      <circle cx="-31" cy="14" r="24" stroke="#FCB131" />
+      <circle cx="31" cy="14" r="24" stroke="#00A651" />
+    </g>
+  </g>
+</svg>
