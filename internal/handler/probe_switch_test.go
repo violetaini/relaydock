@@ -66,6 +66,9 @@ func TestProbeSwitchRoundTrip(t *testing.T) {
 			t.Fatalf("script for %s returned status %d", target, response.Code)
 		}
 		provisioningScript := response.Body.String()
+		if strings.Contains(provisioningScript, "\r") {
+			t.Fatal("switch wrapper contains carriage returns")
+		}
 		signature, err := base64.StdEncoding.DecodeString(response.Header().Get("X-RelayDock-Switch-Signature"))
 		if err != nil || !securechan.Verify(identity.PublicKey, response.Body.Bytes(), signature) {
 			t.Fatal("invalid script signature")

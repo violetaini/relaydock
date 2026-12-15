@@ -279,7 +279,7 @@ func (h *XrayServerHandler) HandleProbeSwitchScript(w http.ResponseWriter, r *ht
 	}
 	script := fmt.Sprintf("#!/bin/bash\nSOURCE_MODE=%s\nTARGET_MODE=%s\nMASTER_URL=%s\nSWITCH_TICKET=%s\nSWITCH_IDENTITY=%s\n%s\n",
 		shellSingleQuote(job.From), shellSingleQuote(job.Target), shellSingleQuote(masterURL),
-		shellSingleQuote(ticket), shellSingleQuote(h.masterPublicKeyBase64()+":"+strconv.FormatInt(server.ID, 10)), strings.Replace(probeSwitchBody, "# @RELAYDOCK_INSTALLER@", install, 1))
+		shellSingleQuote(ticket), shellSingleQuote(h.masterPublicKeyBase64()+":"+strconv.FormatInt(server.ID, 10)), strings.Replace(normalizeShellScript(probeSwitchBody), "# @RELAYDOCK_INSTALLER@", install, 1))
 	signature := securechan.Sign(h.crypto.Identity.PrivateKey, []byte(script))
 	w.Header().Set("X-RelayDock-Switch-Signature", base64.StdEncoding.EncodeToString(signature))
 	w.Header().Set("Content-Type", "text/plain")

@@ -84,6 +84,9 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		t.Fatalf("probe installer status=%d", res.Code)
 	}
 	script := res.Body.String()
+	if strings.Contains(script, "\r") {
+		t.Fatal("probe installer contains carriage returns")
+	}
 	for _, required := range []string{"xray_mode: probe", "connection_mode: websocket", "Type=notify", "sha256sum --check", "__supports-probe", "relaydock-probe.service", "RELAYDOCK_GITHUB_PROXY"} {
 		if !strings.Contains(script, required) {
 			t.Errorf("probe installer missing %q", required)
@@ -144,6 +147,9 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 			}
 			body := res.Body.String()
 			if platform.name == "openwrt" {
+				if strings.Contains(body, "\r") {
+					t.Fatal("openwrt installer contains carriage returns")
+				}
 				if strings.Contains(body, "$((df") {
 					t.Fatal("df subshell will be parsed as arithmetic by ash")
 				}

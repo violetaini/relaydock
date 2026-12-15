@@ -98,10 +98,14 @@ func (h *XrayServerHandler) probeInstallScript(server *storage.RemoteServer, mas
 			powerShellQuote(portableAgentReleaseURL), powerShellQuote(githubProxy), powerShellQuote(identity), powerShellQuote(mode), cfg, probeInstallWindowsBody)
 	case "openwrt":
 		return fmt.Sprintf("#!/bin/sh\nRELEASE_URL=%s\nDEFAULT_GITHUB_PROXY=%s\nPROBE_ID=%s\nINSTALL_MODE=%s\nPROBE_CONFIG=%s\n%s",
-			shellSingleQuote(portableAgentReleaseURL), shellSingleQuote(githubProxy), shellSingleQuote(identity), shellSingleQuote(mode), shellSingleQuote(cfg), strings.ReplaceAll(probeInstallOpenWrtBody, "\r\n", "\n"))
+			shellSingleQuote(portableAgentReleaseURL), shellSingleQuote(githubProxy), shellSingleQuote(identity), shellSingleQuote(mode), shellSingleQuote(cfg), normalizeShellScript(probeInstallOpenWrtBody))
 	}
 	return fmt.Sprintf("#!/bin/bash\nRELEASE_URL=%s\nDEFAULT_GITHUB_PROXY=%s\nPROBE_ID=%s\nPROBE_CONFIG=%s\n%s",
-		shellSingleQuote(releaseURL), shellSingleQuote(githubProxy), shellSingleQuote(identity), shellSingleQuote(cfg), probeInstallBody)
+		shellSingleQuote(releaseURL), shellSingleQuote(githubProxy), shellSingleQuote(identity), shellSingleQuote(cfg), normalizeShellScript(probeInstallBody))
+}
+
+func normalizeShellScript(body string) string {
+	return strings.ReplaceAll(body, "\r\n", "\n")
 }
 
 func powerShellQuote(value string) string {
