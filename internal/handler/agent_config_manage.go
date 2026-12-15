@@ -926,7 +926,7 @@ func (h *XrayServerHandler) CreateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		req.DDNSEnabled, req.DDNSProviderID = false, 0
 		if xrayMode == storage.XrayModeProbe {
 			req.TrafficSource = "system"
-			if req.InstallPlatform != "windows" {
+			if !isPortableInstallPlatform(req.InstallPlatform) {
 				disabled := false
 				req.AutoUpdateAgent = &disabled
 			}
@@ -2402,7 +2402,7 @@ func (h *XrayServerHandler) UpdateRemoteServer(w stdhttp.ResponseWriter, r *stdh
 		return
 	}
 	probe := oldServer.XrayMode == storage.XrayModeProbe
-	if (probe || oldServer.UsesPortableAgent()) && oldServer.InstallPlatform != "windows" {
+	if (probe || oldServer.UsesPortableAgent()) && !isPortableInstallPlatform(oldServer.InstallPlatform) {
 		req.AutoUpdateAgent = nil
 	}
 	if oldServer.UsesPortableAgent() {

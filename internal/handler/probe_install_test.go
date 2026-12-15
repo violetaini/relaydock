@@ -109,7 +109,7 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		required                    []string
 	}{
 		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
-		{"openwrt", "|sh)", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
+		{"openwrt", "|sh)", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml", "/sys/fs/cgroup/cgroup.procs", "rdssh-"}},
 	} {
 		t.Run(platform.name, func(t *testing.T) {
 			command := result.InstallCommands[platform.name]
@@ -180,19 +180,21 @@ func TestWindowsProbeAutoUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewXrayServerHandler(repo, nil, NewCryptoConfig(identity, nil))
-	for i, option := range []string{"", `,"auto_update_agent":false`} {
-		payload := fmt.Sprintf(`{"name":"win-%d","xray_mode":"probe","install_platform":"windows"%s}`, i, option)
-		res := httptest.NewRecorder()
-		h.CreateRemoteServer(res, httptest.NewRequest(http.MethodPost, "https://panel.example/api/admin/remote-servers/create", strings.NewReader(payload)))
-		var result struct {
-			Server storage.RemoteServer `json:"server"`
-		}
-		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || result.Server.ID == 0 {
-			t.Fatalf("create Windows probe: %d %v", res.Code, err)
-		}
-		stored, err := repo.GetRemoteServer(context.Background(), result.Server.ID)
-		if err != nil || stored.AutoUpdateAgent != (option == "") {
-			t.Fatalf("wrong Windows auto-update state for %q: %v", option, err)
+	for _, platform := range []string{"windows", "openwrt"} {
+		for i, option := range []string{"", `,"auto_update_agent":false`} {
+			payload := fmt.Sprintf(`{"name":"%s-%d","xray_mode":"probe","install_platform":"%s"%s}`, platform, i, platform, option)
+			res := httptest.NewRecorder()
+			h.CreateRemoteServer(res, httptest.NewRequest(http.MethodPost, "https://panel.example/api/admin/remote-servers/create", strings.NewReader(payload)))
+			var result struct {
+				Server storage.RemoteServer `json:"server"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || result.Server.ID == 0 {
+				t.Fatalf("create %s probe: %d %v", platform, res.Code, err)
+			}
+			stored, err := repo.GetRemoteServer(context.Background(), result.Server.ID)
+			if err != nil || stored.AutoUpdateAgent != (option == "") {
+				t.Fatalf("wrong %s auto-update state for %q: %v", platform, option, err)
+			}
 		}
 	}
 }
