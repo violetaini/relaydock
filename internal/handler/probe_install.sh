@@ -36,6 +36,7 @@ cleanup() {
     trap - EXIT
     set +e
     if [ "$changed" = 1 ] && [ "$committed" = 0 ]; then
+        journalctl -u "$unit" -n 25 --no-pager >&2 || true
         echo "Probe failed to start or authenticate. Restoring previous state." >&2
         systemctl stop "$unit"
         if [ "$previous_enabled" = 0 ]; then
@@ -136,7 +137,7 @@ After=network-online.target
 Type=notify
 NotifyAccess=main
 ExecStart=/opt/relaydock-probe/agent -config /opt/relaydock-probe/config.yaml
-TimeoutStartSec=90
+TimeoutStartSec=120
 Restart=on-failure
 RestartSec=5
 UMask=0077

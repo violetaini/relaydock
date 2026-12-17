@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,15 +83,78 @@ func buildManagedExpiryGuardURLCandidates(server *storage.RemoteServer, path str
 	return urls, nil
 }
 
+const pathChildExpiryGuardProxy = "/api/child/expiry-guard/proxy"
+
+type expiryGuardWSProxyRequest struct {
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+	Timestamp string `json:"timestamp"`
+	Nonce     string `json:"nonce"`
+	Signature string `json:"signature"`
+	BodyB64   string `json:"body_b64"`
+}
+
+type expiryGuardWSProxyResponse struct {
+	Status  int    `json:"status"`
+	BodyB64 string `json:"body_b64"`
+}
+
+func callExpiryGuardViaWSRPC(ctx context.Context, wsHandler *RemoteWSHandler, serverID int64, secret, method, path string, body []byte) ([]byte, bool, error) {
+	if wsHandler == nil {
+		return nil, false, nil
+	}
+	wsConn, ok := wsHandler.GetConnectionByServerID(serverID)
+	if !ok || !wsConn.Encrypted || !wsConn.Capabilities.RPC || !wsConn.Capabilities.ExpiryGuardProxyV1 {
+		return nil, false, nil
+	}
+	sealedBody, metadata, sealErr := guardwire.Seal(secret, method, path, body, time.Now().UTC())
+	if sealErr != nil {
+		return nil, true, sealErr
+	}
+	proxyReq, marshalErr := json.Marshal(expiryGuardWSProxyRequest{
+		Method:    method,
+		Path:      path,
+		Timestamp: metadata.Timestamp,
+		Nonce:     metadata.Nonce,
+		Signature: metadata.Signature,
+		BodyB64:   base64.StdEncoding.EncodeToString(sealedBody),
+	})
+	if marshalErr != nil {
+		return nil, true, marshalErr
+	}
+	_, rpcBody, callErr := wsHandler.CallAgent(ctx, serverID, http.MethodPost, pathChildExpiryGuardProxy, "", proxyReq, 6*time.Second)
+	if callErr != nil {
+		return nil, true, callErr
+	}
+	var proxyResp expiryGuardWSProxyResponse
+	if err := json.Unmarshal(rpcBody, &proxyResp); err != nil {
+		return nil, true, fmt.Errorf("decode expiry guard proxy response: %w", err)
+	}
+	respBody, err := base64.StdEncoding.DecodeString(proxyResp.BodyB64)
+	if err != nil {
+		return nil, true, fmt.Errorf("decode expiry guard proxy body: %w", err)
+	}
+	if proxyResp.Status < http.StatusOK || proxyResp.Status >= http.StatusMultipleChoices {
+		return nil, true, &managedExpiryGuardHTTPError{StatusCode: proxyResp.Status, Body: respBody}
+	}
+	return respBody, true, nil
+}
+
+func (h *ManagedNodesHandler) effectiveWSHandler() *RemoteWSHandler {
+	if h == nil {
+		return nil
+	}
+	if h.remoteManage != nil && h.remoteManage.wsHandler != nil {
+		return h.remoteManage.wsHandler
+	}
+	return h.wsHandler
+}
+
 func (h *ManagedNodesHandler) callManagedExpiryGuard(ctx context.Context, serverID int64, method, path string, payload interface{}) ([]byte, error) {
 	if h == nil || h.repo == nil {
 		return nil, errors.New("managed node handler is unavailable")
 	}
 	server, err := h.repo.GetRemoteServer(ctx, serverID)
-	if err != nil {
-		return nil, err
-	}
-	urls, err := buildManagedExpiryGuardURLCandidates(server, path)
 	if err != nil {
 		return nil, err
 	}
@@ -107,11 +171,28 @@ func (h *ManagedNodesHandler) callManagedExpiryGuard(ctx context.Context, server
 	if err != nil {
 		return nil, err
 	}
+	var lastErr error
+	if wsResp, attemptedWS, wsErr := callExpiryGuardViaWSRPC(ctx, h.effectiveWSHandler(), serverID, secret, method, path, body); attemptedWS {
+		if wsErr == nil {
+			return wsResp, nil
+		}
+		var guardHTTP *managedExpiryGuardHTTPError
+		if errors.As(wsErr, &guardHTTP) {
+			return nil, wsErr
+		}
+		lastErr = wsErr
+	}
+	urls, err := buildManagedExpiryGuardURLCandidates(server, path)
+	if err != nil {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, err
+	}
 	client := h.guardHTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 4 * time.Second}
 	}
-	var lastErr error
 	for _, target := range urls {
 		sealedBody, metadata, sealErr := guardwire.Seal(secret, method, path, body, time.Now().UTC())
 		if sealErr != nil {
@@ -204,8 +285,13 @@ func (h *ManagedNodesHandler) syncManagedExpiryGuardAgentToken(ctx context.Conte
 }
 
 func syncRemoteExpiryGuardAgentToken(ctx context.Context, repo *storage.TrafficRepository, serverID int64, token string) error {
+	return syncRemoteExpiryGuardAgentTokenWithWS(ctx, repo, nil, serverID, token)
+}
+
+func syncRemoteExpiryGuardAgentTokenWithWS(ctx context.Context, repo *storage.TrafficRepository, wsHandler *RemoteWSHandler, serverID int64, token string) error {
 	handler := &ManagedNodesHandler{
 		repo:            repo,
+		wsHandler:       wsHandler,
 		guardHTTPClient: &http.Client{Timeout: 4 * time.Second},
 	}
 	return handler.syncManagedExpiryGuardAgentToken(ctx, serverID, token)

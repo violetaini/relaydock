@@ -132,6 +132,10 @@ type AgentCapabilities struct {
 	// stop the whole core, so the control plane must never send it without this
 	// explicit contract.
 	XrayAuthorizationV2 bool `json:"xray_authorization_v2,omitempty"`
+	// ExpiryGuardProxyV1 indicates the Agent can forward guardwire-sealed requests
+	// over encrypted WS-RPC to the loopback arcway-expiry-guard listener when
+	// direct panel->node inbound ports are blocked by NAT or cloud firewalls.
+	ExpiryGuardProxyV1 bool `json:"expiry_guard_proxy_v1,omitempty"`
 }
 
 // MissingManagedNodeCapabilities returns the safety contracts an Agent must

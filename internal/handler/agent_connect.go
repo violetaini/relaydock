@@ -470,7 +470,7 @@ func (h *XrayServerHandler) RefreshRemoteToken(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-	if err := syncRemoteExpiryGuardAgentToken(ctx, h.repo, server.ID, newToken); err != nil {
+	if err := syncRemoteExpiryGuardAgentTokenWithWS(ctx, h.repo, h.wsHandler, server.ID, newToken); err != nil {
 		log.Printf("[Remote] Failed to synchronize refreshed token to expiry guard for server %d: %v", server.ID, err)
 	}
 
@@ -3100,22 +3100,29 @@ fi
 # 由主控反向验证 Agent HTTP fallback 和 guard 端口。这一步能检出云防火墙、native nft
 # default-drop 或 NAT 出口配置错误，避免只做本机 healthz 后误报安装成功。
 management_ready=0
+management_ready_err=""
+management_ready_code=""
 for attempt in $(seq 1 20); do
-	if curl -fsS --connect-timeout 5 --max-time 10 -X POST \
+	management_ready_resp=$(mktemp "$DOWNLOAD_DIR/management-ready.XXXXXX")
+	management_ready_code=$(curl -sS --connect-timeout 5 --max-time 10 -o "$management_ready_resp" -w '%{http_code}' -X POST \
 		-H @"$CURL_AUTH_HEADER_FILE" \
 		-H @"$CURL_INSTALL_NONCE_HEADER_FILE" \
-		"${MASTER_URL}/api/remote/management-ready" >/dev/null; then
+		"${MASTER_URL}/api/remote/management-ready" 2>"${management_ready_resp}.stderr" || echo "000")
+	if [ "$management_ready_code" = "200" ]; then
+		rm -f "$management_ready_resp" "${management_ready_resp}.stderr"
         management_ready=1
         break
     fi
+	management_ready_err=$(cat "$management_ready_resp" "${management_ready_resp}.stderr" 2>/dev/null | tr '\n' ' ')
+	rm -f "$management_ready_resp" "${management_ready_resp}.stderr"
     if [ "$attempt" -eq 1 ]; then
         echo "Waiting for the panel to verify both management services..."
     fi
     sleep 2
 done
 if [ "$management_ready" != "1" ]; then
-    echo "ERROR: panel cannot reach Agent ${LISTEN_PORT} and guard ${GUARD_PORT}." >&2
-    echo "ERROR: allow the configured ARCWAY_PANEL_IPS in the host/cloud firewall and retry." >&2
+    echo "ERROR: panel management readiness check failed (HTTP ${management_ready_code:-000}): ${management_ready_err:-unknown error}" >&2
+    echo "ERROR: allow the configured ARCWAY_PANEL_IPS to reach ${LISTEN_PORT}/${GUARD_PORT} or ensure Agent WebSocket RPC proxy is active, then retry." >&2
     exit 1
 fi
 

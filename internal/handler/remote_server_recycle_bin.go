@@ -153,7 +153,7 @@ func (h *XrayServerHandler) RestoreRecycledRemoteServer(w stdhttp.ResponseWriter
 			restored.Token = newToken
 			restored.TokenExpiresAt = expiresAt
 			if restored.XrayMode != storage.XrayModeProbe {
-				_ = syncRemoteExpiryGuardAgentToken(r.Context(), h.repo, restored.ID, newToken)
+				_ = syncRemoteExpiryGuardAgentTokenWithWS(r.Context(), h.repo, h.wsHandler, restored.ID, newToken)
 			}
 		}
 	}

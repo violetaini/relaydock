@@ -185,11 +185,26 @@ func probeRemoteExpiryGuard(ctx context.Context, client *http.Client, address st
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("expiry guard returned HTTP %d", response.StatusCode)
 	}
+	return parseManagedExpiryGuardCapabilities(responseBody)
+}
+
+func parseManagedExpiryGuardCapabilities(responseBody []byte) error {
 	var capabilities managedExpiryGuardCapabilities
 	if err := json.Unmarshal(responseBody, &capabilities); err != nil || !capabilities.ClientExpiry || !capabilities.Durable {
 		return errors.New("invalid expiry guard readiness response")
 	}
 	return nil
+}
+
+func probeRemoteExpiryGuardViaWS(ctx context.Context, wsHandler *RemoteWSHandler, serverID int64, secret string) error {
+	responseBody, attempted, err := callExpiryGuardViaWSRPC(ctx, wsHandler, serverID, secret, http.MethodGet, "/v1/capabilities", []byte(`{}`))
+	if !attempted {
+		return errors.New("websocket expiry guard proxy capability is unavailable")
+	}
+	if err != nil {
+		return err
+	}
+	return parseManagedExpiryGuardCapabilities(responseBody)
 }
 
 func newRemoteManagementProbeClient() (*http.Client, *http.Transport) {
@@ -540,12 +555,25 @@ func (h *XrayServerHandler) VerifyRemoteManagementPorts(w http.ResponseWriter, r
 	// the installer validates Agent/Xray locally and the adjacent guard provides
 	// an authenticated HMAC capability proof without exposing the Agent token.
 	var probeErr error
+	transportMode := "direct"
 	if !h.authenticatedRemoteAgentConnected(server) {
 		probeErr = errors.New("authenticated encrypted Agent WebSocket is unavailable")
-	} else if err := probeRemoteAgent(r.Context(), address, agentPort); err != nil {
-		probeErr = fmt.Errorf("Agent TCP probe: %w", err)
-	} else if err := probeRemoteExpiryGuard(r.Context(), client, address, agentPort+managedExpiryGuardPortOffset, guardSecret); err != nil {
-		probeErr = fmt.Errorf("expiry guard capability probe: %w", err)
+	} else {
+		if err := probeRemoteAgent(r.Context(), address, agentPort); err != nil {
+			probeErr = fmt.Errorf("Agent TCP probe: %w", err)
+		} else if err := probeRemoteExpiryGuard(r.Context(), client, address, agentPort+managedExpiryGuardPortOffset, guardSecret); err != nil {
+			probeErr = fmt.Errorf("expiry guard capability probe: %w", err)
+		}
+		if probeErr != nil && server.ConnectionMode == storage.ConnectionModeWebSocket {
+			if wsErr := probeRemoteExpiryGuardViaWS(r.Context(), h.wsHandler, server.ID, guardSecret); wsErr == nil {
+				log.Printf("[Remote Install] Direct management ports %s:%d/%d unreachable for server %d (%v); verified expiry guard over WebSocket RPC",
+					address, agentPort, agentPort+managedExpiryGuardPortOffset, server.ID, probeErr)
+				probeErr = nil
+				transportMode = "websocket-rpc"
+			} else {
+				probeErr = fmt.Errorf("%v; ws-rpc fallback: %v", probeErr, wsErr)
+			}
+		}
 	}
 	if probeErr != nil {
 		log.Printf("[Remote Install] Management readiness failed for server %d at %s:%d: %v", server.ID, address, agentPort, probeErr)
@@ -558,7 +586,7 @@ func (h *XrayServerHandler) VerifyRemoteManagementPorts(w http.ResponseWriter, r
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "installation transaction is no longer valid"})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "address": address, "agent_port": agentPort, "guard_port": agentPort + managedExpiryGuardPortOffset})
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "transport": transportMode, "address": address, "agent_port": agentPort, "guard_port": agentPort + managedExpiryGuardPortOffset})
 }
 
 func expiryGuardAssetDirectories() []string {

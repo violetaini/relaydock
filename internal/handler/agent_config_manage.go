@@ -500,7 +500,7 @@ func (h *XrayServerHandler) RevealServerToken(w stdhttp.ResponseWriter, r *stdht
 			server.TokenExpiresAt = expiresAt
 
 			if server.XrayMode != storage.XrayModeProbe {
-				if guardErr := syncRemoteExpiryGuardAgentToken(ctx, h.repo, id, newToken); guardErr != nil {
+				if guardErr := syncRemoteExpiryGuardAgentTokenWithWS(ctx, h.repo, h.wsHandler, id, newToken); guardErr != nil {
 					log.Printf("[Reveal Token] Failed to synchronize expiry guard token for server %d: %v", id, guardErr)
 				}
 			}

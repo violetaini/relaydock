@@ -28,6 +28,7 @@ var ErrManagedAgentIncompatible = errors.New("target agent is not ready for mana
 type ManagedNodesHandler struct {
 	repo            *storage.TrafficRepository
 	remoteManage    *RemoteManageHandler
+	wsHandler       *RemoteWSHandler
 	limiter         *LimiterConfigPusher
 	guardHTTPClient *http.Client
 	realityResolver func(context.Context, string) error

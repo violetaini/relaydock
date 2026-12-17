@@ -6298,7 +6298,7 @@ func (h *RemoteManageHandler) HandleResetServerToken(w http.ResponseWriter, r *h
 		remoteWriteError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	guardSynced := syncRemoteExpiryGuardAgentToken(ctx, h.repo, id, newToken) == nil
+	guardSynced := syncRemoteExpiryGuardAgentTokenWithWS(ctx, h.repo, h.wsHandler, id, newToken) == nil
 	if !guardSynced {
 		log.Printf("[Token Reset] Failed to synchronize expiry guard token for server %d", id)
 	}
@@ -6417,7 +6417,7 @@ func (h *RemoteManageHandler) HandleResetAllTokens(w http.ResponseWriter, r *htt
 		remoteWriteError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	guardSynced := syncRemoteExpiryGuardAgentToken(ctx, h.repo, id, serverToken) == nil
+	guardSynced := syncRemoteExpiryGuardAgentTokenWithWS(ctx, h.repo, h.wsHandler, id, serverToken) == nil
 	if !guardSynced {
 		log.Printf("[Token Reset] Failed to synchronize expiry guard token for server %d", id)
 	}
