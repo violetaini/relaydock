@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -58,7 +60,11 @@ func StartAgentAutoUpdater(ctx context.Context, vh *AgentVersionHandler, rm *Rem
 				rec := httptest.NewRecorder()
 				rm.forwardUpgradeStream(rec, req, s.ID)
 
-				log.Printf("[Agent Auto-Update] Server %d (%s) auto-update finished with code %d", s.ID, s.Name, rec.Code)
+				if !agentUpgradeConfirmed(rec) {
+					log.Printf("[Agent Auto-Update] Server %d (%s) upgrade not confirmed (HTTP %d)", s.ID, s.Name, rec.Code)
+					continue
+				}
+				log.Printf("[Agent Auto-Update] Server %d (%s) verified upgrade", s.ID, s.Name)
 			}
 		}
 	}
@@ -81,4 +87,21 @@ func StartAgentAutoUpdater(ctx context.Context, vh *AgentVersionHandler, rm *Rem
 			runCheck()
 		}
 	}
+}
+
+// The Agent's complete event precedes restart. Only the panel's final result
+// can confirm that the server came back with a new version.
+func agentUpgradeConfirmed(rec *httptest.ResponseRecorder) bool {
+	if rec.Code != http.StatusOK {
+		return false
+	}
+	body := bytes.TrimSpace(rec.Body.Bytes())
+	line := body[bytes.LastIndexByte(body, '\n')+1:]
+	data, ok := bytes.CutPrefix(line, []byte("data:"))
+	var result struct {
+		Type        string
+		Success     bool
+		PostVersion string `json:"post_version"`
+	}
+	return ok && json.Unmarshal(data, &result) == nil && result.Type == "result" && result.Success && result.PostVersion != ""
 }

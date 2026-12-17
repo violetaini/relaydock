@@ -127,7 +127,7 @@ if ! "$work/agent" __supports-probe; then
     exit 1
 fi
 printf '%s' "$PROBE_CONFIG" > "$work/config.yaml"
-cat > "$work/unit" <<'UNIT'
+cat > "$work/unit" <<UNIT
 [Unit]
 Description=RelayDock Monitoring Probe
 Wants=network-online.target
@@ -135,6 +135,7 @@ After=network-online.target
 
 [Service]
 Type=notify
+Environment="RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY"
 NotifyAccess=main
 ExecStart=/opt/relaydock-probe/agent -config /opt/relaydock-probe/config.yaml
 TimeoutStartSec=120

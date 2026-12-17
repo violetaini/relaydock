@@ -50,3 +50,18 @@ func TestUpgradeVerifyWaitsForNewWSConnectionPastStalePreConn(t *testing.T) {
 		t.Fatalf("expected upgrade success to 0.4.26, got %+v", res)
 	}
 }
+
+func TestUpgradeRequiresVerifiedVersion(t *testing.T) {
+	for _, post := range []string{"", "0.4.38", "0.4.39", "0.4.40"} {
+		rec := httptest.NewRecorder()
+		rec.WriteString("data: {\"type\":\"complete\",\"success\":true}\n\n")
+		if agentUpgradeConfirmed(rec) {
+			t.Fatal("Agent completion was counted before reconnect")
+		}
+		result, _ := json.Marshal(upgradeResult("0.4.39", post, true, false))
+		rec.WriteString("data: " + string(result) + "\n\n")
+		if agentUpgradeConfirmed(rec) != (post == "0.4.40") {
+			t.Fatalf("unexpected confirmation for %q", post)
+		}
+	}
+}

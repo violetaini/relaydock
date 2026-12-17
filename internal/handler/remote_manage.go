@@ -1323,12 +1323,13 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 		out := io.MultiWriter(w, mw)
 		ctx, cancel := context.WithTimeout(r.Context(), upgradeTimeout)
 		wsOk, wsErr := h.tryWSRPCStream(ctx, serverID, http.MethodPost, "/api/child/agent/upgrade-stream", nil, out, flusher, upgradeTimeout)
+		deadlineExceeded := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
 		if wsOk {
 			// 已走 WS 路径,直接 verify(agent 重启导致 wsErr 非 nil 是预期内的,不阻塞 verify)
 			sawBinaryReplaced := mw.matched
-			timeoutHit := wsErr != nil && (errors.Is(wsErr, context.DeadlineExceeded) ||
-				strings.Contains(wsErr.Error(), "timed out"))
+			timeoutHit := deadlineExceeded || (wsErr != nil && (errors.Is(wsErr, context.DeadlineExceeded) ||
+				strings.Contains(wsErr.Error(), "timed out") || strings.Contains(wsErr.Error(), "timeout")))
 			h.upgradeVerify(w, flusher, server.Name, serverID, preVersion, preConn, sawBinaryReplaced, timeoutHit)
 			return
 		}
@@ -1430,8 +1431,8 @@ verify:
 }
 
 // upgradeVerify 抽出来供 WS 路径和 HTTP 路径共用:
-// - 当 sawBinaryReplaced=true 时轮询等待新 Agent 进程完成重启与 WS 重连(最多 35s,兼容旧版 os.Exit+RestartSec=5s 与新版 syscall.Exec <1s),
-//   并跳过升级前残留的旧 preConn 实例,防止将尚未断开的旧 WS 缓存版本号误判为“版本号未变”。
+//   - 当 sawBinaryReplaced=true 时轮询等待新 Agent 进程完成重启与 WS 重连(最多 35s,兼容旧版 os.Exit+RestartSec=5s 与新版 syscall.Exec <1s),
+//     并跳过升级前残留的旧 preConn 实例,防止将尚未断开的旧 WS 缓存版本号误判为“版本号未变”。
 func (h *RemoteManageHandler) upgradeVerify(w io.Writer, flusher http.Flusher, serverName string, serverID int64, preVersion string, preConn *RemoteWSConnection, sawBinaryReplaced, timeoutHit bool) {
 	h.upgradeVerifyWithTimings(w, flusher, serverName, serverID, preVersion, preConn, sawBinaryReplaced, timeoutHit, 2*time.Second, time.Second, 35*time.Second)
 }
@@ -1561,8 +1562,7 @@ func upgradeResult(preVersion, postVersion string, sawBinaryReplaced, timeoutHit
 	}
 
 	switch {
-	case postVersion != "" && preVersion != "" && postVersion != preVersion:
-		// 新版本号 ≠ 旧版本号 → agent 重启 + 新 binary 装上了 → 真升上去了
+	case postVersion != "" && preVersion != "" && isUpgradeAvailable(preVersion, postVersion):
 		r["success"] = true
 		r["message"] = fmt.Sprintf("升级成功:v%s → v%s", preVersion, postVersion)
 	case postVersion != "" && preVersion == "" && sawBinaryReplaced:
@@ -1571,11 +1571,11 @@ func upgradeResult(preVersion, postVersion string, sawBinaryReplaced, timeoutHit
 		r["message"] = fmt.Sprintf("升级成功:agent v%s(旧版本无法识别,以脚本完成 + 当前可查为准)", postVersion)
 	case timeoutHit:
 		r["success"] = false
-		r["message"] = "升级超时(5min):agent 脚本可能卡死。请在服务器上手工跑 scripts/upgrade-agent.sh 救场"
+		r["message"] = "升级超时，请检查 Agent 到 GitHub 和代理的连接。旧版 Agent 可能需要手动升级一次。"
 		r["hint"] = "old_agent_stuck"
 	case !sawBinaryReplaced:
 		r["success"] = false
-		r["message"] = "升级失败:agent 未跑到 'Binary replaced'(脚本中途出错)。请检查日志 journalctl -u relaydock-agent / /var/log/relaydock-agent.log,或手工 ssh 跑 upgrade-agent.sh"
+		r["message"] = "未完成安装，请查看升级日志中的下载、验签或写入错误。"
 		r["hint"] = "script_aborted"
 	case preVersion != "" && postVersion == preVersion:
 		r["success"] = false
@@ -1586,9 +1586,9 @@ func upgradeResult(preVersion, postVersion string, sawBinaryReplaced, timeoutHit
 		r["message"] = "升级状态未知:agent 老版本不上报 version,无法自动确认。建议手工 ssh 检查 /usr/local/bin/relaydock-agent 时间戳"
 		r["hint"] = "unknown_old_agent"
 	default:
-		// 兜底:脚本说看到 "Binary replaced" 但版本号没变 / 没拿到,认为"大概率成功",前端可正常 toast
-		r["success"] = true
-		r["message"] = "升级看似完成(脚本跑完最后一步)"
+		r["success"] = false
+		r["hint"] = "version_unconfirmed"
+		r["message"] = "未确认 Agent 已运行更新版本，请检查重连状态和当前版本。"
 	}
 	return r
 }

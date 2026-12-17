@@ -87,7 +87,7 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 	if strings.Contains(script, "\r") {
 		t.Fatal("probe installer contains carriage returns")
 	}
-	for _, required := range []string{"xray_mode: probe", "connection_mode: websocket", "Type=notify", "sha256sum --check", "__supports-probe", "relaydock-probe.service", "RELAYDOCK_GITHUB_PROXY"} {
+	for _, required := range []string{"xray_mode: probe", "connection_mode: websocket", "Type=notify", "sha256sum --check", "__supports-probe", "relaydock-probe.service", "Environment=\"RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY\""} {
 		if !strings.Contains(script, required) {
 			t.Errorf("probe installer missing %q", required)
 		}
@@ -112,7 +112,7 @@ func TestMonitoringProbeEnrollment(t *testing.T) {
 		required                    []string
 	}{
 		{"windows", "Invoke-WebRequest", "install-probe.ps1", []string{"Get-FileHash", "New-ScheduledTaskTrigger -AtStartup", "RelayDock Agent", "PROCESSOR_ARCHITEW6432", "Invoke-WebRequest -UseBasicParsing -Uri $uri", "Set-Acl -LiteralPath $directory", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml"}},
-		{"openwrt", "|sh)", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "RELAYDOCK_GITHUB_PROXY", "webssh.yaml", "/sys/fs/cgroup/cgroup.procs", "rdssh-"}},
+		{"openwrt", "|sh)", "install-probe.sh", []string{"#!/bin/sh", "USE_PROCD=1", "sha256sum -c", "procd_set_param respawn", "df -k", "agent.log", "procd_set_param env \"RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY\"", "webssh.yaml", "/sys/fs/cgroup/cgroup.procs", "rdssh-"}},
 	} {
 		t.Run(platform.name, func(t *testing.T) {
 			command := result.InstallCommands[platform.name]

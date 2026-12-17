@@ -2842,6 +2842,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment="RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY"
 EnvironmentFile=/etc/arcway-port-firewall.env
 ExecStartPre=/usr/local/sbin/arcway-agent-firewall
 ExecStartPre=/usr/local/sbin/arcway-nginx-bridge
@@ -2899,6 +2900,7 @@ start_pre() {
 }
 depend() { need net; }
 EOF
+    printf 'export RELAYDOCK_GITHUB_PROXY="%s"\n' "$GITHUB_PROXY" >> /etc/init.d/relaydock-agent
     chmod +x /etc/init.d/relaydock-agent
     cat > /etc/init.d/arcway-expiry-guard << 'EOF'
 #!/sbin/openrc-run
@@ -2922,8 +2924,9 @@ EOF
     chmod +x /etc/init.d/arcway-expiry-guard
 else
     # 无 init 系统(典型 LXC 容器):写一个 supervisor 脚本,失败自动重启,放后台跑;同时塞进 rc.local 以便重启
-    cat > /usr/local/bin/relaydock-agent-supervisor.sh << 'EOF'
+    cat > /usr/local/bin/relaydock-agent-supervisor.sh << EOF
 #!/bin/sh
+export RELAYDOCK_GITHUB_PROXY="$GITHUB_PROXY"
 if ! /usr/local/sbin/arcway-nginx-bridge; then
     echo "[supervisor] Arcway Nginx bridge validation failed" >&2
     exit 1

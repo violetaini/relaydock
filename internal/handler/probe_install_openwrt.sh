@@ -131,13 +131,14 @@ case "$(printf '%s' "${RELAYDOCK_WEBSSH:-}" | tr '[:upper:]' '[:lower:]')" in
 esac
 printf 'webssh_enabled: %s\n' "$webssh_enabled" > "$work/webssh.yaml"
 chmod 0600 "$work/webssh.yaml"
-cat > "$work/init" <<'INIT'
+cat > "$work/init" <<INIT
 #!/bin/sh /etc/rc.common
 START=95
 USE_PROCD=1
 
 start_service() {
     procd_open_instance
+    procd_set_param env "RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY"
     procd_set_param command /etc/relaydock-portable/agent -portable -config /etc/relaydock-portable/config.yaml -ready-file /etc/relaydock-portable/ready
     procd_set_param respawn 3600 5 0
     procd_set_param stderr 1
