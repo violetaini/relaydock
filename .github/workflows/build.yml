@@ -249,11 +249,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: violetaini/relaydock-agent
-          ref: ${{ env.AGENT_SOURCE_SHA }}
+          fetch-depth: 0
           path: agent-src
 
       - name: Verify pinned sources
-        run: test "$(git -C agent-src rev-parse HEAD)" = "$AGENT_SOURCE_SHA"
+        run: |
+          git -C agent-src checkout --detach "$AGENT_SOURCE_SHA"
+          test "$(git -C agent-src rev-parse HEAD)" = "$AGENT_SOURCE_SHA"
 
       - name: Setup Go
         uses: actions/setup-go@v7
