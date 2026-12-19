@@ -26,7 +26,7 @@ jobs:
       api_contract: ${{ steps.release_metadata.outputs.api_contract }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify tagged release notes
         if: ${{ (inputs.publish || github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v') }}
@@ -60,7 +60,7 @@ jobs:
               output.write(f"api_contract={contract[1]}\n")
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: true
@@ -135,10 +135,10 @@ jobs:
             output: arcway-windows-amd64.exe
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: true
@@ -151,7 +151,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/${{ matrix.output }} ./cmd/server
 
       - name: Upload binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.output }}
           path: build/${{ matrix.output }}
@@ -168,10 +168,10 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: true
@@ -184,7 +184,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/arcway-expiry-guard-linux-${{ matrix.goarch }} ./cmd/arcway-expiry-guard
 
       - name: Upload binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: arcway-expiry-guard-linux-${{ matrix.goarch }}
           path: build/arcway-expiry-guard-linux-${{ matrix.goarch }}
@@ -213,10 +213,10 @@ jobs:
             output: relaydock-speedtester-windows-arm64.exe
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: true
@@ -229,7 +229,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/${{ matrix.output }} ./cmd/relaydock-speedtester
 
       - name: Upload binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.output }}
           path: build/${{ matrix.output }}
@@ -246,7 +246,7 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout pinned Agent source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: violetaini/relaydock-agent
           fetch-depth: 0
@@ -258,7 +258,7 @@ jobs:
           test "$(git -C agent-src rev-parse HEAD)" = "$AGENT_SOURCE_SHA"
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: true
@@ -284,7 +284,7 @@ jobs:
         run: go build -trimpath -ldflags="-s -w" -o build/relaydock-agent-linux-${{ matrix.goarch }} ./cmd/relaydock-agent
 
       - name: Upload Agent binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: relaydock-agent-linux-${{ matrix.goarch }}
           path: agent-src/build/relaydock-agent-linux-${{ matrix.goarch }}
@@ -300,16 +300,16 @@ jobs:
       RELEASE_API_CONTRACT: ${{ needs.verify.outputs.api_contract }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.26"
           cache: false
 
       - name: Download current-run binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-bundle
           merge-multiple: true
@@ -364,7 +364,7 @@ jobs:
             --write-checksums
 
       - name: Upload verified release bundle
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-bundle-${{ github.sha }}
           path: release-bundle/*
@@ -382,10 +382,10 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Download verified release bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-bundle-${{ github.sha }}
           path: docker-release
@@ -396,13 +396,13 @@ jobs:
           sha256sum -c checksums.txt
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -410,7 +410,7 @@ jobs:
 
       - name: Extract image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/violetaini/relaydock
           tags: |
@@ -421,7 +421,7 @@ jobs:
             type=raw,value=latest
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile.release
@@ -439,15 +439,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify release notes
         run: scripts/verify-release-notes.sh "$GITHUB_REF_NAME"
 
       - name: Download verified release bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-bundle-${{ github.sha }}
           path: release
@@ -457,8 +459,13 @@ jobs:
           cd release
           sha256sum -c checksums.txt
 
+      - name: Attest release bundle provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: 'release/*'
+
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: false
           prerelease: false
