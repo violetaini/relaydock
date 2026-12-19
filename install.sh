@@ -5,6 +5,22 @@
 
 set -e
 
+# Rename phase 2 (dual recognition): RELAYDOCK_* environment variables are
+# accepted everywhere the legacy ARCWAY_* spelling is, and win when both
+# are set. Internally the script keeps using the ARCWAY_* names for now.
+for _rd_suffix in AGENT_ASSET_DIR ALLOW_DOWNGRADE CONFIG_DIR DATABASE_PATH \
+    DATA_DIR GUARD_ASSET_DIR INSTALL_DIR INSTALL_LOCK_FILE KEEP_DATA \
+    MIHOMO_WIREGUARD_LOCAL_IPV4 MIHOMO_WIREGUARD_PUBLIC_PORT \
+    MIHOMO_WIREGUARD_RELAY_PORT PANEL_IPS SERVICE_NAME \
+    SPEEDTESTER_ASSET_DIR SYSTEMD_UNIT SYSTEMD_UNIT_DIR TEST_FAILPOINT; do
+    _rd_new="RELAYDOCK_${_rd_suffix}"
+    if [ -n "${!_rd_new:-}" ]; then
+        printf -v "ARCWAY_${_rd_suffix}" '%s' "${!_rd_new}"
+        export "ARCWAY_${_rd_suffix}"
+    fi
+done
+unset _rd_suffix _rd_new
+
 # 配置
 GITHUB_REPO="violetaini/relaydock"
 VERSION=""  # 将自动获取最新版本

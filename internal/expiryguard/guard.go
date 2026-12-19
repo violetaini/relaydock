@@ -481,11 +481,7 @@ func (g *Guard) openRequest(r *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	metadata := guardwire.Metadata{
-		Timestamp: r.Header.Get(guardwire.HeaderTimestamp),
-		Nonce:     r.Header.Get(guardwire.HeaderNonce),
-		Signature: r.Header.Get(guardwire.HeaderSignature),
-	}
+	metadata := guardwire.MetadataFromHeader(r.Header)
 	plaintext, err := guardwire.Open(g.secret, r.Method, r.URL.EscapedPath(), body, metadata, time.Now().UTC())
 	if err != nil {
 		return nil, err

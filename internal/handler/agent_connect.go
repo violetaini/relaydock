@@ -841,8 +841,8 @@ GITHUB_PROXY=$(normalize_github_proxy "${RELAYDOCK_GITHUB_PROXY:-${DEFAULT_GITHU
 # these root-only files directly; the enclosing 0700 directory is deleted on exit.
 printf 'Authorization: Bearer %s\n' "$TOKEN" > "$CURL_AUTH_HEADER_FILE"
 printf 'User-Agent: %s\n' ` + shellSingleQuote(version.AgentUserAgent) + ` >> "$CURL_AUTH_HEADER_FILE"
-printf 'X-Arcway-Install-Nonce: %s\n' "$INSTALL_NONCE" > "$CURL_INSTALL_NONCE_HEADER_FILE"
-printf 'X-Arcway-Install-Policy-SHA256: %s\n' "$INSTALL_POLICY_SHA256" > "$CURL_INSTALL_POLICY_HEADER_FILE"
+printf 'X-RelayDock-Install-Nonce: %s\nX-Arcway-Install-Nonce: %s\n' "$INSTALL_NONCE" "$INSTALL_NONCE" > "$CURL_INSTALL_NONCE_HEADER_FILE"
+printf 'X-RelayDock-Install-Policy-SHA256: %s\nX-Arcway-Install-Policy-SHA256: %s\n' "$INSTALL_POLICY_SHA256" "$INSTALL_POLICY_SHA256" > "$CURL_INSTALL_POLICY_HEADER_FILE"
 chmod 0600 "$CURL_AUTH_HEADER_FILE" "$CURL_INSTALL_NONCE_HEADER_FILE" "$CURL_INSTALL_POLICY_HEADER_FILE"
 
 # 协议:优先用主控注入的 SCRIPT_PROTOCOL(来自系统设置 master_url 的 scheme),

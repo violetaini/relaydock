@@ -233,7 +233,7 @@ func (h *RemoteManageHandler) HandleForwardNodeTarget(w http.ResponseWriter, r *
 	next.Enabled = req.Enabled
 	next.Protocol = target.Protocol
 	next.RawURL = ""
-	delete(targetConfig, storage.ManagedShadowsocksMultiUserMarker)
+	storage.DeleteManagedMarker(targetConfig)
 	targetConfig["name"] = next.NodeName
 	targetConfig["server"] = entryConfig["server"]
 	targetConfig["port"] = entryConfig["port"]

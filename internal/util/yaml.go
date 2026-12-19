@@ -22,7 +22,7 @@ func SanitizeClashProxyMap(proxy map[string]any) map[string]any {
 	proxyType = strings.ToLower(strings.TrimSpace(proxyType))
 
 	for k, v := range proxy {
-		if k == "x-arcway-managed-users" {
+		if k == "x-relaydock-managed-users" || k == "x-arcway-managed-users" {
 			continue
 		}
 		if k == "network" {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"golang.org/x/net/html"
 )
 
@@ -74,7 +75,7 @@ func initializeEmbedded() {
 // release. Missing or invalid disk releases transparently fall back to the
 // frontend embedded in the binary.
 func Handler() http.Handler {
-	return newHandler(os.Getenv("ARCWAY_WEB_ROOT"))
+	return newHandler(envcompat.Get("WEB_ROOT"))
 }
 
 func newHandler(externalRoot string) http.Handler {

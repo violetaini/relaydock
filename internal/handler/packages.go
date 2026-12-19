@@ -243,7 +243,7 @@ func isPackageNodeMultiUserEligible(node storage.Node) (bool, string) {
 			return false, "Shadowsocks 节点加密方式不支持多用户（如 ChaCha20 共享单密码）"
 		}
 		if profile == "shadowsocks-classic" {
-			multiUser, ok := config[storage.ManagedShadowsocksMultiUserMarker].(bool)
+			multiUser, ok := storage.ManagedMarkerValue(config)
 			routedClassic := strings.EqualFold(strings.TrimSpace(node.NodeType), "routed") &&
 				node.ParentNodeID != nil && *node.ParentNodeID > 0 && isDatabaseManagedNode(&node)
 			if (!ok || !multiUser) && !routedClassic {
@@ -3092,7 +3092,7 @@ func (h *PackageAssignHandler) autoGenerateSubscription(ctx context.Context, use
 		if err := json.Unmarshal([]byte(node.ClashConfig), &proxyConfig); err != nil {
 			continue
 		}
-		delete(proxyConfig, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(proxyConfig)
 		proxies = append(proxies, proxyConfig)
 	}
 

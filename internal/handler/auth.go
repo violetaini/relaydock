@@ -5,12 +5,12 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/captcha"
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/logger"
 	"github.com/violetaini/relaydock/internal/storage"
 )
@@ -68,7 +68,7 @@ func isTrustedProxy(ip net.IP) bool {
 	if ip.IsLoopback() {
 		return true
 	}
-	for _, raw := range strings.Split(os.Getenv("ARCWAY_TRUSTED_PROXY_CIDRS"), ",") {
+	for _, raw := range strings.Split(envcompat.Get("TRUSTED_PROXY_CIDRS"), ",") {
 		_, network, err := net.ParseCIDR(strings.TrimSpace(raw))
 		if err == nil && network.Contains(ip) {
 			return true

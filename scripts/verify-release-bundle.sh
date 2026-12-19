@@ -111,9 +111,26 @@ WIREGUARD_PROBE_ASSETS=(
   arcway-wireguard-probe-relay.conf
   arcway-wireguard-probe-egress.conf.example
 )
+# RelayDock-named aliases of the legacy arcway-* assets (rename phase 2:
+# dual publish). Byte-identical copies; the panel still downloads the
+# arcway-* names until a later phase switches defaults.
+ALIAS_ASSETS=(
+  relaydock-linux-amd64
+  relaydock-linux-arm64
+  relaydock-darwin-amd64
+  relaydock-darwin-arm64
+  relaydock-windows-amd64.exe
+  relaydock-expiry-guard-linux-amd64
+  relaydock-expiry-guard-linux-arm64
+  relaydock-wireguard-probe-egress
+  relaydock-wireguard-probe-egress.service
+  relaydock-wireguard-probe-relay.conf
+  relaydock-wireguard-probe-egress.conf.example
+)
 RELEASE_ASSETS=(
   "${CONTROL_PLANE_ASSETS[@]}"
   "${GUARD_ASSETS[@]}"
+  "${ALIAS_ASSETS[@]}"
   "${AGENT_ASSETS[@]}"
   "${SPEEDTESTER_ASSETS[@]}"
   "${FRONTEND_ASSETS[@]}"
@@ -176,6 +193,14 @@ verify_go_binary() {
     exit 1
   }
 }
+
+for alias in "${ALIAS_ASSETS[@]}"; do
+  legacy="arcway-${alias#relaydock-}"
+  if ! cmp -s "$BUNDLE_DIR/$legacy" "$BUNDLE_DIR/$alias"; then
+    echo "alias asset $alias is not byte-identical to $legacy" >&2
+    exit 1
+  fi
+done
 
 verify_go_binary arcway-linux-amd64 "$MAIN_SOURCE_SHA" linux amd64
 verify_go_binary arcway-linux-arm64 "$MAIN_SOURCE_SHA" linux arm64

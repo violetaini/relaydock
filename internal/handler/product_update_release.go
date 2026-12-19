@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/productrelease"
 	"github.com/violetaini/relaydock/internal/runtimepaths"
 	"github.com/violetaini/relaydock/internal/version"
@@ -63,7 +64,7 @@ func populateProductReleaseInfo(info *UpdateInfo, release GitHubRelease) error {
 	if err != nil {
 		return err
 	}
-	externalWebRoot := strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT"))
+	externalWebRoot := strings.TrimSpace(envcompat.Get("WEB_ROOT"))
 	installed, managedRoot, stateWarning := loadCurrentProductState(stateDir, externalWebRoot)
 	adoptionWarning := ""
 	if stateWarning == "" {
@@ -80,7 +81,7 @@ func populateProductReleaseInfo(info *UpdateInfo, release GitHubRelease) error {
 	info.ProductRelease = installed.ReleaseID
 	info.TargetRelease = manifest.ReleaseID
 	info.APIContract = manifest.Components[productrelease.ComponentWeb].APIContract
-	info.ManagedExternalWeb = strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT")) != "" && managedRoot != ""
+	info.ManagedExternalWeb = strings.TrimSpace(envcompat.Get("WEB_ROOT")) != "" && managedRoot != ""
 	info.HasUpdate = productReleaseNeedsApply(installed, manifest, info)
 	info.productInternalComponents = productInternalComponentStatuses(installed, manifest, info)
 	info.Components = visibleProductComponentStatuses(info.productInternalComponents)
@@ -554,7 +555,7 @@ func localProductUpdateStatus(environment updateEnvironment) (productRelease str
 	if err != nil {
 		return "", "", false, "", nil, "无法确定产品更新状态目录。"
 	}
-	installed, managedRoot, stateWarning := loadCurrentProductState(stateDir, strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT")))
+	installed, managedRoot, stateWarning := loadCurrentProductState(stateDir, strings.TrimSpace(envcompat.Get("WEB_ROOT")))
 	productRelease = installed.ReleaseID
 	targetRelease = installed.ReleaseID
 	managedExternalWeb = environment.ExternalWebRoot && managedRoot != ""
@@ -565,7 +566,7 @@ func localProductUpdateStatus(environment updateEnvironment) (productRelease str
 		targetRelease = job.ReleaseID
 		components = productComponentStatuses(installed, job.Manifest, &UpdateInfo{
 			HasUpdate:     !productTransactionTerminal(job.Phase),
-			guardAssetDir: strings.TrimSpace(os.Getenv("ARCWAY_GUARD_ASSET_DIR")),
+			guardAssetDir: strings.TrimSpace(envcompat.Get("GUARD_ASSET_DIR")),
 		})
 		for index := range components {
 			components[index].Status = transactionComponentStatus(job.Phase, components[index])

@@ -84,7 +84,7 @@ func sanitizeTempSubscriptionProxies(proxies []any) []any {
 		for key, value := range proxyMap {
 			clone[key] = value
 		}
-		delete(clone, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(clone)
 		sanitized[i] = clone
 	}
 	return sanitized

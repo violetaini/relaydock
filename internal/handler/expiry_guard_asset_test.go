@@ -51,7 +51,7 @@ func installExpiryGuardAssetFixtures(t *testing.T) {
 			t.Fatalf("write guard fixture: %v", err)
 		}
 	}
-	t.Setenv(expiryGuardAssetDirEnv, assetDirectory)
+	t.Setenv("ARCWAY_GUARD_ASSET_DIR", assetDirectory)
 }
 
 func requestExpiryGuardAsset(handler *XrayServerHandler, method, arch, authorization string) *httptest.ResponseRecorder {
@@ -80,7 +80,7 @@ func TestExpiryGuardAssetRequiresRemoteBearerToken(t *testing.T) {
 
 func TestExpiryGuardAssetValidatesArchitectureAndMissingAsset(t *testing.T) {
 	handler, token := newExpiryGuardAssetHandler(t)
-	t.Setenv(expiryGuardAssetDirEnv, t.TempDir())
+	t.Setenv("ARCWAY_GUARD_ASSET_DIR", t.TempDir())
 
 	invalid := requestExpiryGuardAsset(handler, http.MethodGet, "386", "Bearer "+token)
 	if invalid.Code != http.StatusBadRequest {
@@ -96,7 +96,7 @@ func TestExpiryGuardAssetValidatesArchitectureAndMissingAsset(t *testing.T) {
 func TestExpiryGuardAssetServesConfiguredBinary(t *testing.T) {
 	handler, token := newExpiryGuardAssetHandler(t)
 	directory := t.TempDir()
-	t.Setenv(expiryGuardAssetDirEnv, directory)
+	t.Setenv("ARCWAY_GUARD_ASSET_DIR", directory)
 	const content = "guard-binary-content"
 	name := "arcway-expiry-guard-linux-amd64"
 	if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0755); err != nil {
@@ -124,7 +124,7 @@ func TestExpiryGuardAssetServesConfiguredBinary(t *testing.T) {
 func TestExpiryGuardAssetRejectsNonRegularAsset(t *testing.T) {
 	handler, token := newExpiryGuardAssetHandler(t)
 	directory := t.TempDir()
-	t.Setenv(expiryGuardAssetDirEnv, directory)
+	t.Setenv("ARCWAY_GUARD_ASSET_DIR", directory)
 	name := "arcway-expiry-guard-linux-amd64"
 	if err := os.Symlink(filepath.Join(directory, "does-not-matter"), filepath.Join(directory, name)); err != nil {
 		t.Fatal(err)

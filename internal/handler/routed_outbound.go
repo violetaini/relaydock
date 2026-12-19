@@ -1910,7 +1910,7 @@ func cloneClashWithCredential(parentClash, protocol string, newCred map[string]i
 	}
 	// A routed child is derived from a parent inbound; it is not proof that the
 	// child itself has a safely managed multi-user inbound.
-	delete(pc, storage.ManagedShadowsocksMultiUserMarker)
+	storage.DeleteManagedMarker(pc)
 	// 节点名换
 	if newName != "" {
 		pc["name"] = newName

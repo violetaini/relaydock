@@ -46,7 +46,7 @@ WHERE LOWER(json_extract(f.inbound,'$.protocol')) IN ('tunnel','dokodemo-door','
 		if json.Unmarshal([]byte(left), &a) != nil || json.Unmarshal([]byte(right), &b) != nil {
 			continue
 		}
-		for _, k := range []string{"name", "server", "port", ManagedShadowsocksMultiUserMarker} {
+		for _, k := range []string{"name", "server", "port", ManagedShadowsocksMultiUserMarker, LegacyManagedShadowsocksMultiUserMarker} {
 			delete(a, k)
 			delete(b, k)
 		}

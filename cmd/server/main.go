@@ -25,6 +25,7 @@ import (
 	"github.com/violetaini/relaydock/internal/child"
 	"github.com/violetaini/relaydock/internal/componentupdate"
 	"github.com/violetaini/relaydock/internal/ddns"
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/event"
 	"github.com/violetaini/relaydock/internal/handler"
 	"github.com/violetaini/relaydock/internal/logger"
@@ -131,8 +132,15 @@ func initTimezone() {
 func main() {
 	// 解析命令行标志
 	configPath := flag.String("c", "", "Path to configuration file")
-	firewallRulesPath := flag.String("arcway-firewall-rules", "", "Print public Xray inbound firewall rules and exit")
-	productUpdateJobPath := flag.String("arcway-update-helper", "", "Run the isolated product update helper for a transaction file")
+	// Dual-registered flags: relaydock-* is current, arcway-* is the
+	// pre-rename spelling still used by installed helpers/scripts.
+	var firewallRulesPathValue, productUpdateJobPathValue string
+	flag.StringVar(&firewallRulesPathValue, "relaydock-firewall-rules", "", "Print public Xray inbound firewall rules and exit")
+	flag.StringVar(&firewallRulesPathValue, "arcway-firewall-rules", "", "Print public Xray inbound firewall rules and exit (legacy name)")
+	flag.StringVar(&productUpdateJobPathValue, "relaydock-update-helper", "", "Run the isolated product update helper for a transaction file")
+	flag.StringVar(&productUpdateJobPathValue, "arcway-update-helper", "", "Run the isolated product update helper for a transaction file (legacy name)")
+	firewallRulesPath := &firewallRulesPathValue
+	productUpdateJobPath := &productUpdateJobPathValue
 	flag.Parse()
 	if *productUpdateJobPath != "" {
 		logger.Init()
@@ -1450,7 +1458,7 @@ func main() {
 	)
 	bruteForceProtector.SetSkipLocalIP(secCfg.SkipLocalIP)
 	webUI := web.Handler()
-	if webRoot := strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT")); webRoot != "" {
+	if webRoot := strings.TrimSpace(envcompat.Get("WEB_ROOT")); webRoot != "" {
 		logger.Info("已配置外部前端目录，目录不可用时自动回退内嵌页面", "path", webRoot)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

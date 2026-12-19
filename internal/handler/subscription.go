@@ -1417,7 +1417,7 @@ func (h *SubscriptionHandler) subscriptionNodeProxies(ctx context.Context, subsc
 			if err := json.Unmarshal([]byte(node.ClashConfig), &proxyConfig); err != nil {
 				continue
 			}
-			delete(proxyConfig, storage.ManagedShadowsocksMultiUserMarker)
+			storage.DeleteManagedMarker(proxyConfig)
 			if userScoped && !applyUserCredentials(proxyConfig, node, credMap) {
 				continue
 			}

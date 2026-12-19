@@ -316,7 +316,7 @@ func syncNodeToYAMLFiles(repo *storage.TrafficRepository, subscribeDir, oldNodeN
 	if err := json.Unmarshal([]byte(clashConfigJSON), &newClashConfig); err != nil {
 		return fmt.Errorf("parse new clash config: %w", err)
 	}
-	delete(newClashConfig, storage.ManagedShadowsocksMultiUserMarker)
+	storage.DeleteManagedMarker(newClashConfig)
 
 	// 将 nil 值转换为空字符串（例如，对于短 id 字段）
 	convertNilToEmptyString(newClashConfig)
@@ -622,7 +622,7 @@ func batchSyncNodesToYAMLFiles(repo *storage.TrafficRepository, subscribeDir str
 		if err := json.Unmarshal([]byte(update.ClashConfigJSON), &clashConfig); err != nil {
 			continue // 跳过无法解析的
 		}
-		delete(clashConfig, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(clashConfig)
 		convertNilToEmptyString(clashConfig)
 		parsedUpdates = append(parsedUpdates, parsedUpdate{
 			oldName:     update.OldName,

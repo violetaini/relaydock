@@ -179,7 +179,7 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		}
 		if _, topLevelMethod := settings["method"]; !topLevelMethod && client != nil &&
 			(method == "aes-128-gcm" || method == "aes-256-gcm") {
-			proxy[storage.ManagedShadowsocksMultiUserMarker] = true
+			storage.SetManagedMarker(proxy)
 		}
 		// SS2022 的 AES 多用户入站使用 `master:userPass` 双段密码。
 		// 节点 clash_config 是 admin 视角(也用作直接订阅 / routed 出站模板):
@@ -286,7 +286,7 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 			if psk, ok := client["psk"].(string); ok && psk != "" {
 				proxy["psk"] = psk
 			}
-			proxy[storage.ManagedShadowsocksMultiUserMarker] = true
+			storage.SetManagedMarker(proxy)
 		}
 		transport := "h2"
 		if t, ok := settings["transport"].(string); ok && t != "" {

@@ -79,6 +79,10 @@ install -m 0644 \
 install -m 0644 \
   "$PROJECT_ROOT/deploy/wireguard-probe-egress.conf.example" \
   "$BUNDLE_DIR/arcway-wireguard-probe-egress.conf.example"
+for asset in "$BUNDLE_DIR"/arcway-*; do
+  name=$(basename "$asset")
+  cp -a "$asset" "$BUNDLE_DIR/relaydock-${name#arcway-}"
+done
 install -m 0755 "$PROJECT_ROOT/install.sh" "$BUNDLE_DIR/install.sh"
 install -m 0755 "$PROJECT_ROOT/quick-install.sh" "$BUNDLE_DIR/quick-install.sh"
 

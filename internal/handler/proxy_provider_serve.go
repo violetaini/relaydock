@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/violetaini/relaydock/internal/auth"
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/logger"
 	"github.com/violetaini/relaydock/internal/proxyparser"
 	"github.com/violetaini/relaydock/internal/safefetch"
@@ -250,7 +250,7 @@ func getGeoIPCountryCode(ipOrHost string) string {
 		}
 	}
 
-	token := strings.TrimSpace(os.Getenv("ARCWAY_IPINFO_TOKEN"))
+	token := strings.TrimSpace(envcompat.Get("IPINFO_TOKEN"))
 	if token != "" {
 		resp, err := geoIPHTTPClient.Get(fmt.Sprintf("https://api.ipinfo.io/lite/%s?token=%s", url.PathEscape(ip), url.QueryEscape(token)))
 		if err == nil {

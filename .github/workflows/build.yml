@@ -344,6 +344,14 @@ jobs:
           install -m 0755 quick-install.sh release-bundle/quick-install.sh
           bash -n release-bundle/install.sh release-bundle/quick-install.sh
 
+      - name: Add RelayDock-named asset aliases
+        run: |
+          for asset in release-bundle/arcway-*; do
+            name=$(basename "$asset")
+            cp -a "$asset" "release-bundle/relaydock-${name#arcway-}"
+          done
+          ls release-bundle/relaydock-linux-amd64 release-bundle/relaydock-expiry-guard-linux-amd64
+
       - name: Verify provenance and prepare checksums
         run: |
           scripts/verify-release-bundle.sh \
@@ -458,6 +466,11 @@ jobs:
           body_path: docs/release-notes/${{ github.ref_name }}.md
           files: |
             release/arcway-*
+            release/relaydock-linux-*
+            release/relaydock-darwin-*
+            release/relaydock-windows-*
+            release/relaydock-expiry-guard-*
+            release/relaydock-wireguard-*
             release/relaydock-agent-linux-*
             release/relaydock-speedtester-*
             release/relaydock-web.tar.gz

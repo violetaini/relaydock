@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/productrelease"
 	"github.com/violetaini/relaydock/internal/version"
 )
@@ -73,7 +74,7 @@ func applyProductRelease(info *UpdateInfo, onProgress func(step string, progress
 		return productUpdateJob{}, false, errors.New("该产品发布没有适用于此控制端的可更新组件")
 	}
 
-	installed, _, _ := loadCurrentProductState(stateDir, strings.TrimSpace(os.Getenv("ARCWAY_WEB_ROOT")))
+	installed, _, _ := loadCurrentProductState(stateDir, strings.TrimSpace(envcompat.Get("WEB_ROOT")))
 	var previousState *productrelease.InstalledState
 	if recorded, loadErr := productrelease.LoadInstalledState(stateDir); loadErr == nil {
 		previousState = &recorded

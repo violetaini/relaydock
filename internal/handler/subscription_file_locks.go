@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
@@ -55,9 +56,9 @@ func lockSubscriptionFilenames(filenames ...string) (func(), error) {
 }
 
 func subscriptionStoreLockPath() (string, error) {
-	path := strings.TrimSpace(os.Getenv("ARCWAY_SUBSCRIPTION_STORE_LOCK_PATH"))
+	path := strings.TrimSpace(envcompat.Get("SUBSCRIPTION_STORE_LOCK_PATH"))
 	if path == "" {
-		root := strings.TrimSpace(os.Getenv("ARCWAY_SUBSCRIPTION_LOCK_DIR"))
+		root := strings.TrimSpace(envcompat.Get("SUBSCRIPTION_LOCK_DIR"))
 		if root == "" {
 			root = filepath.Join("data", "locks")
 		}

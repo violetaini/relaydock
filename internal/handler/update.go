@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/logger"
 	"github.com/violetaini/relaydock/internal/productrelease"
 	"github.com/violetaini/relaydock/internal/util"
@@ -170,8 +171,8 @@ func detectUpdateEnvironment(docker bool, externalWebRoot string) updateEnvironm
 }
 
 func currentUpdateEnvironment() updateEnvironment {
-	environment := detectUpdateEnvironment(isDocker(), os.Getenv("ARCWAY_WEB_ROOT"))
-	return populateGuardEnvironment(environment, os.Getenv("ARCWAY_GUARD_ASSET_DIR"))
+	environment := detectUpdateEnvironment(isDocker(), envcompat.Get("WEB_ROOT"))
+	return populateGuardEnvironment(environment, envcompat.Get("GUARD_ASSET_DIR"))
 }
 
 func populateGuardEnvironment(environment updateEnvironment, guardAssetDir string) updateEnvironment {
@@ -756,7 +757,7 @@ func checkLatestVersion() (*UpdateInfo, error) {
 		DownloadURL:    downloadURL,
 		ReleaseNotes:   release.Body,
 		expectedSHA256: expectedSHA256,
-		guardAssetDir:  strings.TrimSpace(os.Getenv("ARCWAY_GUARD_ASSET_DIR")),
+		guardAssetDir:  strings.TrimSpace(envcompat.Get("GUARD_ASSET_DIR")),
 	}
 	if info.guardAssetDir != "" {
 		for _, arch := range []string{"amd64", "arm64"} {

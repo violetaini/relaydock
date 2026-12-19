@@ -481,7 +481,7 @@ func (l *NodeSyncListener) createForwardTunnelNode(ctx context.Context, event In
 	// A forwarding clone represents the tunnel listener, not the source
 	// Shadowsocks inbound. It must never inherit the source's private proof that
 	// per-user credentials can be provisioned on that inbound.
-	delete(clashMap, storage.ManagedShadowsocksMultiUserMarker)
+	storage.DeleteManagedMarker(clashMap)
 	clashMap["name"] = nodeName
 	clashMap["server"] = serverHost
 	clashMap["port"] = event.Port

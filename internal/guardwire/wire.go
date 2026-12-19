@@ -15,12 +15,59 @@ import (
 	"time"
 )
 
+// Header names use the RelayDock brand; the X-Arcway-* spellings are the
+// pre-rename legacy names. Writers send both and readers accept either
+// (rename phase 2: dual recognition) so mixed-version panel/guard pairs
+// keep working during upgrades.
 const (
-	HeaderTimestamp = "X-Arcway-Guard-Timestamp"
-	HeaderNonce     = "X-Arcway-Guard-Nonce"
-	HeaderSignature = "X-Arcway-Guard-Signature"
-	MaxClockSkew    = 2 * time.Minute
+	HeaderTimestamp = "X-RelayDock-Guard-Timestamp"
+	HeaderNonce     = "X-RelayDock-Guard-Nonce"
+	HeaderSignature = "X-RelayDock-Guard-Signature"
+
+	LegacyHeaderTimestamp = "X-Arcway-Guard-Timestamp"
+	LegacyHeaderNonce     = "X-Arcway-Guard-Nonce"
+	LegacyHeaderSignature = "X-Arcway-Guard-Signature"
+
+	MaxClockSkew = 2 * time.Minute
 )
+
+// HeaderGetter is satisfied by http.Header.
+type HeaderGetter interface {
+	Get(string) string
+}
+
+// HeaderSetter is satisfied by http.Header.
+type HeaderSetter interface {
+	Set(string, string)
+}
+
+func headerFirst(h HeaderGetter, names ...string) string {
+	for _, name := range names {
+		if value := h.Get(name); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// MetadataFromHeader reads guard metadata accepting either header spelling.
+func MetadataFromHeader(h HeaderGetter) Metadata {
+	return Metadata{
+		Timestamp: headerFirst(h, HeaderTimestamp, LegacyHeaderTimestamp),
+		Nonce:     headerFirst(h, HeaderNonce, LegacyHeaderNonce),
+		Signature: headerFirst(h, HeaderSignature, LegacyHeaderSignature),
+	}
+}
+
+// SetHeaders writes guard metadata under both header spellings.
+func SetHeaders(h HeaderSetter, metadata Metadata) {
+	h.Set(HeaderTimestamp, metadata.Timestamp)
+	h.Set(HeaderNonce, metadata.Nonce)
+	h.Set(HeaderSignature, metadata.Signature)
+	h.Set(LegacyHeaderTimestamp, metadata.Timestamp)
+	h.Set(LegacyHeaderNonce, metadata.Nonce)
+	h.Set(LegacyHeaderSignature, metadata.Signature)
+}
 
 type Metadata struct {
 	Timestamp string

@@ -215,7 +215,7 @@ func (h *PackageSubscribeHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		if err := json.Unmarshal([]byte(node.ClashConfig), &proxyConfig); err != nil {
 			continue
 		}
-		delete(proxyConfig, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(proxyConfig)
 		if !applyUserCredentials(proxyConfig, node, credMap) {
 			continue
 		}
@@ -726,7 +726,7 @@ func applyMultiplierPrefixWithSubscriptions(proxy map[string]any, node storage.N
 }
 
 func applyUserCredentials(proxy map[string]any, node storage.Node, credMap map[credKey]string) bool {
-	defer delete(proxy, storage.ManagedShadowsocksMultiUserMarker)
+	defer storage.DeleteManagedMarker(proxy)
 	managed := strings.TrimSpace(node.OriginalServer) != "" || strings.TrimSpace(node.InboundTag) != ""
 	// An imported static WireGuard profile has no server-side inbound that the
 	// panel can mutate. Publishing its one client private key to multiple users
@@ -774,7 +774,7 @@ func applyCredToProxy(proxy map[string]any, protocol string, cred map[string]any
 			return true
 		}
 	case "ss", "shadowsocks":
-		delete(proxy, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(proxy)
 		if userPass, ok := cred["password"].(string); ok && userPass != "" {
 			cipher, _ := proxy["cipher"].(string)
 			cipher = strings.ToLower(strings.TrimSpace(cipher))
@@ -805,7 +805,7 @@ func applyCredToProxy(proxy map[string]any, protocol string, cred map[string]any
 			return true
 		}
 	case "snell", "chitanda":
-		delete(proxy, storage.ManagedShadowsocksMultiUserMarker)
+		storage.DeleteManagedMarker(proxy)
 		// Snell v4/v5 & Chitanda: 每用户 psk → clash 节点的 psk 字段(逐用户独立密钥)。
 		if psk, ok := cred["psk"].(string); ok && psk != "" {
 			proxy["psk"] = psk

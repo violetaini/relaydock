@@ -469,13 +469,12 @@ func sanitizeManagedShadowsocksConfig(raw string) (sanitized string, marker bool
 	}
 
 	cipher = managedShadowsocksConfigCipher(config)
-	markerValue, markerPresent := config[storage.ManagedShadowsocksMultiUserMarker]
-	marker, _ = markerValue.(bool)
+	marker, markerPresent := storage.ManagedMarkerValue(config)
 	if !markerPresent {
 		return raw, marker, cipher, true
 	}
 
-	delete(config, storage.ManagedShadowsocksMultiUserMarker)
+	storage.DeleteManagedMarker(config)
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return raw, false, cipher, false
@@ -488,7 +487,7 @@ func setManagedShadowsocksMarker(raw string) string {
 	if err := json.Unmarshal([]byte(raw), &config); err != nil || config == nil {
 		return raw
 	}
-	config[storage.ManagedShadowsocksMultiUserMarker] = true
+	storage.SetManagedMarker(config)
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return raw

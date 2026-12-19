@@ -48,8 +48,37 @@ const (
 	ManagedGrantOverLimit    = "over_limit"
 	ManagedGrantUserDisabled = "user_disabled"
 
-	ManagedShadowsocksMultiUserMarker = "x-arcway-managed-users"
+	ManagedShadowsocksMultiUserMarker = "x-relaydock-managed-users"
+	// LegacyManagedShadowsocksMultiUserMarker is the pre-rename spelling
+	// still present in stored node configs; readers accept either and
+	// writers emit only the RelayDock spelling (rename phase 2).
+	LegacyManagedShadowsocksMultiUserMarker = "x-arcway-managed-users"
 )
+
+// ManagedMarkerValue returns the multi-user marker accepting either spelling.
+func ManagedMarkerValue(config map[string]any) (value bool, present bool) {
+	if raw, ok := config[ManagedShadowsocksMultiUserMarker]; ok {
+		value, _ = raw.(bool)
+		return value, true
+	}
+	if raw, ok := config[LegacyManagedShadowsocksMultiUserMarker]; ok {
+		value, _ = raw.(bool)
+		return value, true
+	}
+	return false, false
+}
+
+// SetManagedMarker writes the RelayDock marker and drops the legacy one.
+func SetManagedMarker(config map[string]any) {
+	delete(config, LegacyManagedShadowsocksMultiUserMarker)
+	config[ManagedShadowsocksMultiUserMarker] = true
+}
+
+// DeleteManagedMarker removes both marker spellings.
+func DeleteManagedMarker(config map[string]any) {
+	delete(config, ManagedShadowsocksMultiUserMarker)
+	delete(config, LegacyManagedShadowsocksMultiUserMarker)
+}
 
 var (
 	ErrSelfServiceNodeOfferNotFound = errors.New("self-service node offer not found")
@@ -966,7 +995,7 @@ func SelfServiceNodeProtocolEligible(protocolName, clashConfig string) bool {
 			return false
 		}
 		if protocolName == "chitanda" {
-			multiUser, ok := config[ManagedShadowsocksMultiUserMarker].(bool)
+			multiUser, ok := ManagedMarkerValue(config)
 			return ok && multiUser
 		}
 		profile, ok := managedShadowsocksProtocolProfile(config)
@@ -976,7 +1005,7 @@ func SelfServiceNodeProtocolEligible(protocolName, clashConfig string) bool {
 		if profile != "shadowsocks-classic" {
 			return true
 		}
-		multiUser, ok := config[ManagedShadowsocksMultiUserMarker].(bool)
+		multiUser, ok := ManagedMarkerValue(config)
 		return ok && multiUser
 	default:
 		return false

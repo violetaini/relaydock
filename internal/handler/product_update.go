@@ -34,7 +34,7 @@ const (
 	productUpdateSystemdUnitEnv  = "ARCWAY_SYSTEMD_UNIT"
 	productUpdateHealthURLEnv    = "ARCWAY_UPDATE_HEALTH_URL"
 	productUpdateWebHealthURLEnv = "ARCWAY_UPDATE_WEB_HEALTH_URL"
-	productUpdateHelperFlag      = "arcway-update-helper"
+	productUpdateHelperFlag      = "relaydock-update-helper"
 )
 
 var (
@@ -401,7 +401,7 @@ func NewUpdateHealthHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		token := r.Header.Get("X-Arcway-Update-Token")
+		token := headerFirst(r, "X-RelayDock-Update-Token", "X-Arcway-Update-Token")
 		if len(token) != len(job.HealthToken) || subtle.ConstantTimeCompare([]byte(token), []byte(job.HealthToken)) != 1 {
 			http.NotFound(w, r)
 			return
@@ -766,6 +766,7 @@ func waitForProductUpdateHealth(job productUpdateJob) error {
 		if err != nil {
 			return err
 		}
+		request.Header.Set("X-RelayDock-Update-Token", job.HealthToken)
 		request.Header.Set("X-Arcway-Update-Token", job.HealthToken)
 		response, err := client.Do(request)
 		if err == nil {

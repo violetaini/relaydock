@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"syscall"
+
+	"github.com/violetaini/relaydock/internal/envcompat"
 )
 
 const defaultSystemUpdateLockPath = "/run/arcway-install.lock"
@@ -17,7 +19,7 @@ type systemUpdateLock struct {
 }
 
 func acquireSystemUpdateLock() (*systemUpdateLock, error) {
-	path := strings.TrimSpace(os.Getenv("ARCWAY_INSTALL_LOCK_FILE"))
+	path := strings.TrimSpace(envcompat.Get("INSTALL_LOCK_FILE"))
 	if path == "" {
 		path = defaultSystemUpdateLockPath
 	}

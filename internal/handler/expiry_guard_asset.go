@@ -17,20 +17,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/guardwire"
 	"github.com/violetaini/relaydock/internal/storage"
 	"github.com/violetaini/relaydock/internal/version"
 )
 
-const expiryGuardAssetDirEnv = "ARCWAY_GUARD_ASSET_DIR"
+const expiryGuardAssetDirEnv = "GUARD_ASSET_DIR" // envcompat suffix
 
 const remoteManagementProbeInterval = 2 * time.Second
 const remoteInstallationTTL = 30 * time.Minute
 const remoteInstallationMaxLifetime = 2 * time.Hour
 const remoteInstallTicketTTL = 5 * time.Minute
 const remoteInstallTicketPrefix = "arcway-install-"
-const remoteInstallationNonceHeader = "X-Arcway-Install-Nonce"
-const remoteInstallationPolicyHeader = "X-Arcway-Install-Policy-SHA256"
+const remoteInstallationNonceHeader = "X-RelayDock-Install-Nonce"
+const remoteInstallationPolicyHeader = "X-RelayDock-Install-Policy-SHA256"
+const legacyRemoteInstallationNonceHeader = "X-Arcway-Install-Nonce"
+const legacyRemoteInstallationPolicyHeader = "X-Arcway-Install-Policy-SHA256"
+
+// headerFirst returns the first non-empty header among names (dual
+// recognition of RelayDock and legacy Arcway spellings).
+func headerFirst(r *http.Request, names ...string) string {
+	for _, name := range names {
+		if value := r.Header.Get(name); value != "" {
+			return value
+		}
+	}
+	return ""
+}
 
 var errExpiryGuardAssetNotFound = errors.New("expiry guard asset not found")
 
@@ -169,9 +183,7 @@ func probeRemoteExpiryGuard(ctx context.Context, client *http.Client, address st
 		return err
 	}
 	request.Header.Set("Content-Type", "application/octet-stream")
-	request.Header.Set(guardwire.HeaderTimestamp, metadata.Timestamp)
-	request.Header.Set(guardwire.HeaderNonce, metadata.Nonce)
-	request.Header.Set(guardwire.HeaderSignature, metadata.Signature)
+	guardwire.SetHeaders(request.Header, metadata)
 	request.Header.Set("User-Agent", version.AgentUserAgent)
 	response, err := client.Do(request)
 	if err != nil {
@@ -224,7 +236,7 @@ func newRemoteManagementProbeClient() (*http.Client, *http.Transport) {
 }
 
 func remoteInstallationNonce(r *http.Request) (string, bool) {
-	nonce := strings.TrimSpace(r.Header.Get(remoteInstallationNonceHeader))
+	nonce := strings.TrimSpace(headerFirst(r, remoteInstallationNonceHeader, legacyRemoteInstallationNonceHeader))
 	if len(nonce) < 20 || len(nonce) > 256 || strings.ContainsAny(nonce, " \t\r\n") {
 		return "", false
 	}
@@ -278,7 +290,7 @@ func (h *XrayServerHandler) BeginRemoteInstallation(w http.ResponseWriter, r *ht
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "installation policy is unavailable"})
 		return
 	}
-	policyFingerprint := strings.TrimSpace(r.Header.Get(remoteInstallationPolicyHeader))
+	policyFingerprint := strings.TrimSpace(headerFirst(r, remoteInstallationPolicyHeader, legacyRemoteInstallationPolicyHeader))
 	if err := h.repo.BeginRemoteServerInstallationWithPolicyContext(r.Context(), server.ID, nonce, time.Now().Add(remoteInstallationTTL), policyFingerprint, policyContext); err != nil {
 		status := http.StatusInternalServerError
 		message := "unable to begin installation transaction"
@@ -591,7 +603,7 @@ func (h *XrayServerHandler) VerifyRemoteManagementPorts(w http.ResponseWriter, r
 
 func expiryGuardAssetDirectories() []string {
 	directories := make([]string, 0, 4)
-	if configured := strings.TrimSpace(os.Getenv(expiryGuardAssetDirEnv)); configured != "" {
+	if configured := strings.TrimSpace(envcompat.Get(expiryGuardAssetDirEnv)); configured != "" {
 		directories = append(directories, configured)
 	}
 	if executable, err := os.Executable(); err == nil {

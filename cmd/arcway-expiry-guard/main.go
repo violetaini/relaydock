@@ -12,22 +12,24 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/expiryguard"
 )
 
-func envOr(name, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+// envOr reads RELAYDOCK_<suffix> first, then legacy ARCWAY_<suffix>.
+func envOr(suffix, fallback string) string {
+	if value := strings.TrimSpace(envcompat.Get(suffix)); value != "" {
 		return value
 	}
 	return fallback
 }
 
 func main() {
-	listen := flag.String("listen", envOr("ARCWAY_GUARD_LISTEN", "0.0.0.0:23890"), "HTTP listen address")
-	agentURL := flag.String("agent-url", envOr("ARCWAY_AGENT_URL", "http://127.0.0.1:23889"), "local Agent URL")
-	statePath := flag.String("state", envOr("ARCWAY_GUARD_STATE", "/var/lib/arcway-expiry-guard/state.json"), "durable schedule path")
-	secret := flag.String("secret", envOr("ARCWAY_GUARD_SECRET", ""), "stable guard authentication secret")
-	agentToken := flag.String("agent-token", envOr("ARCWAY_AGENT_TOKEN", ""), "current local Agent token")
+	listen := flag.String("listen", envOr("GUARD_LISTEN", "0.0.0.0:23890"), "HTTP listen address")
+	agentURL := flag.String("agent-url", envOr("AGENT_URL", "http://127.0.0.1:23889"), "local Agent URL")
+	statePath := flag.String("state", envOr("GUARD_STATE", "/var/lib/arcway-expiry-guard/state.json"), "durable schedule path")
+	secret := flag.String("secret", envOr("GUARD_SECRET", ""), "stable guard authentication secret")
+	agentToken := flag.String("agent-token", envOr("AGENT_TOKEN", ""), "current local Agent token")
 	flag.Parse()
 
 	guard, err := expiryguard.New(*statePath, *secret, *agentToken, *agentURL, nil)

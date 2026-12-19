@@ -204,9 +204,7 @@ func (h *ManagedNodesHandler) callManagedExpiryGuard(ctx context.Context, server
 			continue
 		}
 		request.Header.Set("Content-Type", "application/octet-stream")
-		request.Header.Set(guardwire.HeaderTimestamp, metadata.Timestamp)
-		request.Header.Set(guardwire.HeaderNonce, metadata.Nonce)
-		request.Header.Set(guardwire.HeaderSignature, metadata.Signature)
+		guardwire.SetHeaders(request.Header, metadata)
 		request.Header.Set("User-Agent", version.AgentUserAgent)
 		response, requestErr := client.Do(request)
 		if requestErr != nil {
