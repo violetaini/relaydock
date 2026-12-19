@@ -29,26 +29,35 @@ func DataDirectory() (string, error) {
 }
 
 // DatabasePath resolves the SQLite database inside dataDirectory with
-// rename-phase-3 dual detection: an existing relaydock.db wins, an
-// existing legacy arcway.db keeps being used (no forced migration of
-// live installs), and a fresh directory gets relaydock.db.
+// rename-phase-3 dual detection. A fresh directory gets relaydock.db and
+// a legacy-only directory keeps arcway.db (no forced migration). When
+// BOTH exist the larger file wins: a stale empty relaydock.db left by an
+// old experiment must never shadow the live legacy database (this bit a
+// real deployment in v0.6.147).
 func DatabasePath(dataDirectory string) string {
-	if _, err := os.Stat(filepath.Join(dataDirectory, "relaydock.db")); err == nil {
-		return filepath.Join(dataDirectory, "relaydock.db")
+	relaydockPath := filepath.Join(dataDirectory, "relaydock.db")
+	legacyPath := filepath.Join(dataDirectory, "arcway.db")
+	relaydockInfo, relaydockErr := os.Stat(relaydockPath)
+	legacyInfo, legacyErr := os.Stat(legacyPath)
+	switch {
+	case relaydockErr == nil && legacyErr == nil:
+		if legacyInfo.Size() > relaydockInfo.Size() {
+			return legacyPath
+		}
+		return relaydockPath
+	case legacyErr == nil:
+		return legacyPath
+	default:
+		return relaydockPath
 	}
-	if _, err := os.Stat(filepath.Join(dataDirectory, "arcway.db")); err == nil {
-		return filepath.Join(dataDirectory, "arcway.db")
-	}
-	return filepath.Join(dataDirectory, "relaydock.db")
 }
 
 // MasterKeyPath is DatabasePath's counterpart for the master identity key.
 // The key content is never rewritten; only the filename differs for fresh
 // installs.
 func MasterKeyPath(dataDirectory string) string {
-	if _, err := os.Stat(filepath.Join(dataDirectory, "relaydock_master.key")); err == nil {
-		return filepath.Join(dataDirectory, "relaydock_master.key")
-	}
+	// When both exist the legacy key is the original that encrypted the
+	// stored secrets; a stray relaydock_master.key must not shadow it.
 	if _, err := os.Stat(filepath.Join(dataDirectory, "arcway_master.key")); err == nil {
 		return filepath.Join(dataDirectory, "arcway_master.key")
 	}
