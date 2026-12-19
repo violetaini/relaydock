@@ -48,13 +48,13 @@ EOF
 
 cat > "$MOCK_BIN/curl" <<'EOF'
 #!/bin/bash
-printf '%s\n' '{"tag_name":"v-test"}'
+printf '%s\n' '{"tag_name":"v9.9.9"}'
 EOF
 
 cat > "$MOCK_BIN/jq" <<'EOF'
 #!/bin/bash
 cat >/dev/null
-printf '%s\n' 'v-test'
+printf '%s\n' 'v9.9.9'
 EOF
 
 cat > "$MOCK_BIN/uname" <<'EOF'
@@ -538,7 +538,7 @@ grep -q '^new-arcway-expiry-guard-linux-amd64$' "$SUCCESS_ROOT/lib/guard-assets/
 grep -q '^new-arcway-expiry-guard-linux-arm64$' "$SUCCESS_ROOT/lib/guard-assets/arcway-expiry-guard-linux-arm64" || fail "successful reinstall did not replace arm64 guard"
 grep -q '^old-agent-amd64$' "$SUCCESS_ROOT/lib/agent-assets/relaydock-agent-linux-amd64" || fail "successful reinstall changed the legacy Agent cache"
 grep -q '^old-agent-arm64$' "$SUCCESS_ROOT/lib/agent-assets/relaydock-agent-linux-arm64" || fail "successful reinstall changed the legacy Agent cache"
-grep -q '^v-test$' "$SUCCESS_ROOT/data/.version" || fail "successful reinstall did not replace version file"
+grep -q '^v9.9.9$' "$SUCCESS_ROOT/data/.version" || fail "successful reinstall did not replace version file"
 [ "$(cat "$SUCCESS_ROOT/state/enabled")" = enabled ] || fail "successful reinstall is not enabled"
 [ "$(cat "$SUCCESS_ROOT/state/active")" = active ] || fail "successful reinstall is not active"
 [ "$(cat "$SUCCESS_ROOT/state/wireguard-enabled")" = enabled ] || fail "successful reinstall did not enable the WireGuard probe service"
@@ -646,5 +646,24 @@ contended_result=$?
 set -e
 [ "$contended_result" -ne 0 ] || fail "installer succeeded while lock was held"
 [ ! -e "$TEST_ROOT/contended-apt-called" ] || fail "installer ran apt before rejecting lock contention"
+
+# Unsafe managed paths and panel-IP injection are rejected before any work.
+set +e
+PATH="$MOCK_BIN:/usr/bin:/bin" MOCK_APT_MARKER="$TEST_ROOT/unsafe-path-apt-called" \
+    ARCWAY_INSTALL_LOCK_FILE="$TEST_ROOT/unsafe-path.lock" \
+    ARCWAY_DATA_DIR="/etc" \
+    bash "$INSTALL_SCRIPT" reinstall >"$TEST_ROOT/unsafe-path.log" 2>&1
+unsafe_path_result=$?
+PATH="$MOCK_BIN:/usr/bin:/bin" MOCK_APT_MARKER="$TEST_ROOT/unsafe-ip-apt-called" \
+    ARCWAY_INSTALL_LOCK_FILE="$TEST_ROOT/unsafe-ip.lock" \
+    ARCWAY_PANEL_IPS='203.0.113.1";ExecStartPre=/bin/sh' \
+    bash "$INSTALL_SCRIPT" reinstall >"$TEST_ROOT/unsafe-ip.log" 2>&1
+unsafe_ip_result=$?
+set -e
+[ "$unsafe_path_result" -ne 0 ] || fail "installer accepted DATA_DIR=/etc"
+grep -q '不能是系统目录本身' "$TEST_ROOT/unsafe-path.log" || fail "unsafe path rejection was not explicit"
+[ "$unsafe_ip_result" -ne 0 ] || fail "installer accepted panel IP injection"
+grep -q 'ARCWAY_PANEL_IPS' "$TEST_ROOT/unsafe-ip.log" || fail "panel IP rejection was not explicit"
+[ ! -e "$TEST_ROOT/unsafe-path-apt-called" ] || fail "installer ran apt before rejecting unsafe path"
 
 echo "install transaction tests passed"

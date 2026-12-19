@@ -104,6 +104,7 @@ SPEEDTESTER_ASSETS=(
   relaydock-speedtester-windows-arm64.exe
 )
 FRONTEND_ASSETS=(relaydock-web.tar.gz)
+INSTALLER_ASSETS=(install.sh quick-install.sh)
 WIREGUARD_PROBE_ASSETS=(
   arcway-wireguard-probe-egress
   arcway-wireguard-probe-egress.service
@@ -116,6 +117,7 @@ RELEASE_ASSETS=(
   "${AGENT_ASSETS[@]}"
   "${SPEEDTESTER_ASSETS[@]}"
   "${FRONTEND_ASSETS[@]}"
+  "${INSTALLER_ASSETS[@]}"
   "${WIREGUARD_PROBE_ASSETS[@]}"
 )
 MANIFEST_FILE=relaydock-release-manifest.json

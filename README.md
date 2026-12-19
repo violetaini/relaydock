@@ -62,13 +62,13 @@ RelayDock 面向合租节点和小型代理服务运营场景。管理员集中�
 在终端执行以下一键命令即可启动安装与管理：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/violetaini/relaydock/main/quick-install.sh | sudo bash
+curl -fsSL https://github.com/violetaini/relaydock/releases/latest/download/quick-install.sh | sudo bash
 ```
 
 或者使用主安装脚本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/violetaini/relaydock/main/install.sh | sudo bash
+curl -fsSL https://github.com/violetaini/relaydock/releases/latest/download/install.sh | sudo bash
 ```
 
 ### ⚡ 终端快捷运维命令
@@ -131,7 +131,7 @@ http://<你的服务器公网IP>:12889
 用于旧版迁移、面板暂时不可用或按安装脚本维护的裸机 / systemd 实例：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/violetaini/relaydock/main/install.sh | sudo bash -s -- update
+curl -fsSL https://github.com/violetaini/relaydock/releases/latest/download/install.sh | sudo bash -s -- update
 ```
 
 脚本先校验 `checksums.txt`，再更新控制端、守卫和测速资产，并保留现有端口与数据。Agent 仅由节点接入脚本从同版本 GitHub Release 直接下载。它**不会**替换外置前端，也不会执行产品清单、API 协议和网页健康检查事务；成功迁移后，后续稳定版本优先在面板更新。

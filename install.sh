@@ -80,6 +80,94 @@ echo_error() {
 }
 
 # Preserve locations from installations created before the /usr/local layout.
+
+# --- 安全校验：路径/服务名/面板来源 IP ---
+# 本脚本以 root 运行且会对这些路径 rm -rf / chmod 700，环境变量与旧 unit
+# 回读的值都不可信，必须先过白名单。
+validate_managed_path() {
+    local path_value=$1
+    local path_label=$2
+    case "$path_value" in
+        /*) ;;
+        *) echo_error "$path_label 必须是绝对路径: $path_value"; return 1 ;;
+    esac
+    case "$path_value" in
+        *[!A-Za-z0-9._/-]*)
+            echo_error "$path_label 含非法字符: $path_value"; return 1 ;;
+        */../*|*/..|*/./*|*/.)
+            echo_error "$path_label 不能含 . 或 .. 组件: $path_value"; return 1 ;;
+    esac
+    case "$path_value" in
+        /|/etc|/usr|/usr/local|/var|/var/lib|/home|/root|/opt|/srv|/tmp|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys|/run)
+            echo_error "$path_label 不能是系统目录本身: $path_value"; return 1 ;;
+    esac
+    local depth
+    depth=$(printf '%s' "$path_value" | awk -F/ '{print NF-1}')
+    if [ "$depth" -lt 2 ]; then
+        echo_error "$path_label 路径过浅，拒绝操作: $path_value"; return 1
+    fi
+    if [ -L "$path_value" ]; then
+        echo_error "$path_label 是符号链接，拒绝操作: $path_value"; return 1
+    fi
+    return 0
+}
+
+validate_panel_source_ips() {
+    local token
+    for token in $PANEL_SOURCE_IPS; do
+        case "$token" in
+            *[!0-9./]*)
+                echo_error "ARCWAY_PANEL_IPS 含非法条目: $token"; return 1 ;;
+        esac
+        local addr=${token%%/*}
+        local prefix=${token#*/}
+        if [ "$prefix" != "$token" ]; then
+            case "$prefix" in
+                ''|*[!0-9]*) echo_error "ARCWAY_PANEL_IPS 前缀长度非法: $token"; return 1 ;;
+            esac
+            if [ "$prefix" -gt 32 ]; then
+                echo_error "ARCWAY_PANEL_IPS 前缀长度非法: $token"; return 1
+            fi
+        fi
+        local o1 o2 o3 o4 extra
+        IFS=. read -r o1 o2 o3 o4 extra <<<"$addr"
+        if [ -n "$extra" ] || [ -z "$o1" ] || [ -z "$o2" ] || [ -z "$o3" ] || [ -z "$o4" ]; then
+            echo_error "ARCWAY_PANEL_IPS 不是合法 IPv4/CIDR: $token"; return 1
+        fi
+        local octet
+        for octet in "$o1" "$o2" "$o3" "$o4"; do
+            case "$octet" in
+                ''|*[!0-9]*) echo_error "ARCWAY_PANEL_IPS 不是合法 IPv4/CIDR: $token"; return 1 ;;
+            esac
+            if [ "$((10#$octet))" -gt 255 ]; then
+                echo_error "ARCWAY_PANEL_IPS 不是合法 IPv4/CIDR: $token"; return 1
+            fi
+        done
+    done
+    return 0
+}
+
+validate_installation_paths() {
+    case "$SERVICE_NAME" in
+        ''|*[!A-Za-z0-9_.-]*)
+            echo_error "服务名非法: $SERVICE_NAME"; return 1 ;;
+    esac
+    validate_managed_path "$INSTALL_DIR" "安装目录" || return 1
+    validate_managed_path "$DATA_DIR" "数据目录" || return 1
+    validate_managed_path "$CONFIG_DIR" "配置目录" || return 1
+    validate_managed_path "$GUARD_ASSET_DIR" "Guard 资产目录" || return 1
+    validate_managed_path "$SYSTEMD_UNIT_DIR" "systemd unit 目录" || return 1
+    validate_panel_source_ips || return 1
+    return 0
+}
+
+valid_port_value() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
 detect_existing_installation_paths() {
     command -v sed >/dev/null 2>&1 || return 0
 
@@ -97,7 +185,8 @@ detect_existing_installation_paths() {
 
     [ -f "$SERVICE_FILE" ] || {
         refresh_wireguard_paths
-        return 0
+        validate_installation_paths
+        return $?
     }
 
     local existing_exec=""
@@ -162,6 +251,7 @@ detect_existing_installation_paths() {
         echo_info "检测到现有安装布局: $INSTALL_DIR（数据目录: $DATA_DIR）"
     fi
     refresh_wireguard_paths
+    validate_installation_paths
 }
 
 acquire_install_lock() {
@@ -370,12 +460,12 @@ get_latest_version() {
     if [ -z "$VERSION" ]; then
         echo_info "获取最新版本..."
         if command -v jq >/dev/null 2>&1; then
-            VERSION=$(curl -sL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)
+            VERSION=$(curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)
         fi
 
         if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
             local redirect_url
-            redirect_url=$(curl -fsSLI -o /dev/null -w "%{url_effective}" "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null || true)
+            redirect_url=$(curl --proto '=https' --tlsv1.2 -fsSLI --connect-timeout 10 --max-time 30 -o /dev/null -w "%{url_effective}" "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null || true)
             local redirect_tag="${redirect_url##*/}"
             if [ -n "$redirect_tag" ] && [ "$redirect_tag" != "releases" ] && [ "$redirect_tag" != "latest" ]; then
                 VERSION="$redirect_tag"
@@ -394,6 +484,19 @@ get_latest_version() {
             echo_info "最新版本: $VERSION"
         fi
     fi
+    case "$VERSION" in
+        v[0-9]*.[0-9]*.[0-9]*) ;;
+        *)
+            echo_error "版本号格式非法，拒绝继续: $VERSION"
+            exit 1
+            ;;
+    esac
+    case "$VERSION" in
+        *[!A-Za-z0-9._-]*)
+            echo_error "版本号含非法字符，拒绝继续: $VERSION"
+            exit 1
+            ;;
+    esac
 }
 
 # 下载二进制文件
@@ -405,7 +508,7 @@ download_binary() {
         TMP_DIR=$(mktemp -d)
         chmod 700 "$TMP_DIR"
     fi
-    if wget -q --show-progress "$DOWNLOAD_URL" -O "$TMP_DIR/$BINARY_NAME"; then
+    if wget -q --https-only --timeout=30 --tries=3 --show-progress "$DOWNLOAD_URL" -O "$TMP_DIR/$BINARY_NAME"; then
         echo_info "下载完成"
     else
         echo_error "下载失败，请检查网络连接或版本号"
@@ -413,7 +516,7 @@ download_binary() {
     fi
 
     for guard in arcway-expiry-guard-linux-amd64 arcway-expiry-guard-linux-arm64; do
-        if ! wget -q "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${guard}" -O "$TMP_DIR/$guard"; then
+        if ! wget -q --https-only --timeout=30 --tries=3 "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${guard}" -O "$TMP_DIR/$guard"; then
             echo_error "下载到期守护程序失败: $guard"
             exit 1
         fi
@@ -424,13 +527,13 @@ download_binary() {
         arcway-wireguard-probe-egress.service \
         arcway-wireguard-probe-relay.conf \
         arcway-wireguard-probe-egress.conf.example; do
-        if ! wget -q "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${asset}" -O "$TMP_DIR/$asset"; then
+        if ! wget -q --https-only --timeout=30 --tries=3 "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${asset}" -O "$TMP_DIR/$asset"; then
             echo_error "下载 WireGuard 延迟探测出口资产失败: $asset"
             exit 1
         fi
     done
 
-    if ! wget -q "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/checksums.txt" -O "$TMP_DIR/checksums.txt"; then
+    if ! wget -q --https-only --timeout=30 --tries=3 "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/checksums.txt" -O "$TMP_DIR/checksums.txt"; then
         echo_error "下载校验和失败"
         exit 1
     fi
@@ -1095,6 +1198,11 @@ EOF
 
 update_systemd_service_settings() {
     port_value=$1
+    if ! valid_port_value "$port_value"; then
+        echo_error "端口必须是 1 到 65535 之间的整数: $port_value"
+        return 1
+    fi
+    validate_panel_source_ips || return 1
     if [ ! -f "$SERVICE_FILE" ]; then
         echo_error "现有 systemd unit 不存在: $SERVICE_FILE"
         return 1
@@ -1258,7 +1366,7 @@ install_cli_shortcut() {
     echo_info "配置终端快捷管理命令..."
     mkdir -p "/usr/local/bin" 2>/dev/null || true
 
-    if [ -f "$0" ]; then
+    if [ -f "$0" ] && head -n 5 "$0" 2>/dev/null | grep -q "RelayDock"; then
         cp -f "$0" "$bin_link" 2>/dev/null || true
         chmod +x "$bin_link" 2>/dev/null || true
         ln -sf "$bin_link" "$alt_link" 2>/dev/null || true
@@ -1320,6 +1428,14 @@ update_service() {
     fi
     echo_info "目标版本: $VERSION"
     echo ""
+    if [ -n "${CURRENT_VERSION:-}" ] && [ "${ARCWAY_ALLOW_DOWNGRADE:-}" != "true" ]; then
+        local newest
+        newest=$(printf '%s\n%s\n' "${CURRENT_VERSION#v}" "${VERSION#v}" | sort -V | tail -n 1)
+        if [ "$newest" = "${CURRENT_VERSION#v}" ] && [ "${CURRENT_VERSION#v}" != "${VERSION#v}" ]; then
+            echo_error "目标版本 $VERSION 低于当前版本 $CURRENT_VERSION，拒绝降级（如确需降级，设置 ARCWAY_ALLOW_DOWNGRADE=true）"
+            return 1
+        fi
+    fi
 
     # 下载和校验必须先完成，网络失败时保持当前服务运行。
     download_binary
@@ -1772,8 +1888,8 @@ reset_admin_password() {
     echo ""
     read -r -s -p "请输入 $target_user 的新密码: " pass1 || true
     echo ""
-    if [ ${#pass1} -lt 6 ]; then
-        echo_error "密码长度至少需要 6 个字符！"
+    if [ ${#pass1} -lt 12 ]; then
+        echo_error "密码长度至少需要 12 个字符！"
         return 1
     fi
     read -r -s -p "请再次输入新密码确认: " pass2 || true
@@ -1786,9 +1902,9 @@ reset_admin_password() {
     echo_info "正在生成密码哈希..."
     local pass_hash=""
     if command -v htpasswd >/dev/null 2>&1; then
-        pass_hash=$(htpasswd -nbB dummy "$pass1" | cut -d: -f2)
+        pass_hash=$(printf '%s' "$pass1" | htpasswd -niB dummy | cut -d: -f2)
     elif command -v python3 >/dev/null 2>&1 && python3 -c 'import bcrypt' 2>/dev/null; then
-        pass_hash=$(python3 -c "import bcrypt; print(bcrypt.hashpw(b'''$pass1''', bcrypt.gensalt(10)).decode('ascii'))")
+        pass_hash=$(RELAYDOCK_RESET_PASSWORD="$pass1" python3 -c "import bcrypt, os; print(bcrypt.hashpw(os.environ['RELAYDOCK_RESET_PASSWORD'].encode(), bcrypt.gensalt(10)).decode('ascii'))")
     fi
 
     if [ -z "$pass_hash" ]; then
@@ -1799,7 +1915,7 @@ reset_admin_password() {
             pacman) pacman -Sy --noconfirm apache >/dev/null 2>&1 || true ;;
         esac
         if command -v htpasswd >/dev/null 2>&1; then
-            pass_hash=$(htpasswd -nbB dummy "$pass1" | cut -d: -f2)
+            pass_hash=$(printf '%s' "$pass1" | htpasswd -niB dummy | cut -d: -f2)
         fi
     fi
 
@@ -1808,6 +1924,14 @@ reset_admin_password() {
         return 1
     fi
 
+    acquire_install_lock || return 1
+    local db_backup="${DATABASE_PATH}.pre-reset-$(date +%Y%m%d%H%M%S).bak"
+    if ! cp -a -- "$DATABASE_PATH" "$db_backup"; then
+        echo_error "备份数据库失败，已中止重置"
+        return 1
+    fi
+    chmod 600 "$db_backup" 2>/dev/null || true
+    echo_info "已备份数据库: $db_backup"
     echo_info "正在更新数据库..."
     local escaped_hash="${pass_hash//\'/\'\'}"
     local escaped_user="${target_user//\'/\'\'}"
@@ -1879,11 +2003,9 @@ EOF
         local exec_bin="$INSTALL_DIR/$SERVICE_NAME"
         [ -f "$exec_bin" ] || exec_bin="/opt/relaydock/bin/server"
         [ -f "$exec_bin" ] || exec_bin="/opt/relaydock/server"
-        if [ -x "$exec_bin" ]; then
-            cur_ver=$("$exec_bin" --version 2>&1 | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
-            if [ -z "$cur_ver" ]; then
-                cur_ver=$("$exec_bin" 2>&1 | grep -oE 'version=v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | cut -d= -f2 || true)
-            fi
+        if [ -x "$exec_bin" ] && command -v timeout >/dev/null 2>&1; then
+            # 只允许 --version 且限时；绝不无参数执行服务本体。
+            cur_ver=$(timeout 3 "$exec_bin" --version 2>&1 | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
         fi
     fi
     if [ -n "$cur_ver" ]; then
@@ -1903,6 +2025,15 @@ EOF
     echo -e "  🔌 监听端口: ${BOLD}${current_port}${NC}"
     echo -e "  🌐 访问地址: ${UNDERLINE}http://${pub_ip}:${current_port}${NC}"
     echo -e "${BLUE}================================================================${NC}"
+}
+
+INSTALL_LOCK_HELD=false
+acquire_install_lock_once() {
+    if [ "$INSTALL_LOCK_HELD" = true ]; then
+        return 0
+    fi
+    acquire_install_lock || return 1
+    INSTALL_LOCK_HELD=true
 }
 
 # 交互式管理菜单
@@ -1936,11 +2067,15 @@ interactive_menu() {
         case "$choice" in
             1)
                 echo_info "进入安装流程..."
+                acquire_install_lock_once || break
+                detect_existing_installation_paths || break
                 run_install_flow
                 break
                 ;;
             2)
                 echo_info "进入更新流程..."
+                acquire_install_lock_once || break
+                detect_existing_installation_paths || break
                 check_architecture
                 install_dependencies
                 get_latest_version
@@ -1949,6 +2084,8 @@ interactive_menu() {
                 ;;
             3)
                 echo_info "进入覆盖/修复安装流程..."
+                acquire_install_lock_once || break
+                detect_existing_installation_paths || break
                 check_architecture
                 install_dependencies
                 get_latest_version
@@ -1957,6 +2094,8 @@ interactive_menu() {
                 ;;
             4)
                 echo_info "进入卸载流程..."
+                acquire_install_lock_once || break
+                detect_existing_installation_paths || break
                 uninstall_service
                 break
                 ;;

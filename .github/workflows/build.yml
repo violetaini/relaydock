@@ -338,6 +338,12 @@ jobs:
             deploy/wireguard-probe-egress.conf.example \
             release-bundle/arcway-wireguard-probe-egress.conf.example
 
+      - name: Add installer scripts
+        run: |
+          install -m 0755 install.sh release-bundle/install.sh
+          install -m 0755 quick-install.sh release-bundle/quick-install.sh
+          bash -n release-bundle/install.sh release-bundle/quick-install.sh
+
       - name: Verify provenance and prepare checksums
         run: |
           scripts/verify-release-bundle.sh \
@@ -456,4 +462,6 @@ jobs:
             release/relaydock-speedtester-*
             release/relaydock-web.tar.gz
             release/relaydock-release-manifest.json
+            release/install.sh
+            release/quick-install.sh
             release/checksums.txt

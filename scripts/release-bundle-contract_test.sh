@@ -79,6 +79,8 @@ install -m 0644 \
 install -m 0644 \
   "$PROJECT_ROOT/deploy/wireguard-probe-egress.conf.example" \
   "$BUNDLE_DIR/arcway-wireguard-probe-egress.conf.example"
+install -m 0755 "$PROJECT_ROOT/install.sh" "$BUNDLE_DIR/install.sh"
+install -m 0755 "$PROJECT_ROOT/quick-install.sh" "$BUNDLE_DIR/quick-install.sh"
 
 cat >"$FAKE_BIN_DIR/go" <<'EOF'
 #!/usr/bin/env bash
@@ -143,6 +145,8 @@ grep -Fq 'relaydock-agent-linux-amd64' "$BUNDLE_DIR/checksums.txt"
 grep -Fq 'relaydock-agent-linux-arm64' "$BUNDLE_DIR/checksums.txt"
 grep -Fq 'relaydock-web.tar.gz' "$BUNDLE_DIR/checksums.txt"
 grep -Fq 'relaydock-release-manifest.json' "$BUNDLE_DIR/checksums.txt"
+grep -Fq 'install.sh' "$BUNDLE_DIR/checksums.txt"
+grep -Fq 'quick-install.sh' "$BUNDLE_DIR/checksums.txt"
 
 node - "$BUNDLE_DIR/relaydock-release-manifest.json" <<'NODE'
 const fs = require("fs");
