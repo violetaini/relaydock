@@ -118,6 +118,17 @@ func (q tunnelTemplateRequest) model(actor string) storage.TunnelTemplate {
 }
 
 func writeForwardingError(w http.ResponseWriter, err error) {
+	writeForwardingErrorWithMode(w, err, false)
+}
+
+func writeAdminForwardingError(w http.ResponseWriter, r *http.Request, err error) {
+	if err != nil {
+		log.Printf("[Forwarding] %s %s failed: %v", r.Method, r.URL.Path, err)
+	}
+	writeForwardingErrorWithMode(w, err, true)
+}
+
+func writeForwardingErrorWithMode(w http.ResponseWriter, err error, includeDetail bool) {
 	status, message := http.StatusInternalServerError, "forwarding operation failed"
 	switch {
 	case errors.Is(err, storage.ErrForwardingInvalid):
@@ -134,6 +145,14 @@ func writeForwardingError(w http.ResponseWriter, err error) {
 		status, message = http.StatusForbidden, err.Error()
 	case errors.Is(err, ErrForwardTunnelCapability):
 		status, message = http.StatusUnprocessableEntity, err.Error()
+	default:
+		if err != nil {
+			if !includeDetail {
+				log.Printf("[Forwarding] internal error: %v", err)
+			} else {
+				message = fmt.Sprintf("forwarding operation failed: %v", err)
+			}
+		}
 	}
 	writeJSON(w, status, map[string]any{"success": false, "error": message})
 }
@@ -211,17 +230,17 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplate(w http.ResponseWriter, r *
 		}
 		ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), req.ServerIDs)
 		if err != nil {
-			writeForwardingError(w, err)
+			writeAdminForwardingError(w, r, err)
 			return
 		}
 		defer release()
 		if err := h.probeTunnelServerCapabilities(ctx, req.ServerIDs); err != nil {
-			writeForwardingError(w, err)
+			writeAdminForwardingError(w, r, err)
 			return
 		}
 		item, err := h.repo.UpdateTunnelTemplate(ctx, id, req.model(managedActor(r)), req.Version, managedActor(r))
 		if err != nil {
-			writeForwardingError(w, err)
+			writeAdminForwardingError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "tunnel": item})

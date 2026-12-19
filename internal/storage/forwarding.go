@@ -487,21 +487,23 @@ func (r *TrafficRepository) migrateForwardingChecks() error {
 	if err := conn.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='user_forward_rules'`).Scan(&forwardSQL); err != nil {
 		return fmt.Errorf("inspect user_forward_rules: %w", err)
 	}
-	templateSQL = strings.ToLower(templateSQL)
-	grantSQL = strings.ToLower(grantSQL)
-	forwardSQL = strings.ToLower(forwardSQL)
-	needsTemplateRebuild := !strings.Contains(templateSQL, ForwardNetworkTCPUDP) ||
-		strings.Contains(templateSQL, "between 39000 and 40000") || !strings.Contains(templateSQL, "'upload'") ||
-		strings.Contains(templateSQL, "allow_custom_public_target = 0") ||
-		strings.Contains(templateSQL, "between 1024 and 65535")
-	needsGrantRebuild := !strings.Contains(grantSQL, "'upload'") ||
-		!strings.Contains(grantSQL, "billing_mode_override text not null") ||
-		strings.Contains(grantSQL, "allow_custom_public_target = 0")
-	hasRequestedEntryPort := strings.Contains(forwardSQL, "requested_entry_port")
-	needsForwardRebuild := !strings.Contains(forwardSQL, ForwardNetworkTCPUDP) ||
-		!hasRequestedEntryPort || !strings.Contains(forwardSQL, "'upload'") ||
-		!strings.Contains(forwardSQL, "'custom'") ||
-		strings.Contains(forwardSQL, "between 1024 and 65535")
+	normTemplateSQL := strings.Join(strings.Fields(strings.ToLower(templateSQL)), " ")
+	normGrantSQL := strings.Join(strings.Fields(strings.ToLower(grantSQL)), " ")
+	normForwardSQL := strings.Join(strings.Fields(strings.ToLower(forwardSQL)), " ")
+	needsTemplateRebuild := !strings.Contains(normTemplateSQL, ForwardNetworkTCPUDP) ||
+		strings.Contains(normTemplateSQL, "between 39000 and 40000") || !strings.Contains(normTemplateSQL, "'upload'") ||
+		strings.Contains(normTemplateSQL, "allow_custom_public_target = 0") ||
+		!strings.Contains(normTemplateSQL, "check(port_range_start between 1 and 65535)") ||
+		!strings.Contains(normTemplateSQL, "check(port_range_end between 1 and 65535)")
+	needsGrantRebuild := !strings.Contains(normGrantSQL, "'upload'") ||
+		!strings.Contains(normGrantSQL, "billing_mode_override text not null") ||
+		strings.Contains(normGrantSQL, "allow_custom_public_target = 0")
+	hasRequestedEntryPort := strings.Contains(normForwardSQL, "requested_entry_port")
+	needsForwardRebuild := !strings.Contains(normForwardSQL, ForwardNetworkTCPUDP) ||
+		!hasRequestedEntryPort || !strings.Contains(normForwardSQL, "'upload'") ||
+		!strings.Contains(normForwardSQL, "'custom'") ||
+		!strings.Contains(normForwardSQL, "between 1 and 65535)") ||
+		strings.Contains(normForwardSQL, "1024 and 65535")
 
 	if needsTemplateRebuild {
 		if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS tunnel_templates_forwarding_new;
@@ -1056,7 +1058,7 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE tunnel_templates SET name=?,description=?,state=?,network=?,billing_mode=?,traffic_multiplier_milli=?,max_total_forwards=?,port_range_start=?,port_range_end=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?`, in.Name, in.Description, in.State, in.Network, in.BillingMode, in.TrafficMultiplierMilli, in.MaxTotalForwards, in.PortRangeStart, in.PortRangeEnd, current.ID, expectedVersion)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("update tunnel template: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n != 1 {
@@ -1086,10 +1088,10 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 		}
 	}
 	if err := insertForwardAudit(ctx, tx, actor, "update", "tunnel_template", current.ID, "", ""); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("audit tunnel template update: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("commit tunnel template update: %w", err)
 	}
 	return r.GetTunnelTemplate(ctx, publicID)
 }
@@ -1770,7 +1772,7 @@ func validateTunnelPortRangeForExistingForwardsTx(ctx context.Context, tx *sql.T
 		ORDER BY f.id, h.position
 	`, tunnelID, start, end, start, end, start, end)
 	if err != nil {
-		return err
+		return fmt.Errorf("check existing forward ports: %w", err)
 	}
 	defer rows.Close()
 
