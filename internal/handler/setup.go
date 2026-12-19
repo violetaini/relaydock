@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/logger"
+	"github.com/violetaini/relaydock/internal/runtimepaths"
 	"github.com/violetaini/relaydock/internal/storage"
 	"github.com/violetaini/relaydock/templates"
 )
@@ -28,16 +31,47 @@ import (
 var setupMu sync.Mutex
 
 type setupStatusResponse struct {
-	NeedsSetup bool `json:"needs_setup"`
+	NeedsSetup         bool `json:"needs_setup"`
+	SetupTokenRequired bool `json:"setup_token_required"`
+}
+
+// setupToken returns the one-time initialization token when one is
+// configured (env RELAYDOCK_SETUP_TOKEN/ARCWAY_SETUP_TOKEN, or the
+// setup-token file the installer drops in the data directory). Fresh
+// installs are reachable on the public HTTP port before the first admin
+// exists; the token closes that claim window (install audit H3). When no
+// token is configured (existing installs, Docker without installer),
+// setup keeps the previous behavior.
+func setupToken() (string, bool) {
+	if token := strings.TrimSpace(envcompat.Get("SETUP_TOKEN")); token != "" {
+		return token, true
+	}
+	dataDirectory, err := runtimepaths.DataDirectory()
+	if err != nil {
+		return "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDirectory, "setup-token"))
+	if err != nil {
+		return "", false
+	}
+	token := strings.TrimSpace(string(raw))
+	return token, token != ""
+}
+
+func consumeSetupToken() {
+	if dataDirectory, err := runtimepaths.DataDirectory(); err == nil {
+		_ = os.Remove(filepath.Join(dataDirectory, "setup-token"))
+	}
 }
 
 type setupRequest struct {
-	Username  string `json:"username"`
-	Password  string `json:"password"`
-	Nickname  string `json:"nickname"`
-	Email     string `json:"email"`
-	AvatarURL string `json:"avatar_url"`
-	Domain    string `json:"domain"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	Nickname   string `json:"nickname"`
+	Email      string `json:"email"`
+	AvatarURL  string `json:"avatar_url"`
+	Domain     string `json:"domain"`
+	SetupToken string `json:"setup_token"`
 }
 
 type setupResponse struct {
@@ -93,7 +127,8 @@ func NewSetupStatusHandler(repo *storage.TrafficRepository) http.Handler {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(setupStatusResponse{NeedsSetup: needsSetup})
+		_, tokenRequired := setupToken()
+		_ = json.NewEncoder(w).Encode(setupStatusResponse{NeedsSetup: needsSetup, SetupTokenRequired: needsSetup && tokenRequired})
 	})
 }
 
@@ -139,6 +174,18 @@ func NewInitialSetupHandler(repo *storage.TrafficRepository) http.Handler {
 			logger.Error("[初始化] 解析请求体失败", "error", err)
 			writeError(w, http.StatusBadRequest, err)
 			return
+		}
+
+		if expectedToken, required := setupToken(); required {
+			provided := strings.TrimSpace(payload.SetupToken)
+			if provided == "" {
+				provided = strings.TrimSpace(r.Header.Get("X-RelayDock-Setup-Token"))
+			}
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) != 1 {
+				logger.Warn("[初始化] 初始化令牌不正确，拒绝创建管理员", "remote_addr", r.RemoteAddr)
+				writeError(w, http.StatusForbidden, errors.New("初始化令牌不正确，请查看安装脚本输出或数据目录 setup-token 文件"))
+				return
+			}
 		}
 
 		username := strings.TrimSpace(payload.Username)
@@ -203,6 +250,7 @@ func NewInitialSetupHandler(repo *storage.TrafficRepository) http.Handler {
 			})
 		}
 
+		consumeSetupToken()
 		logger.Info("[初始化] 管理员用户创建成功",
 			"username", username,
 			"nickname", nickname,

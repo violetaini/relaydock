@@ -1211,9 +1211,14 @@ Environment="RELAYDOCK_SYSTEMD_UNIT=$SERVICE_NAME"
 Environment="RELAYDOCK_GUARD_ASSET_DIR=$GUARD_ASSET_DIR"
 Environment="RELAYDOCK_PANEL_IPS=$PANEL_SOURCE_IPS"
 
-# 安全选项
+# 安全选项 (面板需要写 nginx/xray/systemd 路径，不启用 ProtectSystem)
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
@@ -1410,6 +1415,28 @@ install_cli_shortcut() {
     fi
 }
 
+# 首次安装生成一次性初始化令牌 (审计 H3)：面板在创建首位管理员前
+# 可被公网访问，初始化接口要求该令牌，创建成功后后端自动删除。
+# 已有数据库 (覆盖安装/更新) 不生成，避免锁死存量用户。
+ensure_setup_token() {
+    if [ -f "$DATA_DIR/relaydock.db" ] || [ -f "$DATA_DIR/arcway.db" ]; then
+        return 0
+    fi
+    if [ -s "$DATA_DIR/setup-token" ]; then
+        return 0
+    fi
+    local token=""
+    if [ -r /dev/urandom ]; then
+        token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    if [ -z "$token" ]; then
+        echo_warn "无法生成初始化令牌，首次初始化将不校验令牌"
+        return 0
+    fi
+    ( umask 077 && printf '%s\n' "$token" > "$DATA_DIR/setup-token" )
+    chmod 600 "$DATA_DIR/setup-token" 2>/dev/null || true
+}
+
 # 显示状态
 show_status() {
     local configured_port
@@ -1439,6 +1466,10 @@ show_status() {
     echo -e "     请务必登录云服务商控制台，在【安全组 / 网络入方向规则】中放行 TCP 端口 ${BOLD}${configured_port}${NC}！"
     echo -e "----------------------------------------------------------------"
     echo ""
+    if [ -s "$DATA_DIR/setup-token" ]; then
+        echo -e "  🔑 ${BOLD}初始化令牌:${NC} $(cat "$DATA_DIR/setup-token")"
+        echo -e "     首次创建管理员时需要填写该令牌，创建成功后自动失效。"
+    fi
     echo -e "  💡 首次访问请打开浏览器访问上方地址完成管理员初始化设置。"
     echo ""
 }
@@ -1705,6 +1736,7 @@ run_install_flow() {
     snapshot_database_after_stop
     install_binary
     create_directories
+    ensure_setup_token
     create_systemd_service
     install_wireguard_probe_assets
 
