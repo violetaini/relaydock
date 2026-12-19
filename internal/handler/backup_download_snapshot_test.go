@@ -79,7 +79,7 @@ func TestBackupDownloadUsesSingleStandaloneDatabaseSnapshot(t *testing.T) {
 		if name == "data/keep.txt" {
 			preserved = true
 		}
-		if name != "data/arcway.db" {
+		if name != "data/relaydock.db" {
 			continue
 		}
 		databaseEntries++

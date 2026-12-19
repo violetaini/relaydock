@@ -27,3 +27,30 @@ func DataDirectory() (string, error) {
 	}
 	return filepath.Join(workingDirectory, "data"), nil
 }
+
+// DatabasePath resolves the SQLite database inside dataDirectory with
+// rename-phase-3 dual detection: an existing relaydock.db wins, an
+// existing legacy arcway.db keeps being used (no forced migration of
+// live installs), and a fresh directory gets relaydock.db.
+func DatabasePath(dataDirectory string) string {
+	if _, err := os.Stat(filepath.Join(dataDirectory, "relaydock.db")); err == nil {
+		return filepath.Join(dataDirectory, "relaydock.db")
+	}
+	if _, err := os.Stat(filepath.Join(dataDirectory, "arcway.db")); err == nil {
+		return filepath.Join(dataDirectory, "arcway.db")
+	}
+	return filepath.Join(dataDirectory, "relaydock.db")
+}
+
+// MasterKeyPath is DatabasePath's counterpart for the master identity key.
+// The key content is never rewritten; only the filename differs for fresh
+// installs.
+func MasterKeyPath(dataDirectory string) string {
+	if _, err := os.Stat(filepath.Join(dataDirectory, "relaydock_master.key")); err == nil {
+		return filepath.Join(dataDirectory, "relaydock_master.key")
+	}
+	if _, err := os.Stat(filepath.Join(dataDirectory, "arcway_master.key")); err == nil {
+		return filepath.Join(dataDirectory, "arcway_master.key")
+	}
+	return filepath.Join(dataDirectory, "relaydock_master.key")
+}

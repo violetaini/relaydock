@@ -26,13 +26,27 @@ GITHUB_REPO="violetaini/relaydock"
 VERSION=""  # 将自动获取最新版本
 BINARY_NAME=""  # 将根据架构自动设置
 INSTALL_DIR="${ARCWAY_INSTALL_DIR:-/usr/local/bin}"
-SERVICE_NAME="arcway"
-DATA_DIR="${ARCWAY_DATA_DIR:-/etc/arcway}"
+# Rename phase 3: fresh installs default to RelayDock names; existing
+# legacy layouts are detected and kept (no forced migration).
+SERVICE_NAME="relaydock"
+if [ -n "${ARCWAY_DATA_DIR:-}" ]; then
+    DATA_DIR="$ARCWAY_DATA_DIR"
+elif [ -d /etc/arcway ] && [ ! -d /etc/relaydock ]; then
+    DATA_DIR="/etc/arcway"
+else
+    DATA_DIR="/etc/relaydock"
+fi
 CONFIG_DIR="${ARCWAY_CONFIG_DIR:-$DATA_DIR}"
-GUARD_ASSET_DIR="${ARCWAY_GUARD_ASSET_DIR:-/usr/local/lib/arcway/guard-assets}"
+if [ -n "${ARCWAY_GUARD_ASSET_DIR:-}" ]; then
+    GUARD_ASSET_DIR="$ARCWAY_GUARD_ASSET_DIR"
+elif [ -d /usr/local/lib/arcway/guard-assets ] && [ ! -d /usr/local/lib/relaydock/guard-assets ]; then
+    GUARD_ASSET_DIR="/usr/local/lib/arcway/guard-assets"
+else
+    GUARD_ASSET_DIR="/usr/local/lib/relaydock/guard-assets"
+fi
 SYSTEMD_UNIT_DIR="${ARCWAY_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 SERVICE_FILE="$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service"
-INSTALL_LOCK_FILE="${ARCWAY_INSTALL_LOCK_FILE:-/run/arcway-install.lock}"
+INSTALL_LOCK_FILE="${ARCWAY_INSTALL_LOCK_FILE:-/run/relaydock-install.lock}"
 PANEL_SOURCE_IPS="${ARCWAY_PANEL_IPS:-}"
 DATABASE_PATH="${ARCWAY_DATABASE_PATH:-}"
 WIREGUARD_SERVICE_NAME="arcway-wireguard-probe-egress"
@@ -195,7 +209,7 @@ detect_existing_installation_paths() {
         SERVICE_NAME="arcway"
         SERVICE_FILE="$SYSTEMD_UNIT_DIR/arcway.service"
     else
-        SERVICE_NAME="${ARCWAY_SERVICE_NAME:-arcway}"
+        SERVICE_NAME="${ARCWAY_SERVICE_NAME:-relaydock}"
         SERVICE_FILE="$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service"
     fi
 
@@ -215,8 +229,8 @@ detect_existing_installation_paths() {
     existing_exec=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*$/\1/p' "$SERVICE_FILE" | head -n 1)
     existing_working_dir=$(sed -n 's/^WorkingDirectory=\([^[:space:]]*\).*$/\1/p' "$SERVICE_FILE" | head -n 1)
     existing_database=$(sed -n 's/^Environment="DATABASE_PATH=\(.*\)"$/\1/p' "$SERVICE_FILE" | head -n 1)
-    existing_guard_dir=$(sed -n 's/^Environment="ARCWAY_GUARD_ASSET_DIR=\(.*\)"$/\1/p' "$SERVICE_FILE" | head -n 1)
-    existing_data_dir=$(sed -n 's/^Environment="ARCWAY_DATA_DIR=\(.*\)"$/\1/p' "$SERVICE_FILE" | head -n 1)
+    existing_guard_dir=$(sed -n 's/^Environment="\(RELAYDOCK\|ARCWAY\)_GUARD_ASSET_DIR=\(.*\)"$/\2/p' "$SERVICE_FILE" | head -n 1)
+    existing_data_dir=$(sed -n 's/^Environment="\(RELAYDOCK\|ARCWAY\)_DATA_DIR=\(.*\)"$/\2/p' "$SERVICE_FILE" | head -n 1)
     existing_env_file=$(sed -n 's/^EnvironmentFile=-\{0,1\}\([^[:space:]]*\).*$/\1/p' "$SERVICE_FILE" | head -n 1)
 
     if [ -n "$existing_env_file" ] && [ -f "$existing_env_file" ]; then
@@ -224,10 +238,10 @@ detect_existing_installation_paths() {
             existing_database=$(sed -n 's/^DATABASE_PATH=\(.*\)$/\1/p' "$existing_env_file" | head -n 1)
         fi
         if [ -z "$existing_guard_dir" ]; then
-            existing_guard_dir=$(sed -n 's/^ARCWAY_GUARD_ASSET_DIR=\(.*\)$/\1/p' "$existing_env_file" | head -n 1)
+            existing_guard_dir=$(sed -n 's/^\(RELAYDOCK\|ARCWAY\)_GUARD_ASSET_DIR=\(.*\)$/\2/p' "$existing_env_file" | head -n 1)
         fi
         if [ -z "$existing_data_dir" ]; then
-            existing_data_dir=$(sed -n 's/^ARCWAY_DATA_DIR=\(.*\)$/\1/p' "$existing_env_file" | head -n 1)
+            existing_data_dir=$(sed -n 's/^\(RELAYDOCK\|ARCWAY\)_DATA_DIR=\(.*\)$/\2/p' "$existing_env_file" | head -n 1)
         fi
     fi
 
@@ -361,11 +375,11 @@ check_architecture() {
 
     case "$ARCH" in
         x86_64|amd64)
-            BINARY_NAME="arcway-linux-amd64"
+            BINARY_NAME="relaydock-linux-amd64"
             echo_info "使用 AMD64 版本"
             ;;
         aarch64|arm64)
-            BINARY_NAME="arcway-linux-arm64"
+            BINARY_NAME="relaydock-linux-arm64"
             echo_info "使用 ARM64 版本"
             ;;
         *)
@@ -915,10 +929,13 @@ resolve_database_path() {
     service_database=${service_database#\"}
     service_database=${service_database%\"}
 
-    # Prefer an existing Arcway database over an unused service override.
+    # Prefer an existing database (either name) over an unused override.
     for candidate in \
+        "${service_working_dir:+$service_working_dir/data/relaydock.db}" \
         "${service_working_dir:+$service_working_dir/data/arcway.db}" \
+        "$DATA_DIR/relaydock.db" \
         "$DATA_DIR/arcway.db" \
+        "$DATA_DIR/data/relaydock.db" \
         "$DATA_DIR/data/arcway.db" \
         "$service_database"; do
         if [ -n "$candidate" ] && database_has_state "$candidate"; then
@@ -928,11 +945,11 @@ resolve_database_path() {
     done
 
     if [ -n "$service_working_dir" ]; then
-        DATABASE_PATH="$service_working_dir/data/arcway.db"
+        DATABASE_PATH="$service_working_dir/data/relaydock.db"
     elif [ -n "$service_database" ]; then
         DATABASE_PATH=$service_database
     else
-        DATABASE_PATH="$DATA_DIR/data/arcway.db"
+        DATABASE_PATH="$DATA_DIR/data/relaydock.db"
     fi
 }
 
@@ -1188,11 +1205,11 @@ SyslogIdentifier=$SERVICE_NAME
 
 # 环境变量
 Environment="PORT=$PORT_INPUT"
-Environment="DATABASE_PATH=$DATA_DIR/data/arcway.db"
+Environment="DATABASE_PATH=${DATABASE_PATH:-$DATA_DIR/data/relaydock.db}"
 Environment="LOG_LEVEL=info"
-Environment="ARCWAY_SYSTEMD_UNIT=$SERVICE_NAME"
-Environment="ARCWAY_GUARD_ASSET_DIR=$GUARD_ASSET_DIR"
-Environment="ARCWAY_PANEL_IPS=$PANEL_SOURCE_IPS"
+Environment="RELAYDOCK_SYSTEMD_UNIT=$SERVICE_NAME"
+Environment="RELAYDOCK_GUARD_ASSET_DIR=$GUARD_ASSET_DIR"
+Environment="RELAYDOCK_PANEL_IPS=$PANEL_SOURCE_IPS"
 
 # 安全选项
 NoNewPrivileges=true
@@ -1844,7 +1861,7 @@ reset_admin_password() {
 
     echo_info "正在定位数据库文件: $DATABASE_PATH"
     if [ ! -f "$DATABASE_PATH" ]; then
-        for cand in /opt/relaydock/data/arcway.db "$DATA_DIR/data/arcway.db" "$DATA_DIR/arcway.db"; do
+        for cand in /opt/relaydock/data/relaydock.db /opt/relaydock/data/arcway.db "$DATA_DIR/data/relaydock.db" "$DATA_DIR/data/arcway.db" "$DATA_DIR/relaydock.db" "$DATA_DIR/arcway.db"; do
             if [ -f "$cand" ]; then
                 DATABASE_PATH="$cand"
                 break

@@ -99,7 +99,7 @@ func NewBackupDownloadHandler(repo *storage.TrafficRepository) http.Handler {
 			writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("打包 data 失败: %w", err))
 			return
 		}
-		if err := addFileToZip(zipWriter, snapshotPath, "data/arcway.db"); err != nil {
+		if err := addFileToZip(zipWriter, snapshotPath, "data/relaydock.db"); err != nil {
 			_ = zipWriter.Close()
 			writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("打包数据库快照失败: %w", err))
 			return
@@ -391,7 +391,8 @@ func shouldSkipLiveDatabaseFile(relativePath string) bool {
 		return false
 	}
 	switch strings.ToLower(relativePath) {
-	case "arcway.db", "arcway.db-wal", "arcway.db-shm", "arcway.db-journal",
+	case "relaydock.db", "relaydock.db-wal", "relaydock.db-shm", "relaydock.db-journal",
+		"arcway.db", "arcway.db-wal", "arcway.db-shm", "arcway.db-journal",
 		"traffic.db", "traffic.db-wal", "traffic.db-shm", "traffic.db-journal":
 		return true
 	default:
@@ -506,13 +507,13 @@ func validateBackupArchive(reader *zip.Reader) ([]validatedBackupEntry, map[stri
 			return nil, nil, fmt.Errorf("备份解压总量超过 %dMB 限制", maxBackupExpandedBytes>>20)
 		}
 		roots[parts[0]] = struct{}{}
-		if cleanName == "data/arcway.db" && !file.FileInfo().IsDir() {
+		if (cleanName == "data/relaydock.db" || cleanName == "data/arcway.db") && !file.FileInfo().IsDir() {
 			hasDatabase = true
 		}
 		entries = append(entries, validatedBackupEntry{file: file, name: cleanName})
 	}
 	if !hasDatabase {
-		return nil, nil, errors.New("备份文件格式无效：缺少 data/arcway.db")
+		return nil, nil, errors.New("备份文件格式无效：缺少 data/relaydock.db")
 	}
 	// A system backup is a complete snapshot of both managed roots. Older
 	// archives may omit an empty subscribes directory, which must still restore

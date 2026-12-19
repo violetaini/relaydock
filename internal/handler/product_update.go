@@ -19,7 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/productrelease"
+	"github.com/violetaini/relaydock/internal/runtimepaths"
 	"github.com/violetaini/relaydock/internal/util"
 	"github.com/violetaini/relaydock/internal/version"
 )
@@ -31,7 +33,7 @@ const (
 	productUpdateWebHealthPath   = "/relaydock-release.json"
 	productUpdateLockTimeout     = 30 * time.Second
 	productUpdateStateDirEnv     = "ARCWAY_UPDATE_STATE_DIR"
-	productUpdateSystemdUnitEnv  = "ARCWAY_SYSTEMD_UNIT"
+	productUpdateSystemdUnitEnv  = "SYSTEMD_UNIT" // envcompat suffix
 	productUpdateHealthURLEnv    = "ARCWAY_UPDATE_HEALTH_URL"
 	productUpdateWebHealthURLEnv = "ARCWAY_UPDATE_WEB_HEALTH_URL"
 	productUpdateHelperFlag      = "relaydock-update-helper"
@@ -236,7 +238,7 @@ func newProductUpdateID() (string, error) {
 }
 
 func defaultSystemdUnit() string {
-	if unit := strings.TrimSpace(os.Getenv(productUpdateSystemdUnitEnv)); unit != "" {
+	if unit := strings.TrimSpace(envcompat.Get(productUpdateSystemdUnitEnv)); unit != "" {
 		return unit
 	}
 	if unit := detectSystemdUnitFromCgroup("/proc/self/cgroup"); unit != "" {
@@ -902,12 +904,12 @@ func productDatabasePath(dataDirectory string) (string, error) {
 	if !filepath.IsAbs(dataDirectory) {
 		return "", errors.New("产品更新数据目录必须是绝对路径")
 	}
-	return filepath.Join(filepath.Clean(dataDirectory), "arcway.db"), nil
+	return runtimepaths.DatabasePath(filepath.Clean(dataDirectory)), nil
 }
 
 func productDatabasePathForJob(job productUpdateJob) (string, error) {
 	// DatabasePath was persisted by an early transaction format. Ignore it on
-	// recovery: the main process always opens <data-directory>/arcway.db.
+	// recovery: the main process opens the dual-detected database in the data directory.
 	return productDatabasePath(job.DataDirectory)
 }
 

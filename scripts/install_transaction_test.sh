@@ -92,7 +92,7 @@ case "$asset" in
 esac
 if [ "$asset" = "checksums.txt" ]; then
     for name in \
-        arcway-linux-amd64 \
+        relaydock-linux-amd64 \
         arcway-expiry-guard-linux-amd64 \
         arcway-expiry-guard-linux-arm64 \
         arcway-wireguard-probe-egress \
@@ -532,7 +532,7 @@ PATH="$MOCK_BIN:/usr/bin:/bin" \
     ARCWAY_INSTALL_LOCK_FILE="$SUCCESS_ROOT/install.lock" \
     PORT=19090 \
     bash "$INSTALL_SCRIPT" reinstall >"$SUCCESS_ROOT/output.log" 2>&1
-grep -q '^new-arcway-linux-amd64$' "$SUCCESS_ROOT/bin/arcway" || fail "successful reinstall did not replace binary"
+grep -q '^new-relaydock-linux-amd64$' "$SUCCESS_ROOT/bin/arcway" || fail "successful reinstall did not replace binary"
 grep -q '^old-binary$' "$SUCCESS_ROOT/bin/arcway.bak" || fail "successful reinstall did not atomically retain prior binary"
 grep -q '^new-arcway-expiry-guard-linux-amd64$' "$SUCCESS_ROOT/lib/guard-assets/arcway-expiry-guard-linux-amd64" || fail "successful reinstall did not replace amd64 guard"
 grep -q '^new-arcway-expiry-guard-linux-arm64$' "$SUCCESS_ROOT/lib/guard-assets/arcway-expiry-guard-linux-arm64" || fail "successful reinstall did not replace arm64 guard"

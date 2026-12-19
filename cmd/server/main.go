@@ -208,7 +208,7 @@ func main() {
 		log.Printf("Loaded configuration from %s", *configPath)
 	}
 
-	repo, err := storage.NewTrafficRepository(filepath.Join(dataDirectory, "arcway.db"))
+	repo, err := storage.NewTrafficRepository(runtimepaths.DatabasePath(dataDirectory))
 	if err != nil {
 		logger.Error("流量数据库初始化失败", "error", err)
 		os.Exit(1)
@@ -217,7 +217,7 @@ func main() {
 
 	addr := getAddr(config, repo)
 
-	masterIdentity, err := securechan.LoadOrGenerate(filepath.Join(dataDirectory, "arcway_master.key"))
+	masterIdentity, err := securechan.LoadOrGenerate(runtimepaths.MasterKeyPath(dataDirectory))
 	if err != nil {
 		logger.Error("加密密钥初始化失败", "error", err)
 		os.Exit(1)

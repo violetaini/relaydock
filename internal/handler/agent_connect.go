@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/violetaini/relaydock/internal/child"
+	"github.com/violetaini/relaydock/internal/envcompat"
 	"github.com/violetaini/relaydock/internal/storage"
 	"github.com/violetaini/relaydock/internal/version"
 )
@@ -499,7 +500,7 @@ func (h *XrayServerHandler) masterPublicKeyBase64() string {
 	return ""
 }
 
-const panelSourceIPsEnv = "ARCWAY_PANEL_IPS"
+const panelSourceIPsEnv = "PANEL_IPS" // envcompat suffix; RELAYDOCK_/ARCWAY_ both accepted
 
 func normalizePanelSourceIPs(raw string) ([]string, error) {
 	fields := strings.FieldsFunc(raw, func(r rune) bool {
@@ -534,7 +535,7 @@ func normalizePanelSourceIPs(raw string) ([]string, error) {
 // the panel connects to their management ports. NAT deployments must set the
 // environment variable explicitly; direct public hosts can be detected safely.
 func configuredPanelSourceIPs() ([]string, error) {
-	if configured := strings.TrimSpace(os.Getenv(panelSourceIPsEnv)); configured != "" {
+	if configured := strings.TrimSpace(envcompat.Get(panelSourceIPsEnv)); configured != "" {
 		addresses, err := normalizePanelSourceIPs(configured)
 		if err != nil {
 			return nil, err
@@ -568,7 +569,7 @@ func configuredPanelSourceIPs() ([]string, error) {
 		return nil, err
 	}
 	if len(detected) == 0 {
-		return nil, fmt.Errorf("no public panel address detected; set %s to the panel egress IPs", panelSourceIPsEnv)
+		return nil, fmt.Errorf("no public panel address detected; set RELAYDOCK_%s to the panel egress IPs", panelSourceIPsEnv)
 	}
 	return detected, nil
 }

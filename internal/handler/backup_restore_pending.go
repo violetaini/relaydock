@@ -346,11 +346,16 @@ func validatePendingRestoreTree(directory string, manifest pendingRestoreManifes
 			return err
 		}
 	}
-	databaseInfo, err := os.Lstat(filepath.Join(directory, "data", "arcway.db"))
+	databasePath := filepath.Join(directory, "data", "relaydock.db")
+	databaseInfo, err := os.Lstat(databasePath)
 	if err != nil || !databaseInfo.Mode().IsRegular() {
-		return errors.New("pending restore is missing a regular data/arcway.db")
+		databasePath = filepath.Join(directory, "data", "arcway.db")
+		databaseInfo, err = os.Lstat(databasePath)
 	}
-	return validateRestoredSQLite(filepath.Join(directory, "data", "arcway.db"))
+	if err != nil || !databaseInfo.Mode().IsRegular() {
+		return errors.New("pending restore is missing a regular data/relaydock.db")
+	}
+	return validateRestoredSQLite(databasePath)
 }
 
 // validateRestoredSQLite opens the staged database read-only and verifies its
