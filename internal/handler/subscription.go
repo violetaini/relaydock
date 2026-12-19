@@ -891,7 +891,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if containsProviders {
-			// A Provider definition can carry an Arcway bearer copied from another
+			// A Provider definition can carry an RelayDock bearer copied from another
 			// response. That durable capability is not scoped to this assignment,
 			// so it would survive revocation if handed to a grantee.
 			logger.Info("[Subscription] 跨所有者订阅包含 Provider 定义，拒绝返回", "filename", filename)

@@ -72,8 +72,8 @@ func TestCreateManagedNodeRejectsWireGuardSubscriptionTransaction(t *testing.T) 
 func TestManagedNodeResponseRecorderAndCopyHTTPResponse(t *testing.T) {
 	source := &managedNodeResponseRecorder{header: make(http.Header)}
 	source.Header().Add("Content-Type", "application/json")
-	source.Header().Add("X-Arcway-Test", "first")
-	source.Header().Add("X-Arcway-Test", "second")
+	source.Header().Add("X-RelayDock-Test", "first")
+	source.Header().Add("X-RelayDock-Test", "second")
 	source.WriteHeader(http.StatusBadGateway)
 	if _, err := source.Write([]byte(`{"error":"remote rejected request"}`)); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -93,7 +93,7 @@ func TestManagedNodeResponseRecorderAndCopyHTTPResponse(t *testing.T) {
 	if got := destination.Body.String(); got != `{"error":"remote rejected request"}` {
 		t.Fatalf("copied body = %q", got)
 	}
-	if got := response.Header.Values("X-Arcway-Test"); len(got) != 2 || got[0] != "first" || got[1] != "second" {
+	if got := response.Header.Values("X-RelayDock-Test"); len(got) != 2 || got[0] != "first" || got[1] != "second" {
 		t.Fatalf("copied multi-value header = %v", got)
 	}
 }

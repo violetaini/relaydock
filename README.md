@@ -13,7 +13,7 @@
 [功能](#核心功能) · [快速安装](#快速安装) · [更新](#更新已安装的-relaydock) · [Docker](#docker) · [源码构建](#源码构建) · [项目状态与进展](docs/project-status.md) · [前端项目](https://github.com/violetaini/relaydock-frontend)
 </div>
 
-RelayDock 面向合租节点和小型代理服务运营场景。管理员集中接入服务器、授权用户可使用的服务器与有效期；用户在授权范围内自助创建节点，面板统一处理订阅、流量、限速和生命周期。
+RelayDock（旧名 Arcway）面向合租节点和小型代理服务运营场景。二进制、systemd 服务、数据目录 `/etc/arcway/` 与 `ARCWAY_*` 环境变量仍保留旧名以兼容存量部署，正在分期迁移到 RelayDock 命名；新部署看到这些旧名属正常现象。管理员集中接入服务器、授权用户可使用的服务器与有效期；用户在授权范围内自助创建节点，面板统一处理订阅、流量、限速和生命周期。
 
 > [!WARNING]
 > ### ⚠️ 免责声明 (Disclaimer)

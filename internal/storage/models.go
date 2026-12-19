@@ -952,7 +952,7 @@ type RemoteServer struct {
 	Use443                bool       `json:"use_443"`                       // 是否使用443端口与nginx+xray隧道
 	StealSelf             bool       `json:"steal_self"`                    // 安装/重装时是否允许自动接管本机443
 	StealMode             string     `json:"steal_mode,omitempty"`          // "tunnel" | "fallback"，默认 tunnel
-	NginxMode             string     `json:"nginx_mode"`                    // "managed"(Arcway 管理) | "reuse_existing"(复用系统 Nginx)
+	NginxMode             string     `json:"nginx_mode"`                    // "managed"(RelayDock 管理) | "reuse_existing"(复用系统 Nginx)
 	SiteType              string     `json:"site_type,omitempty"`           // "static" | "proxy"
 	SiteValue             string     `json:"site_value,omitempty"`          // 静态路径或反向代理地址
 	XrayMode              string     `json:"xray_mode"`                     // "embedded" (默认全托管) 或 "external"(接管现有环境)

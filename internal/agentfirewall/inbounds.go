@@ -19,7 +19,7 @@ type PortRule struct {
 }
 
 // RulesFromFile reads an Xray JSON config and returns the public listening
-// sockets that Arcway must admit through the host firewall.
+// sockets that RelayDock must admit through the host firewall.
 func RulesFromFile(path string) ([]PortRule, error) {
 	file, err := os.Open(path)
 	if err != nil {

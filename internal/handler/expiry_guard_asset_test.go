@@ -195,7 +195,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		"TRACKED_PATHS=(",
 		"MUTATION_STARTED=1",
 		"invalid trusted panel source IP",
-		"existing Arcway services did not stop",
+		"existing RelayDock services did not stop",
 		"rollback backup retained at $BACKUP_DIR",
 		"automatic rollback was incomplete",
 		`if [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ] && ! printf`,
@@ -242,7 +242,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		"ip saddr %s tcp dport { %s, %s } accept",
 		"ip6 saddr %s tcp dport { %s, %s } accept",
 		"tcp dport { %s, %s } drop",
-		"relaydock-agent listen_port drifted from the protected Arcway port",
+		"relaydock-agent listen_port drifted from the protected RelayDock port",
 		"/etc/systemd/system/arcway-expiry-guard.service",
 		"chmod 0644 /etc/systemd/system/relaydock-agent.service /etc/systemd/system/arcway-expiry-guard.service",
 		"/etc/init.d/arcway-expiry-guard",
@@ -552,7 +552,7 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 		t.Fatal("sandboxed Guard unit invokes the xtables-writing firewall mode")
 	}
 
-	collisionCheck := strings.Index(script, "is not owned by the installed Arcway helper")
+	collisionCheck := strings.Index(script, "is not owned by the installed RelayDock helper")
 	transactionBegin := strings.Index(script, `retry_remote_install_post "/api/remote/install-begin"`)
 	if collisionCheck < 0 || transactionBegin < collisionCheck {
 		t.Fatal("reserved host firewall chain collision is not rejected before the install transaction")

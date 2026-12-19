@@ -1,4 +1,4 @@
-// Package mmwxclient 是内嵌 Bot 调用 Arcway 主控 API 的进程内客户端。
+// Package mmwxclient 是内嵌 Bot 调用 RelayDock 主控 API 的进程内客户端。
 //
 // 鉴权:Authorization: Bearer <internal token>(admin 级 token,bot 内部按 tg_id 分发权限)。
 // 所有错误透传(网络/状态码/JSON 解析失败均返回 wrapped error)。
@@ -83,7 +83,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body any, o
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiToken)
-	req.Header.Set("User-Agent", "Arcway-Telegram-Bot/1.0")
+	req.Header.Set("User-Agent", "RelayDock-Telegram-Bot/1.0")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

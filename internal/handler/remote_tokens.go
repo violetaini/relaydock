@@ -314,7 +314,7 @@ func (h *RemoteManageHandler) restartXrayWithRecovery(ctx context.Context, serve
 		}
 		log.Printf("[%s] Xray restart attempt 2 failed on server %d: %v, trying stream cleanup", logPrefix, serverID, err)
 		if nginxMode == remoteNginxModeReuseExisting {
-			return fmt.Errorf("xray 重启失败: %v；该服务器正在复用系统 Nginx，Arcway 已停止恢复流程，不会清理、停止或重启外部 Nginx", err)
+			return fmt.Errorf("xray 重启失败: %v；该服务器正在复用系统 Nginx，RelayDock 已停止恢复流程，不会清理、停止或重启外部 Nginx", err)
 		}
 	}
 

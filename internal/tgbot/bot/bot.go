@@ -1,4 +1,4 @@
-// Package bot 实现 Arcway 内嵌 Telegram Bot 的命令和 Mini App 路由。
+// Package bot 实现 RelayDock 内嵌 Telegram Bot 的命令和 Mini App 路由。
 package bot
 
 import (

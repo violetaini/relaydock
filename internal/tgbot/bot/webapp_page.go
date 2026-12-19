@@ -25,7 +25,7 @@ func (s *Service) webAppPage(w http.ResponseWriter, r *http.Request) {
 	html = strings.ReplaceAll(html, "__THEME__", themeClass)
 	brandTitle := s.cachedBrandTitle(r.Context())
 	if brandTitle == "" {
-		brandTitle = "Arcway"
+		brandTitle = "RelayDock"
 	}
 	brandHTML := stdhtml.EscapeString(brandTitle)
 	html = strings.ReplaceAll(html, "__BRAND_TITLE__", brandHTML)
@@ -83,7 +83,7 @@ func (s *Service) cachedDefaultTheme(ctx context.Context) string {
 	return v
 }
 
-// Mini App 的基础色和 anime 变体与 Arcway 控制台保持一致。
+// Mini App 的基础色和 anime 变体与 RelayDock 控制台保持一致。
 const webAppHTML = `<!DOCTYPE html>
 <html lang="zh" class="__THEME__">
 <head>
@@ -206,7 +206,7 @@ function setScheme(){var dark=tg?(tg.colorScheme==="dark"):window.matchMedia&&wi
  var lg=document.getElementById("logo");if(lg)lg.src=dark?"/api/tg-webapp/logo-dark":"/api/tg-webapp/logo-light";}
 function copy(u){hap("impact","light");copyText(u);toast("已复制订阅链接");}
 window.__copy=copy;
-// 客户端选择(value=主控订阅 ?t= 参数,与 Arcway 前端口径一致)
+// 客户端选择(value=主控订阅 ?t= 参数,与 RelayDock 前端口径一致)
 var CLIENTS=[["auto","自动识别"],["clash","Clash / Mihomo"],["clashmeta","Clash.Meta"],["sing-box","sing-box"],["shadowrocket","Shadowrocket"],["surge","Surge"],["surgemac","Surge Mac"],["loon","Loon"],["stash","Stash"],["qx","QuantumultX"],["surfboard","Surfboard"],["v2ray","V2Ray"],["uri","通用 URI"]];
 function subURL(i,base){var t=document.getElementById("cli-"+i).value;return base+(base.indexOf("?")>=0?"&":"?")+"t="+encodeURIComponent(t);}
 function __subcopy(i,base){copy(subURL(i,base));}

@@ -57,7 +57,7 @@ func main() {
 		defer shutdownCancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
-	log.Printf("Arcway expiry guard listening on %s", *listen)
+	log.Printf("RelayDock expiry guard listening on %s", *listen)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("expiry guard server: %v", err)
 	}

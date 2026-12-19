@@ -632,7 +632,7 @@ func (c *Client) GetDefaultTheme(ctx context.Context) (string, error) {
 	return out.DefaultTheme, nil
 }
 
-// GetBrandTitle returns Arcway's public project name for the Mini App header.
+// GetBrandTitle returns RelayDock's public project name for the Mini App header.
 func (c *Client) GetBrandTitle(ctx context.Context) (string, error) {
 	var out struct {
 		Name string `json:"name"`

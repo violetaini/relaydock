@@ -292,11 +292,11 @@ func isControlPlaneSystemdUnit(unit string) bool {
 
 func detectInstalledSystemdUnit(unitDir string) string {
 	relaydockReady := systemdUnitUsable(filepath.Join(unitDir, "relaydock.service"))
-	arcwayReady := systemdUnitUsable(filepath.Join(unitDir, "arcway.service"))
-	if relaydockReady && !arcwayReady {
+	legacyUnitReady := systemdUnitUsable(filepath.Join(unitDir, "arcway.service"))
+	if relaydockReady && !legacyUnitReady {
 		return "relaydock"
 	}
-	if arcwayReady {
+	if legacyUnitReady {
 		return "arcway"
 	}
 	if relaydockReady {

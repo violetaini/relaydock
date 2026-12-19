@@ -759,7 +759,7 @@ func (h *MigrateHandler) ImportLegacyBackup(w http.ResponseWriter, r *http.Reque
 		}
 		respondJSON(w, http.StatusConflict, map[string]any{
 			"success":         false,
-			"error":           "迁移只允许导入空白 Arcway 实例；为避免 ID 冲突和关联错位已阻止导入。检测到：" + strings.Join(parts, ", "),
+			"error":           "迁移只允许导入空白 RelayDock 实例；为避免 ID 冲突和关联错位已阻止导入。检测到：" + strings.Join(parts, ", "),
 			"blocking_counts": blocking,
 		})
 		return

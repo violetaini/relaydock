@@ -37,24 +37,24 @@ func TestReconcileInboundFirewallIsNoopWithoutOwnedHelper(t *testing.T) {
 	}
 }
 
-func TestSyncArcwayInboundFirewallRejectsOutdatedHelper(t *testing.T) {
+func TestSyncInboundFirewallRejectsOutdatedHelper(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Arcway host firewall helper is Linux-specific")
+		t.Skip("RelayDock host firewall helper is Linux-specific")
 	}
 	directory := t.TempDir()
 	helperPath := filepath.Join(directory, "firewall")
 	if err := os.WriteFile(helperPath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	err := syncArcwayInboundFirewallPaths(context.Background(), helperPath, filepath.Join(directory, "missing.env"))
+	err := syncInboundFirewallPaths(context.Background(), helperPath, filepath.Join(directory, "missing.env"))
 	if err == nil || !strings.Contains(err.Error(), "outdated") {
 		t.Fatalf("error=%v want outdated helper rejection", err)
 	}
 }
 
-func TestSyncArcwayInboundFirewallExecutesCurrentHelper(t *testing.T) {
+func TestSyncInboundFirewallExecutesCurrentHelper(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Arcway host firewall helper is Linux-specific")
+		t.Skip("RelayDock host firewall helper is Linux-specific")
 	}
 	directory := t.TempDir()
 	helperPath := filepath.Join(directory, "firewall")
@@ -62,7 +62,7 @@ func TestSyncArcwayInboundFirewallExecutesCurrentHelper(t *testing.T) {
 	if err := os.WriteFile(helperPath, []byte(helper), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := syncArcwayInboundFirewallPaths(context.Background(), helperPath, filepath.Join(directory, "missing.env")); err != nil {
+	if err := syncInboundFirewallPaths(context.Background(), helperPath, filepath.Join(directory, "missing.env")); err != nil {
 		t.Fatal(err)
 	}
 }

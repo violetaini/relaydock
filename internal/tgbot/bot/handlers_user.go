@@ -10,7 +10,7 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-const helpText = `Arcway Telegram Bot
+const helpText = `RelayDock Telegram Bot
 
 通用:
 /help - 显示帮助
@@ -57,7 +57,7 @@ func (s *Service) handleMe(ctx context.Context, b *bot.Bot, update *models.Updat
 	if !info.Bound {
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
 			ChatID: chatID,
-			Text:   "你还没绑定 Arcway 账号。向管理员要邀请码后用 /start <code>。",
+			Text:   "你还没绑定 RelayDock 账号。向管理员要邀请码后用 /start <code>。",
 		})
 		return
 	}
@@ -127,7 +127,7 @@ func (s *Service) handleUnbind(ctx context.Context, b *bot.Bot, update *models.U
 		return
 	}
 	if !info.Bound {
-		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 Arcway 账号,无需解绑。"})
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 RelayDock 账号,无需解绑。"})
 		return
 	}
 

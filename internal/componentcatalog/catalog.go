@@ -1,5 +1,5 @@
 // Package componentcatalog contains the external component releases approved
-// for a given Arcway backend build.  The catalog is intentionally compiled
+// for a given RelayDock backend build.  The catalog is intentionally compiled
 // into the backend: a running control plane only installs versions that its
 // own release explicitly names.
 package componentcatalog

@@ -759,7 +759,7 @@ if ! command -v flock >/dev/null 2>&1; then
 fi
 exec 9>/run/arcway-node-install.lock
 if ! flock -n 9; then
-    echo "ERROR: another Arcway node installation is already running" >&2
+    echo "ERROR: another RelayDock node installation is already running" >&2
     exit 1
 fi
 
@@ -1050,7 +1050,7 @@ download_verified_github_asset "relaydock-agent" "$AGENT_DOWNLOAD" "$AGENT_SHA25
 
 GUARD_GITHUB_URL="${ASSET_RELEASE_BASE_URL}/arcway-expiry-guard-linux-${ARCH_NAME}"
 GUARD_MASTER_URL="${MASTER_URL}/api/remote/expiry-guard?arch=${ARCH_NAME}"
-download_verified_asset "Arcway expiry guard" "$GUARD_DOWNLOAD" "$GUARD_SHA256" "$GUARD_GITHUB_URL" "$GUARD_MASTER_URL" || exit 1
+download_verified_asset "RelayDock expiry guard" "$GUARD_DOWNLOAD" "$GUARD_SHA256" "$GUARD_GITHUB_URL" "$GUARD_MASTER_URL" || exit 1
 
 validate_elf() {
     [ -s "$1" ] || return 1
@@ -1097,7 +1097,7 @@ for HOST_FILTER_SPEC in iptables:ip ip6tables:ip6; do
     HOST_FILTER_NFT_FAMILY=${HOST_FILTER_SPEC#*:}
     if command -v "$HOST_FILTER_TOOL" >/dev/null 2>&1; then
         if ! command -v "${HOST_FILTER_TOOL}-restore" >/dev/null 2>&1; then
-            echo "ERROR: ${HOST_FILTER_TOOL}-restore is required for atomic Arcway firewall updates" >&2
+            echo "ERROR: ${HOST_FILTER_TOOL}-restore is required for atomic RelayDock firewall updates" >&2
             exit 1
         fi
         if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S INPUT >/dev/null 2>&1; then
@@ -1108,12 +1108,12 @@ for HOST_FILTER_SPEC in iptables:ip ip6tables:ip6; do
             if [ ! -x /usr/local/sbin/arcway-agent-firewall ] || \
                 ! grep -q 'HOST_FILTER_CHAIN=ARCWAY_PANEL_IN' /usr/local/sbin/arcway-agent-firewall 2>/dev/null || \
                 ! "$HOST_FILTER_TOOL" -w 5 -t filter -S ARCWAY_PANEL_IN | grep -F -- '--comment arcway-managed' >/dev/null 2>&1; then
-                echo "ERROR: reserved $HOST_FILTER_NFT_FAMILY host firewall chain ARCWAY_PANEL_IN is not owned by the installed Arcway helper" >&2
+                echo "ERROR: reserved $HOST_FILTER_NFT_FAMILY host firewall chain ARCWAY_PANEL_IN is not owned by the installed RelayDock helper" >&2
                 exit 1
             fi
         fi
     elif nft list chain "$HOST_FILTER_NFT_FAMILY" filter ARCWAY_PANEL_IN >/dev/null 2>&1; then
-        echo "ERROR: $HOST_FILTER_TOOL cannot manage the existing Arcway host INPUT chain" >&2
+        echo "ERROR: $HOST_FILTER_TOOL cannot manage the existing RelayDock host INPUT chain" >&2
         exit 1
     fi
 done
@@ -1328,7 +1328,7 @@ if [ "$AUTO_STEAL_SELF" = "1" ] && [ "$NGINX_MODE" = "managed" ] && { [ "$NGINX_
     exit 1
 fi
 if pgrep -x xray >/dev/null 2>&1 && [ "$XRAY_UNIT_PRESENT" != "1" ]; then
-    echo "ERROR: an unmanaged Xray process is running; register it as xray.service before installing Arcway" >&2
+    echo "ERROR: an unmanaged Xray process is running; register it as xray.service before installing RelayDock" >&2
     exit 1
 fi
 
@@ -1643,7 +1643,7 @@ snapshot_tracked_path() {
 # Refresh shutdown-flushed state as one complete generation. TRACKED_PATHS also
 # contains recursively resolved symlink targets, which may live outside /var;
 # rebuilding and swapping the whole backup root keeps those targets in the same
-# quiesced generation as the three mutable Arcway trees.
+# quiesced generation as the three mutable RelayDock trees.
 snapshot_quiesced_mutable_state() {
     local stage_root="$DOWNLOAD_DIR/quiesced-backup.$$.$RANDOM"
     local previous_root="$DOWNLOAD_DIR/backup.arcway-previous.$$.$RANDOM"
@@ -1741,7 +1741,7 @@ restore_systemd_service_state() {
 	return 0
 }
 rollback_install() {
-    echo "ERROR: installation failed; restoring the previous Arcway node installation" >&2
+    echo "ERROR: installation failed; restoring the previous RelayDock node installation" >&2
     set +e
     ROLLBACK_FAILED=0
 	if [ "$HAS_SYSTEMD" = "1" ]; then
@@ -1948,7 +1948,7 @@ rollback_install() {
         echo "ERROR: automatic rollback was incomplete" >&2
         return 1
     fi
-    echo "Previous Arcway node installation restored." >&2
+    echo "Previous RelayDock node installation restored." >&2
     return 0
 }
 
@@ -1993,14 +1993,14 @@ if [ "$HAS_SYSTEMD" = "1" ]; then
     systemctl stop arcway-expiry-guard 2>/dev/null || true
     systemctl stop relaydock-agent 2>/dev/null || true
     if systemctl is-active --quiet arcway-expiry-guard || systemctl is-active --quiet relaydock-agent; then
-        echo "ERROR: existing Arcway services did not stop" >&2
+        echo "ERROR: existing RelayDock services did not stop" >&2
         exit 1
     fi
 elif [ "$HAS_OPENRC" = "1" ]; then
     rc-service arcway-expiry-guard stop 2>/dev/null || true
     rc-service relaydock-agent stop 2>/dev/null || true
     if rc-service arcway-expiry-guard status >/dev/null 2>&1 || rc-service relaydock-agent status >/dev/null 2>&1; then
-        echo "ERROR: existing Arcway services did not stop" >&2
+        echo "ERROR: existing RelayDock services did not stop" >&2
         exit 1
     fi
 else
@@ -2009,7 +2009,7 @@ else
     pkill -f /usr/local/bin/relaydock-agent 2>/dev/null || true
     sleep 1
     if pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then
-        echo "ERROR: existing Arcway processes did not stop" >&2
+        echo "ERROR: existing RelayDock processes did not stop" >&2
         exit 1
     fi
 fi
@@ -2021,7 +2021,7 @@ if ! discover_tracked_symlink_targets; then
     if restart_quiesced_arcway_services; then
         MUTATION_STARTED=0
     else
-        echo "ERROR: old Arcway services could not be restarted; full rollback will be attempted" >&2
+        echo "ERROR: old RelayDock services could not be restarted; full rollback will be attempted" >&2
     fi
     exit 1
 fi
@@ -2035,7 +2035,7 @@ if ! snapshot_quiesced_mutable_state; then
         # EXIT handler abort only the panel transaction.
         MUTATION_STARTED=0
     else
-        echo "ERROR: old Arcway services could not be restarted; full rollback will be attempted" >&2
+        echo "ERROR: old RelayDock services could not be restarted; full rollback will be attempted" >&2
     fi
     exit 1
 fi
@@ -2172,7 +2172,7 @@ fi
 FIREWALL_MODE=${1:-full}
 case "$FIREWALL_MODE" in
     full|--nft-only) ;;
-    *) echo "ERROR: unsupported Arcway firewall mode: $FIREWALL_MODE" >&2; exit 2 ;;
+    *) echo "ERROR: unsupported RelayDock firewall mode: $FIREWALL_MODE" >&2; exit 2 ;;
 esac
 : "${ARCWAY_AGENT_PORT:?missing ARCWAY_AGENT_PORT}"
 : "${ARCWAY_GUARD_PORT:?missing ARCWAY_GUARD_PORT}"
@@ -2186,7 +2186,7 @@ case "$CONFIGURED_AGENT_PORT" in
         ;;
 esac
 if [ "$CONFIGURED_AGENT_PORT" != "$ARCWAY_AGENT_PORT" ]; then
-    echo "ERROR: relaydock-agent listen_port drifted from the protected Arcway port" >&2
+    echo "ERROR: relaydock-agent listen_port drifted from the protected RelayDock port" >&2
     exit 1
 fi
 
@@ -2197,18 +2197,18 @@ fi
 CONFIGURED_GUARD_LISTEN=$(sed -n 's/^ARCWAY_GUARD_LISTEN=//p' /etc/arcway-expiry-guard.env | head -n 1)
 CONFIGURED_GUARD_AGENT_URL=$(sed -n 's/^ARCWAY_AGENT_URL=//p' /etc/arcway-expiry-guard.env | head -n 1)
 if [ "$CONFIGURED_GUARD_LISTEN" != ":${ARCWAY_GUARD_PORT}" ]; then
-    echo "ERROR: expiry guard listen port drifted from the protected Arcway port" >&2
+    echo "ERROR: expiry guard listen port drifted from the protected RelayDock port" >&2
     exit 1
 fi
 if [ "$CONFIGURED_GUARD_AGENT_URL" != "http://127.0.0.1:${ARCWAY_AGENT_PORT}" ]; then
-    echo "ERROR: expiry guard Agent URL drifted from the protected Arcway port" >&2
+    echo "ERROR: expiry guard Agent URL drifted from the protected RelayDock port" >&2
     exit 1
 fi
 
 umask 077
 FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard
 if [ ! -d "$FIREWALL_RUNTIME_DIR" ]; then
-    echo "ERROR: Arcway firewall runtime directory is unavailable" >&2
+    echo "ERROR: RelayDock firewall runtime directory is unavailable" >&2
     exit 1
 fi
 chmod 0700 "$FIREWALL_RUNTIME_DIR"
@@ -2216,7 +2216,7 @@ FIREWALL_LOCK_FILE="$FIREWALL_RUNTIME_DIR/firewall.flock"
 exec 8>"$FIREWALL_LOCK_FILE"
 chmod 0600 "$FIREWALL_LOCK_FILE"
 if ! flock -w 30 8; then
-    echo "ERROR: timed out waiting for the Arcway firewall lock" >&2
+    echo "ERROR: timed out waiting for the RelayDock firewall lock" >&2
     exit 1
 fi
 RULESET=$(mktemp "$FIREWALL_RUNTIME_DIR/arcway-agent-firewall.nft.XXXXXX")
@@ -2240,7 +2240,7 @@ fi
 if [ -n "$XRAY_CONFIG_PATH" ]; then
     ARCWAY_AGENT_BINARY=${ARCWAY_AGENT_BINARY:-/usr/local/bin/relaydock-agent}
     if [ ! -x "$ARCWAY_AGENT_BINARY" ]; then
-        echo "ERROR: Arcway Agent binary cannot derive Xray firewall rules" >&2
+        echo "ERROR: RelayDock Agent binary cannot derive Xray firewall rules" >&2
         exit 1
     fi
     if ! "$ARCWAY_AGENT_BINARY" -arcway-firewall-rules="$XRAY_CONFIG_PATH" > "$PUBLIC_RULES_RAW"; then
@@ -2251,17 +2251,17 @@ fi
 while read -r public_protocol public_port extra; do
     [ -n "$public_protocol" ] || continue
     if [ -n "${extra:-}" ]; then
-        echo "ERROR: malformed Arcway public firewall rule" >&2
+        echo "ERROR: malformed RelayDock public firewall rule" >&2
         exit 1
     fi
-    case "$public_protocol" in tcp|udp) ;; *) echo "ERROR: invalid Arcway public firewall protocol" >&2; exit 1 ;; esac
-    case "$public_port" in ''|*[!0-9]*) echo "ERROR: invalid Arcway public firewall port" >&2; exit 1 ;; esac
+    case "$public_protocol" in tcp|udp) ;; *) echo "ERROR: invalid RelayDock public firewall protocol" >&2; exit 1 ;; esac
+    case "$public_port" in ''|*[!0-9]*) echo "ERROR: invalid RelayDock public firewall port" >&2; exit 1 ;; esac
     if [ "$public_port" -lt 1 ] || [ "$public_port" -gt 65535 ]; then
-        echo "ERROR: invalid Arcway public firewall port" >&2
+        echo "ERROR: invalid RelayDock public firewall port" >&2
         exit 1
     fi
     if [ "$public_port" = "$ARCWAY_AGENT_PORT" ] || [ "$public_port" = "$ARCWAY_GUARD_PORT" ]; then
-        echo "ERROR: Xray inbound conflicts with protected Arcway management port $public_port" >&2
+        echo "ERROR: Xray inbound conflicts with protected RelayDock management port $public_port" >&2
         exit 1
     fi
     printf '%s %s\n' "$public_protocol" "$public_port" >> "$PUBLIC_RULES"
@@ -2322,7 +2322,7 @@ ensure_host_filter_chain() {
     fi
     if "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
         if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -F -- "--comment $HOST_FILTER_COMMENT" >/dev/null 2>&1; then
-            echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by Arcway" >&2
+            echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by RelayDock" >&2
             return 1
         fi
     else
@@ -2387,7 +2387,7 @@ remove_host_filter_chain() {
         fi
     else
         if nft list chain "$HOST_FILTER_NFT_FAMILY" filter "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
-            echo "ERROR: $HOST_FILTER_TOOL cannot remove the obsolete Arcway host INPUT chain" >&2
+            echo "ERROR: $HOST_FILTER_TOOL cannot remove the obsolete RelayDock host INPUT chain" >&2
             return 1
         fi
         return 0
@@ -2396,7 +2396,7 @@ remove_host_filter_chain() {
         return 0
     fi
     if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -F -- "--comment $HOST_FILTER_COMMENT" >/dev/null 2>&1; then
-        echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by Arcway" >&2
+        echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by RelayDock" >&2
         return 1
     fi
     while "$HOST_FILTER_TOOL" -w 5 -t filter -C INPUT -m comment --comment "$HOST_FILTER_COMMENT" -j "$HOST_FILTER_CHAIN" >/dev/null 2>&1; do
@@ -2426,7 +2426,7 @@ if [ "$HOST_FILTER_NEEDS_V4" = "1" ]; then
         fi
         ensure_host_filter_chain iptables ipv4 || exit 1
     elif nft list chain ip filter "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
-        echo "ERROR: iptables cannot manage the existing Arcway IPv4 host INPUT chain" >&2
+        echo "ERROR: iptables cannot manage the existing RelayDock IPv4 host INPUT chain" >&2
         exit 1
     else
         echo "WARNING: iptables is unavailable; relying on nft policy and panel readiness for IPv4" >&2
@@ -2442,7 +2442,7 @@ if [ "$HOST_FILTER_NEEDS_V6" = "1" ]; then
         fi
         ensure_host_filter_chain ip6tables ipv6 || exit 1
     elif nft list chain ip6 filter "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
-        echo "ERROR: ip6tables cannot manage the existing Arcway IPv6 host INPUT chain" >&2
+        echo "ERROR: ip6tables cannot manage the existing RelayDock IPv6 host INPUT chain" >&2
         exit 1
     else
         echo "WARNING: ip6tables is unavailable; relying on nft policy and panel readiness for IPv6" >&2
@@ -2456,11 +2456,11 @@ set -a
 . /etc/arcway-port-firewall.env
 set +a
 if ! ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/arcway-agent-firewall; then
-    echo "ERROR: failed to protect the Arcway management ports" >&2
+    echo "ERROR: failed to protect the RelayDock management ports" >&2
     exit 1
 fi
 
-# Pre-nft Arcway installations may still jump through ARCWAY_PORTS at a later
+# Pre-nft RelayDock installations may still jump through ARCWAY_PORTS at a later
 # netfilter priority. Temporarily admit only the new panel/port pairs so the
 # panel can verify the migration. Rollback removes just these recorded rules;
 # successful readiness removes the obsolete chain in full.
@@ -2484,7 +2484,7 @@ for PANEL_IP in $PANEL_SOURCE_IPS; do
     done
 done
 
-# 若 UFW 已启用，同步写入可见、可持久化的精确来源规则。Arcway owns
+# 若 UFW 已启用，同步写入可见、可持久化的精确来源规则。RelayDock owns
 # both management ports, so all prior UFW rules for those ports are replaced.
 UFW_ACTIVE=0
 if command -v ufw >/dev/null 2>&1; then
@@ -2495,7 +2495,7 @@ if command -v ufw >/dev/null 2>&1; then
 		fi
 		# A disabled UFW can still have inconsistent stale live chains (for
 		# example IPv4 loaded while IPv6 is absent). The inactive branch below
-		# removes exact persisted Arcway rules and then audits the files, while
+		# removes exact persisted RelayDock rules and then audits the files, while
 		# the independent nft table remains the authoritative live policy.
 		echo "WARNING: disabled UFW status is unavailable; auditing its persisted rules directly" >&2
 		UFW_STATUS='Status: inactive'
@@ -2535,7 +2535,7 @@ if command -v ufw >/dev/null 2>&1; then
             }
             END { exit(found ? 0 : 1) }
         '; then
-            echo "ERROR: UFW has a port-range rule covering an Arcway management port; narrow or remove it before retrying" >&2
+            echo "ERROR: UFW has a port-range rule covering an RelayDock management port; narrow or remove it before retrying" >&2
             exit 1
         fi
         UFW_RULE_NUMBERS=$(printf '%s\n' "$UFW_NUMBERED" | awk -v managed_ports="$UFW_MANAGED_PORTS" '
@@ -2578,18 +2578,18 @@ if command -v ufw >/dev/null 2>&1; then
         for MANAGEMENT_PORT in "$LISTEN_PORT" "$GUARD_PORT"; do
             UFW_PORT_LINES=$(printf '%s\n' "$UFW_FINAL_STATUS" | grep -E "(^|[[:space:]])${MANAGEMENT_PORT}(/tcp)?([[:space:]]|$)" || true)
             if [ -z "$UFW_PORT_LINES" ] || printf '%s\n' "$UFW_PORT_LINES" | grep -q 'Anywhere'; then
-                echo "ERROR: UFW has a missing or broad rule for Arcway port $MANAGEMENT_PORT" >&2
+                echo "ERROR: UFW has a missing or broad rule for RelayDock port $MANAGEMENT_PORT" >&2
                 exit 1
             fi
             for PANEL_IP in $PANEL_SOURCE_IPS; do
                 if ! printf '%s\n' "$UFW_PORT_LINES" | grep -F -- "$PANEL_IP" >/dev/null; then
-                    echo "ERROR: UFW is missing panel $PANEL_IP on Arcway port $MANAGEMENT_PORT" >&2
+                    echo "ERROR: UFW is missing panel $PANEL_IP on RelayDock port $MANAGEMENT_PORT" >&2
                     exit 1
                 fi
             done
         done
     else
-        # Inactive UFW does not expose numbered rules. Remove known Arcway rules,
+        # Inactive UFW does not expose numbered rules. Remove known RelayDock rules,
         # then inspect the persisted files; command failures are harmless only
         # because the final file-state check is authoritative.
         for UFW_PANEL_IP in $OLD_ARCWAY_PANEL_IPS $PANEL_SOURCE_IPS; do
@@ -2627,7 +2627,7 @@ if command -v ufw >/dev/null 2>&1; then
             }
             END { exit(found ? 0 : 1) }
         ' /etc/ufw/user.rules /etc/ufw/user6.rules 2>/dev/null; then
-            echo "ERROR: inactive UFW retains an Arcway management-port rule; remove it explicitly and retry" >&2
+            echo "ERROR: inactive UFW retains an RelayDock management-port rule; remove it explicitly and retry" >&2
             exit 1
         fi
     fi
@@ -2703,7 +2703,7 @@ fi
 
 for MANAGED_DIR in "$MANAGED_ROOT/servers" "$MANAGED_ROOT/stream_servers" "$MANAGED_ROOT/cert"; do
     if [ -L "$MANAGED_DIR" ] || { [ -e "$MANAGED_DIR" ] && [ ! -d "$MANAGED_DIR" ]; }; then
-        echo "ERROR: Arcway Nginx managed path is not a real directory: $MANAGED_DIR" >&2
+        echo "ERROR: RelayDock Nginx managed path is not a real directory: $MANAGED_DIR" >&2
         exit 1
     fi
     if [ ! -d "$MANAGED_DIR" ]; then
@@ -2715,7 +2715,7 @@ LOCK_FILE=/run/arcway-nginx-bridge.lock
 exec 7>"$LOCK_FILE"
 chmod 0600 "$LOCK_FILE"
 if ! flock -w 30 7; then
-    echo "ERROR: timed out waiting for the Arcway Nginx bridge lock" >&2
+    echo "ERROR: timed out waiting for the RelayDock Nginx bridge lock" >&2
     exit 1
 fi
 
@@ -2732,7 +2732,7 @@ backup_loader() {
     target="$1"
     name="$2"
     if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
-        echo "ERROR: reserved Arcway loader path is not a regular file: $target" >&2
+        echo "ERROR: reserved RelayDock loader path is not a regular file: $target" >&2
         return 1
     fi
     if [ -f "$target" ]; then
@@ -2751,7 +2751,7 @@ write_loader() {
     temp=$(mktemp "$(dirname "$target")/.arcway-loader.XXXXXX") || return 1
     TEMP_LOADER="$temp"
     {
-        echo '# Managed by Arcway. BaoTa loads this file inside the matching Nginx context.'
+        echo '# Managed by RelayDock. BaoTa loads this file inside the matching Nginx context.'
         if [ "$loader_context" = "http" ]; then
             echo 'map $http_upgrade $arcway_connection_upgrade {'
             echo '    default upgrade;'
@@ -2807,7 +2807,7 @@ write_loader "$STREAM_LOADER" "$MANAGED_ROOT/stream_servers/*.conf" stream || fa
 
 if ! TEST_OUTPUT=$("$BT_BIN" -p "$BT_PREFIX/" -c "$BT_CONF" -t 2>&1); then
     printf '%s\n' "$TEST_OUTPUT" >&2
-    fail_bridge "BaoTa Nginx rejected the Arcway bridge"
+    fail_bridge "BaoTa Nginx rejected the RelayDock bridge"
 fi
 if ! CONFIG_DUMP=$("$BT_BIN" -p "$BT_PREFIX/" -c "$BT_CONF" -T 2>&1); then
     printf '%s\n' "$CONFIG_DUMP" >&2
@@ -2856,7 +2856,7 @@ WantedBy=multi-user.target
 EOF
     cat > /etc/systemd/system/arcway-expiry-guard.service << EOF
 [Unit]
-Description=Arcway Managed Client Expiry Guard
+Description=RelayDock Managed Client Expiry Guard
 After=network-online.target relaydock-agent.service
 Wants=network-online.target
 Requires=relaydock-agent.service
@@ -2905,7 +2905,7 @@ EOF
     cat > /etc/init.d/arcway-expiry-guard << 'EOF'
 #!/sbin/openrc-run
 name="arcway-expiry-guard"
-description="Arcway Managed Client Expiry Guard"
+description="RelayDock Managed Client Expiry Guard"
 command="/usr/local/bin/arcway-expiry-guard"
 supervisor="supervise-daemon"
 respawn_delay=5
@@ -2928,7 +2928,7 @@ else
 #!/bin/sh
 export RELAYDOCK_GITHUB_PROXY="$GITHUB_PROXY"
 if ! /usr/local/sbin/arcway-nginx-bridge; then
-    echo "[supervisor] Arcway Nginx bridge validation failed" >&2
+    echo "[supervisor] RelayDock Nginx bridge validation failed" >&2
     exit 1
 fi
 while true; do
@@ -3185,7 +3185,7 @@ for LEGACY_TOOL in iptables ip6tables; do
         continue
     fi
     if ! cleanup_legacy_firewall "$LEGACY_TOOL"; then
-        echo "ERROR: Arcway services are healthy, but obsolete $LEGACY_TOOL rules require manual cleanup" >&2
+        echo "ERROR: RelayDock services are healthy, but obsolete $LEGACY_TOOL rules require manual cleanup" >&2
         exit 1
     fi
 done

@@ -125,7 +125,7 @@ var (
 )
 
 // ErrMihomoExternallyManaged 表示当前生效核心来自 MIHOMO_BIN 或 PATH，
-// Arcway 只展示状态，不会覆盖用户自行维护的可执行文件。
+// RelayDock 只展示状态，不会覆盖用户自行维护的可执行文件。
 var ErrMihomoExternallyManaged = errors.New("当前 Mihomo 由外部管理，请在 MIHOMO_BIN 或系统 PATH 中更新")
 
 // MihomoCoreStatus 是主控本机 Mihomo 的可管理状态。
@@ -218,7 +218,7 @@ func getMihomoCoreStatus(ctx context.Context, resolve mihomoLatestResolver) Miho
 }
 
 // GetMihomoCoreStatus 返回主控本机当前生效的 Mihomo、可管理性和当前
-// Arcway 后端批准的目标版本。运行中的后端不会隐式跟随上游 latest。
+// RelayDock 后端批准的目标版本。运行中的后端不会隐式跟随上游 latest。
 func GetMihomoCoreStatus(ctx context.Context) MihomoCoreStatus {
 	return getMihomoCoreStatus(ctx, latestMihomoAsset)
 }
@@ -370,12 +370,12 @@ func resolveMihomoVersionAsset(ctx context.Context, version string) (mihomoAsset
 	return resolveMihomoReleaseAsset(rel, runtime.GOOS, runtime.GOARCH)
 }
 
-// InstallManagedMihomo 安装或更新 Arcway 管理的核心到最新或目录版本。
+// InstallManagedMihomo 安装或更新 RelayDock 管理的核心到最新或目录版本。
 func InstallManagedMihomo(ctx context.Context) (MihomoCoreStatus, error) {
 	return InstallManagedMihomoVersion(ctx, "")
 }
 
-// InstallManagedMihomoVersion 安装或切换 Arcway 管理的核心到指定版本（或最新版本）。
+// InstallManagedMihomoVersion 安装或切换 RelayDock 管理的核心到指定版本（或最新版本）。
 // 类似 3x-ui 的 Xray 版本切换功能，支持切换到任意稳定版本或最新版本。
 func InstallManagedMihomoVersion(ctx context.Context, version string) (MihomoCoreStatus, error) {
 	mihomoMu.Lock()
@@ -407,7 +407,7 @@ func InstallManagedMihomoVersion(ctx context.Context, version string) (MihomoCor
 	return installed, nil
 }
 
-// AutoUpdateManagedMihomo only updates an already Arcway-managed copy. It does
+// AutoUpdateManagedMihomo only updates an already RelayDock-managed copy. It does
 // not install an unused core and never overwrites MIHOMO_BIN or PATH copies.
 func AutoUpdateManagedMihomo(ctx context.Context) (MihomoCoreStatus, error) {
 	return autoUpdateManagedMihomo(ctx, latestMihomoAsset, func(ctx context.Context, asset ghAsset, spec mihomoAssetSpec, dst string) error {

@@ -10,7 +10,7 @@ import (
 const xrayAuthorizedConfigKey = "xray_authorized"
 
 // xrayAuthorizedForServer is the single control-plane policy for the Agent's
-// Xray runtime gate. Local Arcway installations have no commercial license or
+// Xray runtime gate. Local RelayDock installations have no commercial license or
 // server quota, so every registered server is authorized. Keeping this in one
 // place means a future policy change has one explicit outbound contract.
 func xrayAuthorizedForServer(_ context.Context, _ *storage.TrafficRepository, _ int64) bool {

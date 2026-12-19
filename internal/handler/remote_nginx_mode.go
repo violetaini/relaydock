@@ -101,7 +101,7 @@ func (h *RemoteManageHandler) requireManagedRemoteNginx(ctx context.Context, w h
 		return nil, false
 	}
 	if normalizedRemoteNginxMode(server) == remoteNginxModeReuseExisting {
-		remoteWriteError(w, http.StatusConflict, "该服务器正在复用系统已有 Nginx；Arcway 不会安装、卸载、启停或直接编辑外部 Nginx")
+		remoteWriteError(w, http.StatusConflict, "该服务器正在复用系统已有 Nginx；RelayDock 不会安装、卸载、启停或直接编辑外部 Nginx")
 		return nil, false
 	}
 	return server, true
@@ -118,7 +118,7 @@ func (h *RemoteManageHandler) requireManagedRemoteNginxSSE(ctx context.Context, 
 		return nil, false
 	}
 	if normalizedRemoteNginxMode(server) == remoteNginxModeReuseExisting {
-		remoteSSEError(w, "该服务器正在复用系统已有 Nginx；Arcway 不会安装、卸载、启停或直接编辑外部 Nginx")
+		remoteSSEError(w, "该服务器正在复用系统已有 Nginx；RelayDock 不会安装、卸载、启停或直接编辑外部 Nginx")
 		return nil, false
 	}
 	return server, true

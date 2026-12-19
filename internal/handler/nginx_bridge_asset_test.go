@@ -324,7 +324,7 @@ func TestNginxTemplatesUsePortableCertificateAndProxyHeaders(t *testing.T) {
 			t.Errorf("%s still depends on a prefix-relative path or project-private Nginx variable", name)
 		}
 		if strings.Contains(text, "proxy_set_header Connection") && !strings.Contains(text, "$arcway_connection_upgrade") {
-			t.Errorf("%s does not use the Arcway-owned WebSocket upgrade map", name)
+			t.Errorf("%s does not use the RelayDock-owned WebSocket upgrade map", name)
 		}
 		if name == "wss_domain.conf.tpl" {
 			if strings.Contains(text, "http2                      on;") || !strings.Contains(text, "listen                     443 ssl http2;") {
@@ -338,7 +338,7 @@ func TestNginxTemplatesUsePortableCertificateAndProxyHeaders(t *testing.T) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		if !strings.Contains(string(content), "map $http_upgrade $arcway_connection_upgrade {") {
-			t.Errorf("%s does not define the Arcway-owned WebSocket upgrade map", name)
+			t.Errorf("%s does not define the RelayDock-owned WebSocket upgrade map", name)
 		}
 	}
 }

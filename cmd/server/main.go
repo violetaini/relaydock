@@ -1585,7 +1585,7 @@ func main() {
 	go monitoringCollector.Start(collectorCtx)
 
 	// 外部测速组件由当前后端的内置目录明确指定版本。启动时立即对比，
-	// 之后定期重试下载失败项；只更新已由 Arcway 管理的副本。
+	// 之后定期重试下载失败项；只更新已由 RelayDock 管理的副本。
 	componentTasks := []componentupdate.Task{{
 		Name: "Ookla Speedtest",
 		Run:  lineSpeedTestHandler.AutoUpdate,

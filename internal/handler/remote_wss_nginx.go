@@ -67,7 +67,7 @@ func isWSSProtocol(protocol string) bool {
 }
 
 // isNginxManagedWSSInbound distinguishes the internal WebSocket backend used by
-// Arcway's nginx TLS terminator from a regular, directly exposed WS inbound.
+// RelayDock's nginx TLS terminator from a regular, directly exposed WS inbound.
 // A public WS inbound may intentionally have no domain or TLS certificate, so
 // network=ws alone must never opt it into the nginx/domain/443 workflow.
 func isNginxManagedWSSInbound(inbound map[string]interface{}) bool {

@@ -182,7 +182,7 @@ func NewBackupRestoreHandler(repo *storage.TrafficRepository) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"message": "备份已验证并暂存，重启 Arcway 服务后自动应用",
+			"message": "备份已验证并暂存，重启 RelayDock 服务后自动应用",
 		})
 	})
 }
@@ -223,7 +223,7 @@ func NewSetupRestoreBackupHandler(repo *storage.TrafficRepository) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"message": "备份已验证并暂存，重启 Arcway 服务后自动应用",
+			"message": "备份已验证并暂存，重启 RelayDock 服务后自动应用",
 		})
 	})
 }

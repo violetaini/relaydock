@@ -83,7 +83,7 @@ func (h *RemoteManageHandler) HandleServiceControl(w http.ResponseWriter, r *htt
 	}
 	nginxMode := normalizedRemoteNginxMode(server)
 	if req.Service == "nginx" && nginxMode == remoteNginxModeReuseExisting {
-		remoteWriteError(w, http.StatusConflict, "该服务器正在复用系统已有 Nginx；Arcway 不会启动、停止或重启外部 Nginx")
+		remoteWriteError(w, http.StatusConflict, "该服务器正在复用系统已有 Nginx；RelayDock 不会启动、停止或重启外部 Nginx")
 		return
 	}
 	body, _ = json.Marshal(map[string]string{"service": req.Service, "action": req.Action, "nginx_mode": nginxMode})

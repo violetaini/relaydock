@@ -182,7 +182,7 @@ func TestBotSimulationEndToEnd(t *testing.T) {
 		mock.clear()
 		simSendCmd(ctx, b, userTGID, "/help")
 		txt := mock.lastMessageText()
-		if !strings.Contains(txt, "Arcway Telegram Bot") || !strings.Contains(txt, "/me") {
+		if !strings.Contains(txt, "RelayDock Telegram Bot") || !strings.Contains(txt, "/me") {
 			t.Fatalf("Unexpected /help text: %s", txt)
 		}
 		t.Logf("[PASS] /help response:\n%s", txt)

@@ -31,7 +31,7 @@ func (s *Service) handleSub(ctx context.Context, b *bot.Bot, update *models.Upda
 	if !info.Bound {
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
 			ChatID: chatID,
-			Text:   "你还没绑定 Arcway 账号。/start <code>。",
+			Text:   "你还没绑定 RelayDock 账号。/start <code>。",
 		})
 		return
 	}
@@ -83,7 +83,7 @@ func (s *Service) handleTraffic(ctx context.Context, b *bot.Bot, update *models.
 
 	info, err := s.client.UserByTG(ctx, tgID)
 	if err != nil || !info.Bound {
-		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 Arcway 账号。/start <code>。"})
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 RelayDock 账号。/start <code>。"})
 		return
 	}
 	summary, err := s.client.UserSummary(ctx, info.Username)
@@ -130,7 +130,7 @@ func (s *Service) handleNodes(ctx context.Context, b *bot.Bot, update *models.Up
 
 	info, err := s.client.UserByTG(ctx, tgID)
 	if err != nil || !info.Bound {
-		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 Arcway 账号。/start <code>。"})
+		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: "你还没绑定 RelayDock 账号。/start <code>。"})
 		return
 	}
 	nodes, err := s.client.UserNodes(ctx, info.Username)

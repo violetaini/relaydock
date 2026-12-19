@@ -37,7 +37,7 @@ func (s *Service) handleNotify(ctx context.Context, b *bot.Bot, update *models.U
 	if !info.Bound {
 		_, _ = b.SendMessage(ctx, &bot.SendMessageParams{
 			ChatID: chatID,
-			Text:   "你还没绑定 Arcway 账号。先 /start <code> 绑定后再开通知。",
+			Text:   "你还没绑定 RelayDock 账号。先 /start <code> 绑定后再开通知。",
 		})
 		return
 	}
