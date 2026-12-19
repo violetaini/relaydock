@@ -22,7 +22,7 @@ import (
 )
 
 func TestMonitoringProbeEnrollment(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "")
 	ctx := context.Background()
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
@@ -245,7 +245,7 @@ func TestHostInfoSyncsInstallPlatform(t *testing.T) {
 }
 
 func TestPortableXrayServerEnrollment(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +477,7 @@ func TestMonitoringProbeWebSocketRequiresEncryptedAuth(t *testing.T) {
 }
 
 func TestInstallScriptGitHubProxyValidationAndDefaults(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)

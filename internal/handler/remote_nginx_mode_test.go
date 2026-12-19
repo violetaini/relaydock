@@ -39,7 +39,7 @@ func TestRemoteInstallerCarriesReuseExistingNginxPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	installExpiryGuardAssetFixtures(t)
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 
 	handler := NewXrayServerHandler(repo, nil, nil)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)

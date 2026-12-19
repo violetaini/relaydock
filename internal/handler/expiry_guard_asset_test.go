@@ -137,7 +137,7 @@ func TestExpiryGuardAssetRejectsNonRegularAsset(t *testing.T) {
 }
 
 func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10, 2001:db8::10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10, 2001:db8::10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet,
 		"https://panel.example/api/remote/install.sh?listen_port=25000", nil)
@@ -419,7 +419,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 }
 
 func TestRemoteInstallScriptSelectsSafeTemporaryFilesystem(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -485,7 +485,7 @@ printf 'mock 100000000 1 %s 1%% /mock\n' "$available"
 }
 
 func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10, 2001:db8::10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10, 2001:db8::10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -581,7 +581,7 @@ func TestRemoteInstallFirewallHelperReconcilesHostInputChain(t *testing.T) {
 		t.Skipf("network namespace creation is unavailable: %v", err)
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -707,7 +707,7 @@ func TestRemoteInstallFirewallHelperSerializesWithKernelLock(t *testing.T) {
 		t.Skip("sh is unavailable")
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -828,7 +828,7 @@ func TestRemoteInstallRenewalWorkersReapSleepChildren(t *testing.T) {
 		t.Skip("bash is unavailable")
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -906,7 +906,7 @@ func TestRemoteInstallRollbackAcceptsConfirmedInactiveService(t *testing.T) {
 		t.Skip("bash is unavailable")
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -959,7 +959,7 @@ func TestRemoteInstallUFWStatusFailureRequiresEnabledPolicy(t *testing.T) {
 		t.Skip("bash is unavailable")
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -1020,7 +1020,7 @@ func TestRemoteInstallActiveUFWReapplyUsesDownloadedAgent(t *testing.T) {
 		t.Skip("bash is unavailable")
 	}
 
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -1103,7 +1103,7 @@ func TestShellSingleQuotePreventsCommandSubstitution(t *testing.T) {
 }
 
 func TestRemoteInstallScriptQuotesStoredToken(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	installExpiryGuardAssetFixtures(t)
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
@@ -1151,7 +1151,7 @@ func TestRemoteInstallScriptQuotesStoredToken(t *testing.T) {
 }
 
 func TestRemoteInstallScriptIgnoresPolicyQueryOverrides(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	installExpiryGuardAssetFixtures(t)
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
@@ -1397,7 +1397,7 @@ func TestObservedRemoteAddressOnlyTrustsLocalProxyHeaders(t *testing.T) {
 }
 
 func TestRemoteInstallationHTTPLifecycleIsNonceBoundAndIdempotent(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	server, err := handler.repo.GetRemoteServerByToken(context.Background(), token)
 	if err != nil {
@@ -1468,7 +1468,7 @@ func TestRemoteInstallationHTTPLifecycleIsNonceBoundAndIdempotent(t *testing.T) 
 }
 
 func TestRemoteInstallationBeginRejectsChangedPanelPolicyContext(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	server, err := handler.repo.GetRemoteServerByToken(context.Background(), token)
 	if err != nil {
@@ -1483,7 +1483,7 @@ func TestRemoteInstallationBeginRejectsChangedPanelPolicyContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(panelSourceIPsEnv, "203.0.113.11")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.11")
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set(remoteInstallationNonceHeader, "changed-panel-policy-nonce")
 	request.Header.Set(remoteInstallationPolicyHeader, fingerprint)
@@ -1609,7 +1609,7 @@ func TestRemoteInstallScriptRejectsQueryToken(t *testing.T) {
 }
 
 func TestRemoteInstallScriptConsumesShortLivedTicketOnce(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	server, err := handler.repo.GetRemoteServerByToken(context.Background(), token)
 	if err != nil {
@@ -1637,7 +1637,7 @@ func TestRemoteInstallScriptConsumesShortLivedTicketOnce(t *testing.T) {
 }
 
 func TestRevealServerTokenReturnsAuthoritativeInstallCommand(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10 2001:db8::10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10 2001:db8::10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1687,7 +1687,7 @@ func TestRevealServerTokenReturnsAuthoritativeInstallCommand(t *testing.T) {
 }
 
 func TestRevealServerTokenRenewsExpiringCredentialBeforeIssuingInstallTicket(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	installExpiryGuardAssetFixtures(t)
 
 	for _, testCase := range []struct {
@@ -1771,7 +1771,7 @@ func TestRevealServerTokenRenewsExpiringCredentialBeforeIssuingInstallTicket(t *
 }
 
 func TestRevealServerTokenDoesNotInferTakeoverFromHistoricalStealMode(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1874,7 +1874,7 @@ func TestAuthoritativeInstallCommandDownloadsThenExecutes(t *testing.T) {
 }
 
 func TestRemoteInstallScriptRejectsInvalidPanelSourceConfiguration(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "not-an-ip")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "not-an-ip")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -2048,7 +2048,7 @@ func TestCreateRemoteServerRejectsInvalidManagementPortPair(t *testing.T) {
 }
 
 func TestCreateRemoteServerAcceptsManagementPortBoundaries(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10 2001:db8::10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10 2001:db8::10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -2092,7 +2092,7 @@ func TestCreateRemoteServerAcceptsManagementPortBoundaries(t *testing.T) {
 }
 
 func TestCreateRemoteServerPersistsConsistentTakeoverSettings(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -2132,7 +2132,7 @@ func TestCreateRemoteServerPersistsConsistentTakeoverSettings(t *testing.T) {
 }
 
 func TestCreateRemoteServerRejectsInconsistentTakeoverSettings(t *testing.T) {
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
 		t.Fatal(err)

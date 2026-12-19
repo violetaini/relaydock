@@ -88,7 +88,7 @@ func TestServerRecycleBinRetentionSettingsAndBundle(t *testing.T) {
 
 func TestServerRecycleBinSoftDeleteRestoreAdoptAndPurge(t *testing.T) {
 	// Creation validates the panel egress address before checking for duplicate names.
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "recycle-bin.db")
 	repo, err := storage.NewTrafficRepository(dbPath)

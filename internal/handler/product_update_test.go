@@ -972,7 +972,7 @@ func TestDetectSystemdUnitFromCgroupAndInstalledUnits(t *testing.T) {
 		t.Fatalf("detectInstalledSystemdUnit() = %q, want %q", got, "relaydock")
 	}
 
-	t.Setenv(productUpdateSystemdUnitEnv, "custom-relaydock")
+	t.Setenv("RELAYDOCK_"+productUpdateSystemdUnitEnv, "custom-relaydock")
 	if got := defaultSystemdUnit(); got != "custom-relaydock" {
 		t.Fatalf("defaultSystemdUnit() with env = %q, want %q", got, "custom-relaydock")
 	}

@@ -11,7 +11,7 @@ import (
 
 func generatedSnapshotFunction(t *testing.T) string {
 	t.Helper()
-	t.Setenv(panelSourceIPsEnv, "203.0.113.10")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "203.0.113.10")
 	handler, token := newExpiryGuardAssetHandler(t)
 	request := httptest.NewRequest(http.MethodGet, "https://panel.example/api/remote/install.sh", nil)
 	request.Header.Set("Authorization", "Bearer "+token)

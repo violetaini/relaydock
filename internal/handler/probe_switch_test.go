@@ -29,7 +29,7 @@ func TestProbeSwitchRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	installExpiryGuardAssetFixtures(t)
-	t.Setenv(panelSourceIPsEnv, "192.0.2.1")
+	t.Setenv("RELAYDOCK_"+panelSourceIPsEnv, "192.0.2.1")
 
 	server := &storage.RemoteServer{
 		Name: "node", Token: "test-node", XrayMode: "embedded",
