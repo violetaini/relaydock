@@ -842,7 +842,7 @@ func TestProductDatabasePathUsesServiceDataDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("productDatabasePath() error = %v", err)
 	}
-	want := filepath.Join(dataDirectory, "arcway.db")
+	want := filepath.Join(dataDirectory, "relaydock.db")
 	if path != want {
 		t.Fatalf("productDatabasePath() = %q, want %q", path, want)
 	}
@@ -853,6 +853,21 @@ func TestProductDatabasePathUsesServiceDataDirectory(t *testing.T) {
 	}
 	if path != want {
 		t.Fatalf("productDatabasePathForJob() = %q, want %q", path, want)
+	}
+
+	// An existing legacy database keeps being used (no forced migration).
+	if err := os.MkdirAll(dataDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDirectory, "arcway.db"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err = productDatabasePath(dataDirectory)
+	if err != nil {
+		t.Fatalf("productDatabasePath() legacy error = %v", err)
+	}
+	if want := filepath.Join(dataDirectory, "arcway.db"); path != want {
+		t.Fatalf("productDatabasePath() legacy = %q, want %q", path, want)
 	}
 }
 
