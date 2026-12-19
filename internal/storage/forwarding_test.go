@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -669,7 +671,7 @@ ALTER TABLE user_forward_rules_legacy RENAME TO user_forward_rules;
 	if err := fixture.repo.db.QueryRowContext(fixture.ctx, `SELECT COUNT(*) FROM pragma_table_info('user_forward_rules') WHERE name='requested_entry_port'`).Scan(&requestedColumn); err != nil {
 		t.Fatalf("inspect requested_entry_port: %v", err)
 	}
-	if err := fixture.repo.db.QueryRowContext(fixture.ctx, `SELECT instr(lower(sql),'tcp_udp')>0 AND instr(lower(sql),'between 1024 and 65535')>0 FROM sqlite_master WHERE type='table' AND name='tunnel_templates'`).Scan(&templateConstraint); err != nil {
+	if err := fixture.repo.db.QueryRowContext(fixture.ctx, `SELECT instr(lower(sql),'tcp_udp')>0 AND instr(lower(sql),'between 1 and 65535')>0 FROM sqlite_master WHERE type='table' AND name='tunnel_templates'`).Scan(&templateConstraint); err != nil {
 		t.Fatalf("inspect tunnel template constraints: %v", err)
 	}
 	if err := fixture.repo.db.QueryRowContext(fixture.ctx, `SELECT instr(lower(sql),'tcp_udp')>0 AND instr(lower(sql),'requested_entry_port')>0 FROM sqlite_master WHERE type='table' AND name='user_forward_rules'`).Scan(&forwardConstraint); err != nil {
@@ -1335,5 +1337,97 @@ func TestTunnelAcceptsDomainTargetAndConnectHost(t *testing.T) {
 	// Hop 0 next_host should be transit.ddns.example.com (from connect_host)
 	if fwd.Hops[0].NextHost != "transit.ddns.example.com" {
 		t.Fatalf("hop 0 next_host=%q want transit.ddns.example.com", fwd.Hops[0].NextHost)
+	}
+}
+
+func TestUpdateTunnelTemplatePortRangeAllowsFullRangeAndBlocksOutOfRangeForwards(t *testing.T) {
+	fixture := newForwardingStorageFixture(t)
+	now := time.Now().UTC()
+	expires := now.Add(24 * time.Hour)
+
+	tunTmpl, err := fixture.repo.CreateTunnelTemplate(fixture.ctx, TunnelTemplate{
+		Name: "port-range-check", CreatedBy: "admin", State: TunnelStateActive, Network: ForwardNetworkTCPUDP,
+		BillingMode: ManagedBillingBoth, TrafficMultiplierMilli: 1000, PortRangeStart: 1024, PortRangeEnd: 65535,
+		Hops: []TunnelTemplateHop{
+			{Position: 0, ServerID: fixture.servers[0].ID},
+			{Position: 1, ServerID: fixture.servers[1].ID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateTunnelTemplate failed: %v", err)
+	}
+
+	// Expanding range to 1..65535 succeeds when no forwards exist.
+	tunTmpl.PortRangeStart = 1
+	tunTmpl.PortRangeEnd = 65535
+	tunTmpl, err = fixture.repo.UpdateTunnelTemplate(fixture.ctx, tunTmpl.PublicID, *tunTmpl, tunTmpl.Version, "admin")
+	if err != nil {
+		t.Fatalf("UpdateTunnelTemplate(1..65535) failed: %v", err)
+	}
+	if tunTmpl.PortRangeStart != 1 || tunTmpl.PortRangeEnd != 65535 {
+		t.Fatalf("got range %d..%d want 1..65535", tunTmpl.PortRangeStart, tunTmpl.PortRangeEnd)
+	}
+
+	grant, err := fixture.repo.CreateUserTunnelGrant(fixture.ctx, UserTunnelGrant{
+		PublicID: "grant-port-range", Username: "alice", TunnelID: tunTmpl.ID, State: TunnelStateActive, Enabled: true,
+		StartsAt: now.Add(-time.Hour), ExpiresAt: &expires, MaxActiveForwards: 10,
+		BillingModeOverride:     forwardingBillingModePtr(ManagedBillingBoth),
+		AllowCustomPublicTarget: true, CreatedBy: "admin",
+	})
+	if err != nil {
+		t.Fatalf("CreateUserTunnelGrant failed: %v", err)
+	}
+
+	// Create a forward using a low port (< 1024) on entry hop.
+	fwd, err := fixture.repo.CreateUserForward(fixture.ctx, CreateUserForwardInput{
+		Username: "alice", Name: "low-port-fwd", GrantPublicID: grant.PublicID,
+		TargetType: "custom", TargetHost: "1.1.1.1", TargetPort: 443,
+		RequestedEntryPort: 443, EffectiveExpiresAt: &expires, Actor: "alice",
+	})
+	if err != nil {
+		t.Fatalf("CreateUserForward(port=443) failed: %v", err)
+	}
+	transitPort := fwd.Hops[1].ListenPort
+
+	// Narrowing range so entry port 443 is excluded must fail with ErrForwardingConflict.
+	narrow := *tunTmpl
+	narrow.PortRangeStart = 1024
+	narrow.PortRangeEnd = 65535
+	if _, err := fixture.repo.UpdateTunnelTemplate(fixture.ctx, tunTmpl.PublicID, narrow, tunTmpl.Version, "admin"); !errors.Is(err, ErrForwardingConflict) || !strings.Contains(err.Error(), "443") {
+		t.Fatalf("narrow excluding entry port err=%v, want ErrForwardingConflict mentioning 443", err)
+	}
+
+	// Narrowing range so transit hop listen port is excluded must fail with ErrForwardingConflict.
+	narrowTransit := *tunTmpl
+	narrowTransit.PortRangeStart = 1
+	narrowTransit.PortRangeEnd = transitPort - 1
+	if transitPort > 444 {
+		if _, err := fixture.repo.UpdateTunnelTemplate(fixture.ctx, tunTmpl.PublicID, narrowTransit, tunTmpl.Version, "admin"); !errors.Is(err, ErrForwardingConflict) || !strings.Contains(err.Error(), fmt.Sprintf("%d", transitPort)) {
+			t.Fatalf("narrow excluding transit port %d err=%v, want ErrForwardingConflict", transitPort, err)
+		}
+	}
+
+	// Narrowing range that still covers both entry port and transit port must succeed.
+	minPort, maxPort := 443, transitPort
+	if transitPort < minPort {
+		minPort, maxPort = transitPort, 443
+	}
+	cover := *tunTmpl
+	cover.PortRangeStart = minPort
+	cover.PortRangeEnd = maxPort
+	tunTmpl, err = fixture.repo.UpdateTunnelTemplate(fixture.ctx, tunTmpl.PublicID, cover, tunTmpl.Version, "admin")
+	if err != nil {
+		t.Fatalf("UpdateTunnelTemplate covering existing ports (%d..%d) failed: %v", minPort, maxPort, err)
+	}
+
+	// Once the forward is marked deleted, any valid range 1..65535 is allowed again.
+	if _, err := fixture.repo.db.ExecContext(fixture.ctx, `UPDATE user_forward_rules SET desired_state='deleted' WHERE id=?`, fwd.ID); err != nil {
+		t.Fatalf("mark forward deleted: %v", err)
+	}
+	reopen := *tunTmpl
+	reopen.PortRangeStart = 1000
+	reopen.PortRangeEnd = 2000
+	if _, err := fixture.repo.UpdateTunnelTemplate(fixture.ctx, tunTmpl.PublicID, reopen, tunTmpl.Version, "admin"); err != nil {
+		t.Fatalf("UpdateTunnelTemplate after deleting forward failed: %v", err)
 	}
 }

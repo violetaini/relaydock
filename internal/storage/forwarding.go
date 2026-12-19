@@ -236,8 +236,8 @@ CREATE TABLE IF NOT EXISTS tunnel_templates (
  max_total_forwards INTEGER NOT NULL DEFAULT 0 CHECK(max_total_forwards >= 0),
  allow_managed_target INTEGER NOT NULL DEFAULT 1 CHECK(allow_managed_target IN (0,1)),
  allow_custom_public_target INTEGER NOT NULL DEFAULT 0 CHECK(allow_custom_public_target IN (0,1)),
-	port_range_start INTEGER NOT NULL DEFAULT 1024 CHECK(port_range_start BETWEEN 1024 AND 65535),
-	port_range_end INTEGER NOT NULL DEFAULT 65535 CHECK(port_range_end BETWEEN 1024 AND 65535),
+	port_range_start INTEGER NOT NULL DEFAULT 1024 CHECK(port_range_start BETWEEN 1 AND 65535),
+	port_range_end INTEGER NOT NULL DEFAULT 65535 CHECK(port_range_end BETWEEN 1 AND 65535),
  version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -275,7 +275,7 @@ CREATE TABLE IF NOT EXISTS user_forward_rules (
  target_host TEXT NOT NULL, target_port INTEGER NOT NULL CHECK(target_port BETWEEN 1 AND 65535),
  network TEXT NOT NULL DEFAULT 'tcp_udp' CHECK(network IN ('tcp','tcp_udp')),
  source_cidrs TEXT NOT NULL DEFAULT '[]',
-	requested_entry_port INTEGER NOT NULL DEFAULT 0 CHECK(requested_entry_port = 0 OR requested_entry_port BETWEEN 1024 AND 65535),
+	requested_entry_port INTEGER NOT NULL DEFAULT 0 CHECK(requested_entry_port = 0 OR requested_entry_port BETWEEN 1 AND 65535),
  allocated_entry_port INTEGER NOT NULL DEFAULT 0,
  desired_state TEXT NOT NULL DEFAULT 'active' CHECK(desired_state IN ('active','inactive','deleted')),
  observed_state TEXT NOT NULL DEFAULT 'pending' CHECK(observed_state IN ('pending','provisioning','active','suspended','cleanup_pending','error')),
@@ -492,14 +492,16 @@ func (r *TrafficRepository) migrateForwardingChecks() error {
 	forwardSQL = strings.ToLower(forwardSQL)
 	needsTemplateRebuild := !strings.Contains(templateSQL, ForwardNetworkTCPUDP) ||
 		strings.Contains(templateSQL, "between 39000 and 40000") || !strings.Contains(templateSQL, "'upload'") ||
-		strings.Contains(templateSQL, "allow_custom_public_target = 0")
+		strings.Contains(templateSQL, "allow_custom_public_target = 0") ||
+		strings.Contains(templateSQL, "between 1024 and 65535")
 	needsGrantRebuild := !strings.Contains(grantSQL, "'upload'") ||
 		!strings.Contains(grantSQL, "billing_mode_override text not null") ||
 		strings.Contains(grantSQL, "allow_custom_public_target = 0")
 	hasRequestedEntryPort := strings.Contains(forwardSQL, "requested_entry_port")
 	needsForwardRebuild := !strings.Contains(forwardSQL, ForwardNetworkTCPUDP) ||
 		!hasRequestedEntryPort || !strings.Contains(forwardSQL, "'upload'") ||
-		!strings.Contains(forwardSQL, "'custom'")
+		!strings.Contains(forwardSQL, "'custom'") ||
+		strings.Contains(forwardSQL, "between 1024 and 65535")
 
 	if needsTemplateRebuild {
 		if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS tunnel_templates_forwarding_new;
@@ -513,8 +515,8 @@ CREATE TABLE tunnel_templates_forwarding_new (
  max_total_forwards INTEGER NOT NULL DEFAULT 0 CHECK(max_total_forwards >= 0),
  allow_managed_target INTEGER NOT NULL DEFAULT 1 CHECK(allow_managed_target IN (0,1)),
  allow_custom_public_target INTEGER NOT NULL DEFAULT 0 CHECK(allow_custom_public_target IN (0,1)),
- port_range_start INTEGER NOT NULL DEFAULT 1024 CHECK(port_range_start BETWEEN 1024 AND 65535),
- port_range_end INTEGER NOT NULL DEFAULT 65535 CHECK(port_range_end BETWEEN 1024 AND 65535),
+ port_range_start INTEGER NOT NULL DEFAULT 1024 CHECK(port_range_start BETWEEN 1 AND 65535),
+ port_range_end INTEGER NOT NULL DEFAULT 65535 CHECK(port_range_end BETWEEN 1 AND 65535),
  version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -581,7 +583,7 @@ CREATE TABLE user_forward_rules_forwarding_new (
  target_host TEXT NOT NULL, target_port INTEGER NOT NULL CHECK(target_port BETWEEN 1 AND 65535),
  network TEXT NOT NULL DEFAULT 'tcp_udp' CHECK(network IN ('tcp','tcp_udp')),
  source_cidrs TEXT NOT NULL DEFAULT '[]',
- requested_entry_port INTEGER NOT NULL DEFAULT 0 CHECK(requested_entry_port = 0 OR requested_entry_port BETWEEN 1024 AND 65535),
+ requested_entry_port INTEGER NOT NULL DEFAULT 0 CHECK(requested_entry_port = 0 OR requested_entry_port BETWEEN 1 AND 65535),
  allocated_entry_port INTEGER NOT NULL DEFAULT 0,
  desired_state TEXT NOT NULL DEFAULT 'active' CHECK(desired_state IN ('active','inactive','deleted')),
  observed_state TEXT NOT NULL DEFAULT 'pending' CHECK(observed_state IN ('pending','provisioning','active','suspended','cleanup_pending','error')),
@@ -865,7 +867,7 @@ func normalizeTemplate(t *TunnelTemplate) error {
 	}
 	if t.State != TunnelStateActive && t.State != TunnelStateDraining && t.State != TunnelStateSuspended ||
 		t.Network != ForwardNetworkTCPUDP || !isForwardingBillingMode(t.BillingMode) ||
-		t.TrafficMultiplierMilli <= 0 || t.MaxTotalForwards < 0 || t.PortRangeStart < 1024 ||
+		t.TrafficMultiplierMilli <= 0 || t.MaxTotalForwards < 0 || t.PortRangeStart < 1 ||
 		t.PortRangeEnd > 65535 || t.PortRangeStart > t.PortRangeEnd {
 		return ErrForwardingInvalid
 	}
@@ -1046,6 +1048,11 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 	defer tx.Rollback()
 	if err := validateTunnelServersTx(ctx, tx, in.Hops); err != nil {
 		return nil, err
+	}
+	if in.PortRangeStart != current.PortRangeStart || in.PortRangeEnd != current.PortRangeEnd {
+		if err := validateTunnelPortRangeForExistingForwardsTx(ctx, tx, current.ID, in.PortRangeStart, in.PortRangeEnd); err != nil {
+			return nil, err
+		}
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE tunnel_templates SET name=?,description=?,state=?,network=?,billing_mode=?,traffic_multiplier_milli=?,max_total_forwards=?,port_range_start=?,port_range_end=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?`, in.Name, in.Description, in.State, in.Network, in.BillingMode, in.TrafficMultiplierMilli, in.MaxTotalForwards, in.PortRangeStart, in.PortRangeEnd, current.ID, expectedVersion)
 	if err != nil {
@@ -1747,9 +1754,67 @@ func forwardReservationNetworks(network string) ([]string, []string, error) {
 	}
 }
 
+func validateTunnelPortRangeForExistingForwardsTx(ctx context.Context, tx *sql.Tx, tunnelID int64, start, end int) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT f.id, f.name, f.allocated_entry_port, f.requested_entry_port, COALESCE(h.listen_port, 0)
+		FROM user_forward_rules f
+		JOIN user_tunnel_grants g ON g.id = f.grant_id
+		LEFT JOIN user_forward_hops h ON h.forward_id = f.id
+		WHERE g.tunnel_id = ?
+		  AND f.desired_state != 'deleted'
+		  AND (
+			(f.allocated_entry_port > 0 AND (f.allocated_entry_port < ? OR f.allocated_entry_port > ?))
+			OR (f.requested_entry_port > 0 AND (f.requested_entry_port < ? OR f.requested_entry_port > ?))
+			OR (COALESCE(h.listen_port, 0) > 0 AND (h.listen_port < ? OR h.listen_port > ?))
+		  )
+		ORDER BY f.id, h.position
+	`, tunnelID, start, end, start, end, start, end)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	seen := make(map[string]bool)
+	var conflicts []string
+	for rows.Next() {
+		var fid int64
+		var name string
+		var entryPort, requestedPort, hopPort int
+		if err := rows.Scan(&fid, &name, &entryPort, &requestedPort, &hopPort); err != nil {
+			return err
+		}
+		displayName := strings.TrimSpace(name)
+		if displayName == "" {
+			displayName = fmt.Sprintf("#%d", fid)
+		}
+		for _, port := range []int{entryPort, requestedPort, hopPort} {
+			if port <= 0 || (port >= start && port <= end) {
+				continue
+			}
+			key := fmt.Sprintf("%d:%d", fid, port)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			conflicts = append(conflicts, fmt.Sprintf("%s:%d", displayName, port))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	summary := strings.Join(conflicts, "、")
+	if len(conflicts) > 5 {
+		summary = strings.Join(conflicts[:5], "、") + fmt.Sprintf(" 等 %d 个端口", len(conflicts))
+	}
+	return fmt.Errorf("%w: 已有转发端口超出新范围（%d–%d）：%s，请先调整或删除相关转发", ErrForwardingConflict, start, end, summary)
+}
+
 func findCommonForwardPortTx(ctx context.Context, tx *sql.Tx, serverIDs []int64, network string, start, end, requested int, excluded map[int]bool) (int, error) {
 	span := end - start + 1
-	if len(serverIDs) == 0 || start < 1024 || end > 65535 || span <= 0 || requested < 0 || requested > 65535 {
+	if len(serverIDs) == 0 || start < 1 || end > 65535 || span <= 0 || requested < 0 || requested > 65535 {
 		return 0, ErrForwardingInvalid
 	}
 	_, conflictNetworks, err := forwardReservationNetworks(network)

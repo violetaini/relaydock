@@ -1021,7 +1021,7 @@ func validateCreateForwardRequest(req createForwardRequest) error {
 	default:
 		return storage.ErrForwardingInvalid
 	}
-	if req.RequestedEntryPort != 0 && (req.RequestedEntryPort < 1024 || req.RequestedEntryPort > 65535) {
+	if req.RequestedEntryPort != 0 && (req.RequestedEntryPort < 1 || req.RequestedEntryPort > 65535) {
 		return storage.ErrForwardingInvalid
 	}
 	targetType := strings.TrimSpace(req.Target.Type)

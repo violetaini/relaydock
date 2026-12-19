@@ -629,9 +629,12 @@ func TestForwardingExhaustedAutomaticRangeKeepsRetryableIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tunnel.PortRangeStart = forward.AllocatedEntryPort
-	tunnel.PortRangeEnd = forward.AllocatedEntryPort
-	if _, err := fixture.repo.UpdateTunnelTemplate(ctx, tunnel.PublicID, *tunnel, tunnel.Version, "admin"); err != nil {
+	db, err := sql.Open("sqlite", fixture.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `UPDATE tunnel_templates SET port_range_start=?, port_range_end=? WHERE id=?`, forward.AllocatedEntryPort, forward.AllocatedEntryPort, tunnel.ID); err != nil {
 		t.Fatal(err)
 	}
 	resourceIDs := make([]string, len(forward.Hops))
