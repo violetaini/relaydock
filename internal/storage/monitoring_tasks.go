@@ -250,7 +250,8 @@ func ValidateMonitoringPingTarget(typ, target string) (normType, normTarget, hos
 			rawURL = "https://" + rawURL
 		}
 		u, parseErr := url.Parse(rawURL)
-		if parseErr != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if parseErr != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			strings.EqualFold(u.Hostname(), "http") || strings.EqualFold(u.Hostname(), "https") {
 			return "", "", "", 0, errors.New("invalid HTTP ping target")
 		}
 		host = u.Hostname()
