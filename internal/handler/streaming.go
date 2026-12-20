@@ -77,12 +77,13 @@ func (p *PluginMarket) AdminStreaming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type serverInfo struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
+		ID          int64  `json:"id"`
+		Name        string `json:"name"`
+		CountryCode string `json:"country_code,omitempty"`
 	}
 	infos := make([]serverInfo, 0, len(servers))
 	for _, s := range servers {
-		infos = append(infos, serverInfo{ID: s.ID, Name: s.Name})
+		infos = append(infos, serverInfo{ID: s.ID, Name: s.Name, CountryCode: resolveServerCountryCode(ctx, p.repo, s)})
 	}
 	if latest == nil {
 		latest = []storage.StreamingResult{}

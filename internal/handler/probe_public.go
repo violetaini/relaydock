@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -89,6 +90,13 @@ type probeServer struct {
 	BillingCycle int      `json:"billing_cycle,omitempty"`
 	ExpiredAt    string   `json:"expired_at,omitempty"`
 	AutoRenewal  bool     `json:"auto_renewal,omitempty"`
+	Streaming    []publicStreaming `json:"streaming,omitempty"`
+}
+
+type publicStreaming struct {
+	Service string `json:"service"`
+	Status  string `json:"status"`
+	Region  string `json:"region,omitempty"`
 }
 
 // InvalidateCache clears the cached public probe payload so billing or metadata edits show up immediately.
@@ -187,6 +195,32 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		publicKey, _ = h.repo.MonitoringPublicKey(ctx)
 	}
 	billingMap, _ := h.repo.GetRemoteServerBillingMap(ctx)
+	streamingCfg := h.repo.StreamingConfig(ctx)
+	streamingPublic := streamingCfg.Enabled && streamingCfg.Public
+	streamingByServer := map[int64][]publicStreaming{}
+	if streamingPublic {
+		if latest, err := h.repo.LatestStreamingResults(ctx); err == nil {
+			byKey := map[string]publicStreaming{}
+			order := map[int64][]string{}
+			for _, res := range latest {
+				key := res.Service
+				// Prefer IPv4; IPv6 fills in only when IPv4 is missing/error.
+				existing, seen := byKey[fmt.Sprintf("%d:%s", res.ServerID, key)]
+				if seen && existing.Status != "error" {
+					continue
+				}
+				if !seen {
+					order[res.ServerID] = append(order[res.ServerID], key)
+				}
+				byKey[fmt.Sprintf("%d:%s", res.ServerID, key)] = publicStreaming{Service: res.Service, Status: res.Status, Region: res.Region}
+			}
+			for serverID, services := range order {
+				for _, svc := range services {
+					streamingByServer[serverID] = append(streamingByServer[serverID], byKey[fmt.Sprintf("%d:%s", serverID, svc)])
+				}
+			}
+		}
+	}
 	out := make([]probeServer, 0, len(selected))
 	for i := range servers {
 		server := &servers[i]
@@ -241,6 +275,9 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 			}
 		}
 		applyProbeHostInfoFallback(&probe, h.probeStore, dbHost, server.ID, showCPU)
+		if streamingPublic {
+			probe.Streaming = streamingByServer[server.ID]
+		}
 		out = append(out, probe)
 	}
 
