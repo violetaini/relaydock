@@ -12,7 +12,7 @@ import (
 	"github.com/violetaini/relaydock/templates"
 )
 
-const nginxBridgeHelperStart = "cat > /usr/local/sbin/arcway-nginx-bridge << 'EOF'\n"
+const nginxBridgeHelperStart = "cat > /usr/local/sbin/${NGINX_BRIDGE_NAME} << 'EOF'\n"
 
 func generatedNginxBridgeHelper(t *testing.T) string {
 	t.Helper()
@@ -69,12 +69,12 @@ func TestRemoteInstallNginxBridgeAsset(t *testing.T) {
 
 	installScript := responseInstallScriptForNginxBridge(t)
 	for _, expected := range []string{
-		"/usr/local/sbin/arcway-nginx-bridge",
-		"ExecStartPre=/usr/local/sbin/arcway-nginx-bridge",
-		"/usr/local/sbin/arcway-nginx-bridge || return 1",
-		`print "/usr/local/sbin/arcway-nginx-bridge || exit 1"`,
-		"/www/server/panel/vhost/nginx/zz_arcway_loader.conf",
-		"/www/server/panel/vhost/nginx/tcp/zz_arcway_loader.conf",
+		"/usr/local/sbin/${NGINX_BRIDGE_NAME}",
+		"ExecStartPre=/usr/local/sbin/${NGINX_BRIDGE_NAME}",
+		"/usr/local/sbin/relaydock-nginx-bridge || return 1",
+		`print "/usr/local/sbin/${NGINX_BRIDGE_NAME} || exit 1"`,
+		"/www/server/panel/vhost/nginx/zz_relaydock_loader.conf",
+		"/www/server/panel/vhost/nginx/tcp/zz_relaydock_loader.conf",
 		`NGINX_CONF_PATH="${NGINX_PREFIX%/}/conf/nginx.conf"`,
 	} {
 		if !strings.Contains(installScript, expected) {
@@ -140,7 +140,7 @@ func newNginxBridgeFixture(t *testing.T) nginxBridgeFixture {
 	helper = strings.ReplaceAll(helper, "/www/server/panel/vhost/nginx", vhostDir)
 	helper = strings.ReplaceAll(helper, "/www/server/nginx", btPrefix)
 	helper = strings.ReplaceAll(helper, "/usr/local/nginx", managedRoot)
-	helper = strings.ReplaceAll(helper, "/run/arcway-nginx-bridge", filepath.Join(runDir, "arcway-nginx-bridge"))
+	helper = strings.ReplaceAll(helper, "/run/relaydock-nginx-bridge", filepath.Join(runDir, "relaydock-nginx-bridge"))
 	helper = strings.ReplaceAll(helper, `chown root:root "$temp"`, `true`)
 	helperPath := filepath.Join(root, "arcway-nginx-bridge")
 	if err := os.WriteFile(helperPath, []byte(helper), 0700); err != nil {
@@ -149,8 +149,8 @@ func newNginxBridgeFixture(t *testing.T) nginxBridgeFixture {
 
 	logPath := filepath.Join(root, "nginx.log")
 	reloadFailMarker := filepath.Join(root, "reload.failed")
-	httpLoader := filepath.Join(vhostDir, "zz_arcway_loader.conf")
-	streamLoader := filepath.Join(streamDir, "zz_arcway_loader.conf")
+	httpLoader := filepath.Join(vhostDir, "zz_relaydock_loader.conf")
+	streamLoader := filepath.Join(streamDir, "zz_relaydock_loader.conf")
 	fakeNginx := `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_NGINX_LOG"
 case " $* " in

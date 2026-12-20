@@ -1031,7 +1031,7 @@ func TestRemoteInstallActiveUFWReapplyUsesDownloadedAgent(t *testing.T) {
 	}
 
 	script := response.Body.String()
-	end := strings.Index(script, "\ncat > /usr/local/sbin/arcway-nginx-bridge")
+	end := strings.Index(script, "\ncat > /usr/local/sbin/${NGINX_BRIDGE_NAME}")
 	if end < 0 {
 		t.Fatal("generated installer is missing the post-UFW boundary")
 	}
