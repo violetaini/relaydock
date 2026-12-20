@@ -82,8 +82,24 @@ type probeServer struct {
 	OSVersion string   `json:"os_version,omitempty"`
 	HostArch  string   `json:"host_arch,omitempty"`
 	CPUModel  string   `json:"cpu_model,omitempty"`
-	CPUCores  int      `json:"cpu_cores,omitempty"`
-	UptimeSec *int64   `json:"uptime_sec,omitempty"`
+	CPUCores     int      `json:"cpu_cores,omitempty"`
+	UptimeSec    *int64   `json:"uptime_sec,omitempty"`
+	Price        *float64 `json:"price,omitempty"`
+	Currency     string   `json:"currency,omitempty"`
+	BillingCycle int      `json:"billing_cycle,omitempty"`
+	ExpiredAt    string   `json:"expired_at,omitempty"`
+	AutoRenewal  bool     `json:"auto_renewal,omitempty"`
+}
+
+// InvalidateCache clears the cached public probe payload so billing or metadata edits show up immediately.
+func (h *ProbePublicHandler) InvalidateCache() {
+	if h == nil {
+		return
+	}
+	h.cacheMu.Lock()
+	h.cache = nil
+	h.cacheUntil = time.Time{}
+	h.cacheMu.Unlock()
 }
 
 // ServeHTTP handles GET /api/public/probe-servers.  It intentionally returns
@@ -170,6 +186,7 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 	if monitoringPublicEnabled(ctx, h.repo) {
 		publicKey, _ = h.repo.MonitoringPublicKey(ctx)
 	}
+	billingMap, _ := h.repo.GetRemoteServerBillingMap(ctx)
 	out := make([]probeServer, 0, len(selected))
 	for i := range servers {
 		server := &servers[i]
@@ -179,6 +196,20 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 
 		probe := probeServer{
 			Online: (h.wsHandler != nil && h.wsHandler.IsConnected(server.Token)) || server.Status == storage.RemoteServerStatusConnected,
+		}
+		if b, ok := billingMap[server.ID]; ok {
+			if b.Price != 0 {
+				price := b.Price
+				probe.Price = &price
+				probe.Currency = b.Currency
+				probe.BillingCycle = b.BillingCycle
+			}
+			if b.ExpiredAt != "" {
+				probe.ExpiredAt = b.ExpiredAt
+			}
+			if b.AutoRenewal {
+				probe.AutoRenewal = true
+			}
 		}
 		// Country code is safe to expose while addresses are not. The resolver
 		// only returns a cached two-letter value and queues any slow lookup.

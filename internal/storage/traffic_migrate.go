@@ -1502,6 +1502,22 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	if err := r.ensureRemoteServerColumn("auto_update_agent", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
+	// 服务器账单与剩余价值统计字段（对齐 Komari）
+	if err := r.ensureRemoteServerColumn("billing_price", "REAL NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("billing_currency", "TEXT NOT NULL DEFAULT '$'"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("billing_cycle", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("billing_expired_at", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := r.ensureRemoteServerColumn("billing_auto_renewal", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	// 服务器软删除回收站字段
 	if err := r.ensureRemoteServerColumn("deleted_at", "TIMESTAMP"); err != nil {
 		return err

@@ -551,6 +551,7 @@ func main() {
 	mux.Handle("/api/admin/remote-servers/add-shared", auth.RequireAdmin(tokenStore, userRepo, handler.NewAddSharedServerHandler(repo)))
 	mux.Handle("/api/admin/remote-servers/update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServer)))
 	mux.Handle("/api/admin/remote-servers/auto-update", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServerAutoUpdate)))
+	mux.Handle("/api/admin/remote-servers/billing", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.UpdateRemoteServerBilling)))
 	mux.Handle("/api/admin/remote-servers/reorder", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.ReorderRemoteServers)))
 	mux.Handle("/api/admin/remote-servers/delete-impact", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.GetRemoteServerDeleteImpact)))
 	mux.Handle("/api/admin/remote-servers/cleanup-forwarding", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(xrayServerHandler.CleanupRemoteServerForwardingConflicts)))
@@ -1160,8 +1161,10 @@ func main() {
 	// 同一个严格白名单 DTO；伪装关闭时 HTTP 返回 {enabled:false}，WS 返回 404。
 	// 走明文(前端 shouldEncrypt 已放行 /api/public/);此处 remoteWSHandler 已构造(见上文)。
 	probePublicHandler := handler.NewProbePublicHandler(repo, remoteWSHandler, probeMetricsStore)
+	xrayServerHandler.SetBillingUpdatedCallback(probePublicHandler.InvalidateCache)
 	mux.Handle("/api/public/probe-servers", probePublicHandler)
 	mux.Handle("/api/public/probe-ws", handler.NewProbeWSHandler(probePublicHandler))
+	mux.Handle("/api/public/exchange-rates", handler.NewExchangeRateHandler())
 
 	// 伪装探针配置(开关 + 标题 + 展示的服务器 + 是否显名)
 	mux.Handle("/api/admin/system-settings/probe-disguise", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1587,6 +1590,8 @@ func main() {
 	go handler.StartSubscriptionHealthUpdater(collectorCtx, repo)
 	// 启动受管服务器 Agent 后台自动平滑更新任务
 	go handler.StartAgentAutoUpdater(collectorCtx, agentVersionHandler, remoteManageHandler, repo)
+	// 启动服务器账单自动续费任务（到期且在线时自动按计费周期顺延）
+	go handler.StartBillingAutoRenewer(collectorCtx, repo, remoteWSHandler, probePublicHandler.InvalidateCache)
 	// 启动控制端面板与已安装插件后台自动更新任务
 	go handler.StartPanelAutoUpdater(collectorCtx, repo)
 	go pluginMarket.StartAutoUpdater(collectorCtx)

@@ -295,10 +295,20 @@ func (h *XrayServerHandler) BuildRemoteServersList(ctx context.Context) RemoteSe
 			nodeTrafficByServer[nt.ServerID] = append(nodeTrafficByServer[nt.ServerID], nt)
 		}
 	}
+	billingByServer, _ := h.repo.GetRemoteServerBillingMap(ctx)
 
 	// 使用流量和入站信息构建扩展服务器列表
 	extendedServers := make([]RemoteServerExtended, 0, len(servers))
 	for _, server := range servers {
+		if b, ok := billingByServer[server.ID]; ok {
+			server.Price = b.Price
+			server.Currency = b.Currency
+			server.BillingCycle = b.BillingCycle
+			server.ExpiredAt = b.ExpiredAt
+			server.AutoRenewal = b.AutoRenewal
+		} else if server.Currency == "" {
+			server.Currency = storage.DefaultBillingCurrency
+		}
 		extended := RemoteServerExtended{
 			RemoteServer: server,
 			Inbounds:     []RemoteServerInboundInfo{},

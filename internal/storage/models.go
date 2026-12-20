@@ -988,6 +988,12 @@ type RemoteServer struct {
 	LastTrafficResetAt *time.Time `json:"last_traffic_reset_at,omitempty"`
 	IsFederated        bool       `json:"is_federated"`      // 是否为接入的"分享服务器"(联邦)，非持久化字段
 	FederationPrefix   string     `json:"federation_prefix"` // 分享服务器上新增入站的 tag 前缀，非持久化字段
+	// 账单与价值统计字段（对齐 Komari）
+	Price        float64 `json:"price"`                // 0=不显示, -1=免费, >0=实际价格
+	Currency     string  `json:"currency"`             // 货币符号（¥ $ € £ ₽ ₣ ₹ ₫ ฿ 等）
+	BillingCycle int     `json:"billing_cycle"`        // 计费周期（天）
+	ExpiredAt    string  `json:"expired_at,omitempty"` // 到期日期（YYYY-MM-DD，避免时区偏移）
+	AutoRenewal  bool    `json:"auto_renewal"`         // 过期且在线时自动顺延
 	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
 	PurgeAfter         *time.Time `json:"purge_after,omitempty"`
 	DeleteReason       string     `json:"delete_reason,omitempty"`
