@@ -362,6 +362,7 @@ func (m *PluginMarket) MonitoringRenderer(w http.ResponseWriter, r *http.Request
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	const fontOverrideCSS = `@font-face{font-family:PanelLatin;src:local("Times New Roman"),local("TimesNewRomanPSMT"),local("Times");unicode-range:U+0000-024F}@font-face{font-family:PanelHan;src:local("STKaiti"),local("华文楷体"),local("KaiTi"),local("楷体"),local("Kaiti SC"),local("BiauKai"),local("DFKai-SB");unicode-range:U+2E80-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-3134F}:root[data-font=serif]{--font-stack:PanelLatin,PanelHan,"Times New Roman","STKaiti","华文楷体","KaiTi","楷体",serif}`
 	_, _ = io.WriteString(w, `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>监控图表</title><style>`+
-		archive.Style+`</style></head><body><main id="charts"></main><script>`+archive.Script+`</script></body></html>`)
+		archive.Style+fontOverrideCSS+`</style></head><body><main id="charts"></main><script>`+archive.Script+`</script></body></html>`)
 }

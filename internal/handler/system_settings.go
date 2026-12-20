@@ -1280,6 +1280,9 @@ func (h *SystemSettingsHandler) brandingSettings(ctx context.Context) (brandingS
 	if b.LoginTheme == "" {
 		b.LoginTheme = "glass"
 	}
+	if b.FontPreset == "" {
+		b.FontPreset = "classic-serif"
+	}
 	return b, nil
 }
 

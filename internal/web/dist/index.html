@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-server-theme="__RELAYDOCK_DEFAULT_THEME__">
+<html lang="zh-CN" data-font-preset="classic-serif" data-server-theme="__RELAYDOCK_DEFAULT_THEME__">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -53,16 +53,19 @@
       }
       @font-face {
         font-family: PanelLatin;
-        src: local("Times New Roman");
+        src: local("Times New Roman"), local("TimesNewRomanPSMT"), local("Times");
         unicode-range: U+0000-024F;
       }
       @font-face {
         font-family: PanelHan;
-        src: local("STKaiti"), local("华文楷体"), local("KaiTi"), local("楷体");
+        src: local("STKaiti"), local("华文楷体"), local("KaiTi"), local("楷体"), local("Kaiti SC"), local("BiauKai"), local("DFKai-SB");
         unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-3134F;
       }
+      html[data-font-preset="classic-serif"],
       html[data-font-preset="classic-serif"] body,
-      html[data-font-preset="classic-serif"] body * {
+      html[data-font-preset="classic-serif"] body *,
+      html[data-font-preset="classic-serif"] body *::before,
+      html[data-font-preset="classic-serif"] body *::after {
         font-family: PanelLatin, PanelHan, "Times New Roman", "STKaiti", "华文楷体", "KaiTi", "楷体", serif !important;
       }
     </style>
@@ -74,13 +77,13 @@
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
         const serverStyle = document.documentElement.dataset.serverTheme;
         document.documentElement.dataset.styleTheme = ["flat", "pixel", "anime"].includes(serverStyle) ? serverStyle : "flat";
-        const savedFont = localStorage.getItem("arcway-font-preset");
-        document.documentElement.dataset.fontPreset = savedFont || "classic-serif";
+        const savedFont = localStorage.getItem("relaydock-font-preset") || localStorage.getItem("arcway-font-preset");
+        document.documentElement.dataset.fontPreset = savedFont === "default" ? "default" : "classic-serif";
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-IC8-Zje2.js"></script>
+    <script type="module" crossorigin src="/assets/index-CeHRLfll.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/ui-C7AOwxl0.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-B5CPCpax.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-BXm97iUD.css">
   </head>
   <body>
     <div id="root">
