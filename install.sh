@@ -1345,10 +1345,10 @@ get_public_ip() {
         return 0
     fi
     local ip=""
-    ip=$(curl -4 -s --connect-timeout 2 https://api.ipify.org 2>/dev/null || true)
-    [ -z "$ip" ] && ip=$(curl -4 -s --connect-timeout 2 https://ifconfig.me 2>/dev/null || true)
-    [ -z "$ip" ] && ip=$(curl -4 -s --connect-timeout 2 https://icanhazip.com 2>/dev/null || true)
-    [ -z "$ip" ] && ip=$(curl -4 -s --connect-timeout 2 https://ip.sb 2>/dev/null || true)
+    ip=$(curl --proto '=https' --tlsv1.2 -4 -fsS --connect-timeout 2 --max-time 5 https://api.ipify.org 2>/dev/null || true)
+    [ -z "$ip" ] && ip=$(curl --proto '=https' --tlsv1.2 -4 -fsS --connect-timeout 2 --max-time 5 https://ifconfig.me 2>/dev/null || true)
+    [ -z "$ip" ] && ip=$(curl --proto '=https' --tlsv1.2 -4 -fsS --connect-timeout 2 --max-time 5 https://icanhazip.com 2>/dev/null || true)
+    [ -z "$ip" ] && ip=$(curl --proto '=https' --tlsv1.2 -4 -fsS --connect-timeout 2 --max-time 5 https://ip.sb 2>/dev/null || true)
     if [ -z "$ip" ]; then
         ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     fi
@@ -1398,6 +1398,27 @@ configure_firewall() {
         if ! iptables -C INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1; then
             iptables -I INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1 || true
         fi
+    fi
+}
+
+# 审计低危：卸载/改端口时清理 configure_firewall 曾经放行的旧端口，
+# 避免服务已移除但防火墙仍长期放行。只删本脚本添加的精确规则。
+remove_firewall_port() {
+    [ -n "${MOCK_STATE_DIR:-}" ] && return 0
+    local port="$1"
+    case "$port" in ''|*[!0-9]*) return 0 ;; esac
+    echo_info "清理防火墙旧端口放行: $port/tcp..."
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qw "active"; then
+        ufw --force delete allow "${port}/tcp" >/dev/null 2>&1 || true
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+        firewall-cmd --zone=public --remove-port="${port}/tcp" --permanent >/dev/null 2>&1 || true
+        firewall-cmd --reload >/dev/null 2>&1 || true
+    fi
+    if command -v iptables >/dev/null 2>&1; then
+        while iptables -C INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1; do
+            iptables -D INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1 || break
+        done
     fi
 }
 
@@ -1601,8 +1622,11 @@ uninstall_service() {
             return 1
         fi
     fi
+    local uninstall_port
+    uninstall_port=$(get_configured_port)
     systemctl stop ${SERVICE_NAME}.service || true
     systemctl disable ${SERVICE_NAME}.service || true
+    remove_firewall_port "$uninstall_port"
     echo_info "✓ 服务已停止"
     echo ""
 
@@ -1876,6 +1900,7 @@ change_port() {
     fi
 
     configure_firewall "$new_port"
+    remove_firewall_port "$cur_port"
 
     local pub_ip
     pub_ip=$(get_public_ip)

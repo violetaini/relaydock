@@ -8,6 +8,34 @@ import (
 )
 
 func (r *TrafficRepository) migrate() error {
+	if err := r.migrateCoreTrafficAndUsers(); err != nil {
+		return err
+	}
+	if err := r.migrateInvitesSubscriptionsNodes(); err != nil {
+		return err
+	}
+	if err := r.migrateSettingsAndExternal(); err != nil {
+		return err
+	}
+	if err := r.migrateRulesAndOverrides(); err != nil {
+		return err
+	}
+	if err := r.migrateSystemAndRemoteServers(); err != nil {
+		return err
+	}
+	if err := r.migrateBatchAndTrafficSnapshots(); err != nil {
+		return err
+	}
+	if err := r.migrateTemplatesProvidersCertificates(); err != nil {
+		return err
+	}
+	if err := r.migrateSubaccountsAndSnapshots(); err != nil {
+		return err
+	}
+	return r.migrateIntradayTraffic()
+}
+
+func (r *TrafficRepository) migrateCoreTrafficAndUsers() error {
 	const trafficSchema = `
 CREATE TABLE IF NOT EXISTS traffic_records (
     date TEXT PRIMARY KEY,
@@ -284,7 +312,10 @@ CREATE TABLE IF NOT EXISTS users (
 	if _, err := r.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_telegram_id ON users(telegram_id) WHERE telegram_id IS NOT NULL;`); err != nil {
 		return fmt.Errorf("create telegram_id index: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateInvitesSubscriptionsNodes() error {
 	// invite_codes:邀请码主表。kind=new 创建新账号,kind=bind 绑定到已有账号。
 	// 设计要点:revoked + used_count < max_uses + expires_at(若设)未到 三者都满足才算"可用"。
 	// package_id 仅 kind=new 时有用;kind=bind 必须填 bind_username,锁定到一个具体账号。
@@ -580,7 +611,10 @@ CREATE INDEX IF NOT EXISTS idx_user_subscriptions_subscription_id ON user_subscr
 	if err := r.ensureTableColumn("user_subscriptions", "source_package_id", "INTEGER DEFAULT NULL"); err != nil {
 		return fmt.Errorf("migrate user_subscriptions.source_package_id: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateSettingsAndExternal() error {
 	const userSettingsSchema = `
 CREATE TABLE IF NOT EXISTS user_settings (
     username TEXT PRIMARY KEY,
@@ -857,7 +891,10 @@ WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE id = 1);
 	if err := r.ensureSystemConfigColumn("notify_device_limit_exceeded", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateRulesAndOverrides() error {
 	const customRulesSchema = `
 CREATE TABLE IF NOT EXISTS custom_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1145,7 +1182,10 @@ ALTER TABLE users ADD COLUMN package_end_date TIMESTAMP;
 	if err := r.ensureTableColumn("users", "node_traffic_reset_period", "TEXT NOT NULL DEFAULT 'monthly'"); err != nil {
 		return fmt.Errorf("migrate user node traffic reset period: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateSystemAndRemoteServers() error {
 	// 系统设置表 - 存储全局系统配置
 	const systemSettingsSchema = `
 CREATE TABLE IF NOT EXISTS system_settings (
@@ -1537,7 +1577,10 @@ CREATE INDEX IF NOT EXISTS idx_remote_server_install_tickets_server
 	if _, err := r.db.Exec("UPDATE users SET traffic_limit_override = NULL, speed_limit_override = NULL WHERE traffic_limit_override IS NOT NULL OR speed_limit_override IS NOT NULL"); err != nil {
 		return fmt.Errorf("clear legacy user aggregate limits: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateBatchAndTrafficSnapshots() error {
 	// 批量入站表 - 跟踪跨多个服务器批量添加的入站
 	const batchInboundsSchema = `
 CREATE TABLE IF NOT EXISTS batch_inbounds (
@@ -1832,7 +1875,10 @@ CREATE INDEX IF NOT EXISTS idx_templates_category ON templates(category);
 	if _, err := r.db.Exec(templatesSchema); err != nil {
 		return fmt.Errorf("migrate templates: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateTemplatesProvidersCertificates() error {
 	// 用户权限功能:templates 加 created_by 列(必须在 templates 建表之后,否则全新库会"no such table")。
 	if err := r.ensureTableColumn("templates", "created_by", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate templates.created_by: %w", err)
@@ -2071,7 +2117,10 @@ CREATE TABLE IF NOT EXISTS user_outbounds (
 	if _, err := r.db.Exec(userOutboundsSchema); err != nil {
 		return fmt.Errorf("migrate user_outbounds: %w", err)
 	}
+	return nil
+}
 
+func (r *TrafficRepository) migrateSubaccountsAndSnapshots() error {
 	// 用户子账号:一个 RelayDock 用户在某 routed 节点上的 Xray client 凭据。
 	// is_active=0 表示已下线(从 inbound clients + routing rule.user 移除),但凭据保留供续费恢复用。
 	const userSubaccountsSchema = `
@@ -2337,9 +2386,9 @@ CREATE TABLE IF NOT EXISTS announcement_bot_deliveries (
 		WHERE uplink = 0 AND downlink = 0
 		  AND EXISTS (SELECT 1 FROM user_email_traffic uet WHERE uet.server_id = user_traffic.server_id AND uet.billable_username = user_traffic.username AND (uet.uplink > 0 OR uet.downlink > 0))
 	`)
-
-	return r.migrateIntradayTraffic()
+	return nil
 }
+
 
 // mergeOrphanEmailTrafficRows 一次性数据修复(幂等):
 //
