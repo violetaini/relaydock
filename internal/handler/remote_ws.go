@@ -178,6 +178,7 @@ type WSTrafficPayload struct {
 	// Older Agents omit it; it is validated and retained in memory only.
 	Sysmetrics *ProbeSysWire       `json:"sysmetrics,omitempty"`
 	Latency    []monitoringLatency `json:"latency,omitempty"`
+	Streaming  []streamingWire     `json:"streaming,omitempty"`
 }
 
 // connCountsByServer 存各 server 最近一次上报的 group→当前并发连接数(内存、非持久)。用户视图"当前连接数"用。
@@ -1342,6 +1343,7 @@ func (h *RemoteWSHandler) handleTraffic(wsConn *RemoteWSConnection, payload json
 		}
 	}
 	h.probeStore.ingestMonitoringLatency(wsConn.ServerID, trafficPayload.Latency)
+	ingestStreamingResults(h.repo, wsConn.ServerID, trafficPayload.Streaming)
 
 	if wsConn.probe {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

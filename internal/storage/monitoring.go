@@ -23,6 +23,9 @@ func (r *TrafficRepository) migrateMonitoring() error {
 	}
 	_, _ = r.db.Exec(`ALTER TABLE monitoring_history ADD COLUMN load1 REAL`)
 	_, _ = r.db.Exec(`ALTER TABLE monitoring_history ADD COLUMN processes REAL`)
+	if err := r.migrateStreaming(); err != nil {
+		return err
+	}
 	return r.migrateMonitoringTasks()
 }
 
