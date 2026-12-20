@@ -49,11 +49,16 @@ SERVICE_FILE="$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service"
 INSTALL_LOCK_FILE="${ARCWAY_INSTALL_LOCK_FILE:-/run/relaydock-install.lock}"
 PANEL_SOURCE_IPS="${ARCWAY_PANEL_IPS:-}"
 DATABASE_PATH="${ARCWAY_DATABASE_PATH:-}"
-WIREGUARD_SERVICE_NAME="arcway-wireguard-probe-egress"
+# Rename phase 3: fresh installs use the RelayDock wireguard probe name;
+# an existing arcway unit keeps its name (no forced migration).
+WIREGUARD_SERVICE_NAME="relaydock-wireguard-probe-egress"
+if [ ! -e "$SYSTEMD_UNIT_DIR/relaydock-wireguard-probe-egress.service" ] && [ -e "$SYSTEMD_UNIT_DIR/arcway-wireguard-probe-egress.service" ]; then
+    WIREGUARD_SERVICE_NAME="arcway-wireguard-probe-egress"
+fi
 WIREGUARD_RELAY_PORT="${ARCWAY_MIHOMO_WIREGUARD_RELAY_PORT:-39443}"
 WIREGUARD_PUBLIC_PORT="${ARCWAY_MIHOMO_WIREGUARD_PUBLIC_PORT:-443}"
 WIREGUARD_LOCAL_IPV4="${ARCWAY_MIHOMO_WIREGUARD_LOCAL_IPV4:-}"
-WIREGUARD_EGRESS_SCRIPT="$INSTALL_DIR/arcway-wireguard-probe-egress"
+WIREGUARD_EGRESS_SCRIPT="$INSTALL_DIR/$WIREGUARD_SERVICE_NAME"
 WIREGUARD_SERVICE_FILE="$SYSTEMD_UNIT_DIR/${WIREGUARD_SERVICE_NAME}.service"
 WIREGUARD_DROPIN_DIR="$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service.d"
 WIREGUARD_DROPIN_FILE="$WIREGUARD_DROPIN_DIR/wireguard-probe-relay.conf"
@@ -78,7 +83,7 @@ OLD_GUARD_PARENT_PRESENT=false
 PRESERVE_TMP_DIR=false
 
 refresh_wireguard_paths() {
-    WIREGUARD_EGRESS_SCRIPT="$INSTALL_DIR/arcway-wireguard-probe-egress"
+    WIREGUARD_EGRESS_SCRIPT="$INSTALL_DIR/$WIREGUARD_SERVICE_NAME"
     WIREGUARD_SERVICE_FILE="$SYSTEMD_UNIT_DIR/${WIREGUARD_SERVICE_NAME}.service"
     WIREGUARD_DROPIN_DIR="$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service.d"
     WIREGUARD_DROPIN_FILE="$WIREGUARD_DROPIN_DIR/wireguard-probe-relay.conf"
@@ -553,10 +558,10 @@ download_binary() {
     done
 
     for asset in \
-        arcway-wireguard-probe-egress \
-        arcway-wireguard-probe-egress.service \
-        arcway-wireguard-probe-relay.conf \
-        arcway-wireguard-probe-egress.conf.example; do
+        relaydock-wireguard-probe-egress \
+        relaydock-wireguard-probe-egress.service \
+        relaydock-wireguard-probe-relay.conf \
+        relaydock-wireguard-probe-egress.conf.example; do
         if ! wget -q --https-only --timeout=30 --tries=3 "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${asset}" -O "$TMP_DIR/$asset"; then
             echo_error "下载 WireGuard 延迟探测出口资产失败: $asset"
             exit 1
@@ -571,10 +576,10 @@ download_binary() {
         "$BINARY_NAME" \
         arcway-expiry-guard-linux-amd64 \
         arcway-expiry-guard-linux-arm64 \
-        arcway-wireguard-probe-egress \
-        arcway-wireguard-probe-egress.service \
-        arcway-wireguard-probe-relay.conf \
-        arcway-wireguard-probe-egress.conf.example; do
+        relaydock-wireguard-probe-egress \
+        relaydock-wireguard-probe-egress.service \
+        relaydock-wireguard-probe-relay.conf \
+        relaydock-wireguard-probe-egress.conf.example; do
         expected=$(awk -v name="$asset" '$2 == name { print $1; exit }' "$TMP_DIR/checksums.txt")
         actual=$(sha256sum "$TMP_DIR/$asset" | awk '{ print $1 }')
         if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
@@ -676,8 +681,8 @@ install_wireguard_probe_assets() {
     echo_info "安装 WireGuard 延迟探测出口服务..."
     resolve_wireguard_local_ipv4
 
-    atomic_install_file "$TMP_DIR/arcway-wireguard-probe-egress" "$WIREGUARD_EGRESS_SCRIPT" 0755
-    atomic_install_file "$TMP_DIR/arcway-wireguard-probe-egress.conf.example" "$WIREGUARD_CONFIG_EXAMPLE_FILE" 0644
+    atomic_install_file "$TMP_DIR/relaydock-wireguard-probe-egress" "$WIREGUARD_EGRESS_SCRIPT" 0755
+    atomic_install_file "$TMP_DIR/relaydock-wireguard-probe-egress.conf.example" "$WIREGUARD_CONFIG_EXAMPLE_FILE" 0644
 
     new_atomic_stage "$WIREGUARD_CONFIG_FILE" config
     staged_config=$ATOMIC_STAGE_PATH
@@ -691,7 +696,7 @@ install_wireguard_probe_assets() {
     mkdir -p "$WIREGUARD_DROPIN_DIR"
     new_atomic_stage "$WIREGUARD_SERVICE_FILE" service
     staged_wireguard_unit=$ATOMIC_STAGE_PATH
-    cp -- "$TMP_DIR/arcway-wireguard-probe-egress.service" "$staged_wireguard_unit"
+    cp -- "$TMP_DIR/relaydock-wireguard-probe-egress.service" "$staged_wireguard_unit"
     sed -i \
         -e "s|^ExecStart=.*$|ExecStart=$WIREGUARD_EGRESS_SCRIPT apply $WIREGUARD_CONFIG_FILE|" \
         -e "s|^ExecStartPost=.*$|ExecStartPost=$WIREGUARD_EGRESS_SCRIPT status $WIREGUARD_CONFIG_FILE|" \
@@ -702,7 +707,7 @@ install_wireguard_probe_assets() {
 
     new_atomic_stage "$WIREGUARD_DROPIN_FILE" dropin
     staged_wireguard_dropin=$ATOMIC_STAGE_PATH
-    cp -- "$TMP_DIR/arcway-wireguard-probe-relay.conf" "$staged_wireguard_dropin"
+    cp -- "$TMP_DIR/relaydock-wireguard-probe-relay.conf" "$staged_wireguard_dropin"
     sed -i \
         -e "s|^Environment=\"ARCWAY_MIHOMO_WIREGUARD_RELAY_PORT=.*\"$|Environment=\"ARCWAY_MIHOMO_WIREGUARD_RELAY_PORT=$WIREGUARD_RELAY_PORT\"|" \
         -e "s|^ExecStartPre=.*$|ExecStartPre=$WIREGUARD_EGRESS_SCRIPT status $WIREGUARD_CONFIG_FILE|" \

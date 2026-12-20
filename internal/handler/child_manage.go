@@ -48,8 +48,10 @@ type ChildManageHandler struct {
 const (
 	managedClientExpiryVersion     = 1
 	managedClientExpirySidecarName = ".relaydock-managed-client-expirations.json"
-	inboundFirewallHelperPath       = "/usr/local/sbin/arcway-agent-firewall"
-	inboundFirewallEnvironmentPath  = "/etc/arcway-port-firewall.env"
+	inboundFirewallHelperPath       = "/usr/local/sbin/relaydock-agent-firewall"
+	inboundFirewallEnvironmentPath  = "/etc/relaydock-port-firewall.env"
+	legacyInboundFirewallHelperPath = "/usr/local/sbin/arcway-agent-firewall"
+	legacyInboundFirewallEnvPath    = "/etc/arcway-port-firewall.env"
 )
 
 var childXrayConfigPaths = []string{
@@ -100,7 +102,13 @@ func NewChildManageHandler(configToken string) *ChildManageHandler {
 }
 
 func syncInboundFirewall(ctx context.Context) error {
-	return syncInboundFirewallPaths(ctx, inboundFirewallHelperPath, inboundFirewallEnvironmentPath)
+	helperPath, environmentPath := inboundFirewallHelperPath, inboundFirewallEnvironmentPath
+	if _, err := os.Stat(helperPath); errors.Is(err, os.ErrNotExist) {
+		if _, legacyErr := os.Stat(legacyInboundFirewallHelperPath); legacyErr == nil {
+			helperPath, environmentPath = legacyInboundFirewallHelperPath, legacyInboundFirewallEnvPath
+		}
+	}
+	return syncInboundFirewallPaths(ctx, helperPath, environmentPath)
 }
 
 func syncInboundFirewallPaths(ctx context.Context, helperPath, environmentPath string) error {
@@ -123,7 +131,7 @@ func syncInboundFirewallPaths(ctx context.Context, helperPath, environmentPath s
 	if err != nil {
 		return fmt.Errorf("read RelayDock firewall helper: %w", err)
 	}
-	if !bytes.Contains(helper, []byte("PUBLIC_RULES_RAW=")) || !bytes.Contains(helper, []byte("-arcway-firewall-rules=")) {
+	if !bytes.Contains(helper, []byte("PUBLIC_RULES_RAW=")) || (!bytes.Contains(helper, []byte("-relaydock-firewall-rules=")) && !bytes.Contains(helper, []byte("-arcway-firewall-rules="))) {
 		return fmt.Errorf("RelayDock firewall helper is outdated; rerun the node installation before changing inbounds")
 	}
 	command := exec.CommandContext(ctx, helperPath)

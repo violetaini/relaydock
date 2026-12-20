@@ -758,6 +758,25 @@ if ! command -v flock >/dev/null 2>&1; then
     echo "ERROR: install util-linux/flock before retrying; no system files were changed" >&2
     exit 1
 fi
+# Rename phase 3 (remote nodes): fresh installs use the RelayDock guard
+# name; a node that already has the legacy arcway guard keeps it, so an
+# upgrade never orphans the existing unit/env/state (no forced migration).
+GUARD_NAME=relaydock-expiry-guard
+if [ ! -e /etc/systemd/system/relaydock-expiry-guard.service ] && [ ! -e /etc/init.d/relaydock-expiry-guard ] && [ ! -e /etc/relaydock-expiry-guard.env ] && { [ -e /etc/systemd/system/arcway-expiry-guard.service ] || [ -e /etc/init.d/arcway-expiry-guard ] || [ -e /etc/arcway-expiry-guard.env ] || [ -x /usr/local/bin/arcway-expiry-guard ]; }; then
+    GUARD_NAME=arcway-expiry-guard
+fi
+FIREWALL_HELPER_NAME=relaydock-agent-firewall
+if [ ! -x /usr/local/sbin/relaydock-agent-firewall ] && [ -x /usr/local/sbin/${FIREWALL_HELPER_NAME} ]; then
+    FIREWALL_HELPER_NAME=${FIREWALL_HELPER_NAME}
+fi
+NGINX_BRIDGE_NAME=relaydock-nginx-bridge
+if [ ! -x /usr/local/sbin/relaydock-nginx-bridge ] && [ -x /usr/local/sbin/${NGINX_BRIDGE_NAME} ]; then
+    NGINX_BRIDGE_NAME=${NGINX_BRIDGE_NAME}
+fi
+PORT_FIREWALL_ENV_NAME=relaydock-port-firewall.env
+if [ ! -e /etc/relaydock-port-firewall.env ] && [ -e /etc/${PORT_FIREWALL_ENV_NAME} ]; then
+    PORT_FIREWALL_ENV_NAME=arcway-port-firewall.env
+fi
 exec 9>/run/arcway-node-install.lock
 if ! flock -n 9; then
     echo "ERROR: another RelayDock node installation is already running" >&2
@@ -792,7 +811,7 @@ chmod 0700 "$DOWNLOAD_DIR"
 trap 'rm -rf "$DOWNLOAD_DIR"' EXIT
 trap 'exit 130' HUP INT TERM
 AGENT_DOWNLOAD="$DOWNLOAD_DIR/relaydock-agent"
-GUARD_DOWNLOAD="$DOWNLOAD_DIR/arcway-expiry-guard"
+GUARD_DOWNLOAD="$DOWNLOAD_DIR/${GUARD_NAME}"
 CURL_AUTH_HEADER_FILE="$DOWNLOAD_DIR/curl-auth.header"
 CURL_INSTALL_NONCE_HEADER_FILE="$DOWNLOAD_DIR/curl-install-nonce.header"
 CURL_INSTALL_POLICY_HEADER_FILE="$DOWNLOAD_DIR/curl-install-policy.header"
@@ -1105,15 +1124,19 @@ for HOST_FILTER_SPEC in iptables:ip ip6tables:ip6; do
             echo "ERROR: $HOST_FILTER_TOOL is installed but cannot inspect the host INPUT filter" >&2
             exit 1
         fi
-        if "$HOST_FILTER_TOOL" -w 5 -t filter -S ARCWAY_PANEL_IN >/dev/null 2>&1; then
-            if [ ! -x /usr/local/sbin/arcway-agent-firewall ] || \
-                ! grep -q 'HOST_FILTER_CHAIN=ARCWAY_PANEL_IN' /usr/local/sbin/arcway-agent-firewall 2>/dev/null || \
-                ! "$HOST_FILTER_TOOL" -w 5 -t filter -S ARCWAY_PANEL_IN | grep -F -- '--comment arcway-managed' >/dev/null 2>&1; then
-                echo "ERROR: reserved $HOST_FILTER_NFT_FAMILY host firewall chain ARCWAY_PANEL_IN is not owned by the installed RelayDock helper" >&2
-                exit 1
+        for RESERVED_CHAIN_SPEC in ARCWAY_PANEL_IN:arcway-managed RELAYDOCK_PANEL_IN:relaydock-managed; do
+            RESERVED_CHAIN=${RESERVED_CHAIN_SPEC%%:*}
+            RESERVED_COMMENT=${RESERVED_CHAIN_SPEC#*:}
+            if "$HOST_FILTER_TOOL" -w 5 -t filter -S "$RESERVED_CHAIN" >/dev/null 2>&1; then
+                if [ ! -x /usr/local/sbin/${FIREWALL_HELPER_NAME} ] || \
+                    ! grep -Eq 'HOST_FILTER_CHAIN=(ARCWAY|RELAYDOCK)_PANEL_IN' /usr/local/sbin/${FIREWALL_HELPER_NAME} 2>/dev/null || \
+                    ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$RESERVED_CHAIN" | grep -F -- "--comment $RESERVED_COMMENT" >/dev/null 2>&1; then
+                    echo "ERROR: reserved $HOST_FILTER_NFT_FAMILY host firewall chain $RESERVED_CHAIN is not owned by the installed RelayDock helper" >&2
+                    exit 1
+                fi
             fi
-        fi
-    elif nft list chain "$HOST_FILTER_NFT_FAMILY" filter ARCWAY_PANEL_IN >/dev/null 2>&1; then
+        done
+    elif nft list chain "$HOST_FILTER_NFT_FAMILY" filter ARCWAY_PANEL_IN >/dev/null 2>&1 || nft list chain "$HOST_FILTER_NFT_FAMILY" filter RELAYDOCK_PANEL_IN >/dev/null 2>&1; then
         echo "ERROR: $HOST_FILTER_TOOL cannot manage the existing RelayDock host INPUT chain" >&2
         exit 1
     fi
@@ -1458,7 +1481,7 @@ OLD_AGENT_ENABLE_STATE=""
 OLD_GUARD_ENABLE_STATE=""
 if [ "$HAS_SYSTEMD" = "1" ]; then
     systemctl is-active --quiet relaydock-agent && OLD_AGENT_ACTIVE=1 || true
-    systemctl is-active --quiet arcway-expiry-guard && OLD_GUARD_ACTIVE=1 || true
+    systemctl is-active --quiet ${GUARD_NAME} && OLD_GUARD_ACTIVE=1 || true
     if systemctl cat relaydock-agent >/dev/null 2>&1; then
         OLD_AGENT_UNIT_PRESENT=1
         OLD_AGENT_ENABLE_STATE=$(systemctl is-enabled relaydock-agent 2>/dev/null || true)
@@ -1468,23 +1491,23 @@ if [ "$HAS_SYSTEMD" = "1" ]; then
         }
         case "$OLD_AGENT_ENABLE_STATE" in enabled|enabled-runtime) OLD_AGENT_ENABLED=1 ;; esac
     fi
-    if systemctl cat arcway-expiry-guard >/dev/null 2>&1; then
+    if systemctl cat ${GUARD_NAME} >/dev/null 2>&1; then
         OLD_GUARD_UNIT_PRESENT=1
-        OLD_GUARD_ENABLE_STATE=$(systemctl is-enabled arcway-expiry-guard 2>/dev/null || true)
+        OLD_GUARD_ENABLE_STATE=$(systemctl is-enabled ${GUARD_NAME} 2>/dev/null || true)
         reversible_systemd_enable_state "$OLD_GUARD_ENABLE_STATE" || {
-            echo "ERROR: arcway-expiry-guard.service has unsupported enable state '$OLD_GUARD_ENABLE_STATE'" >&2
+            echo "ERROR: ${GUARD_NAME}.service has unsupported enable state '$OLD_GUARD_ENABLE_STATE'" >&2
             exit 1
         }
         case "$OLD_GUARD_ENABLE_STATE" in enabled|enabled-runtime) OLD_GUARD_ENABLED=1 ;; esac
     fi
 elif [ "$HAS_OPENRC" = "1" ]; then
     rc-service relaydock-agent status >/dev/null 2>&1 && OLD_AGENT_ACTIVE=1 || true
-    rc-service arcway-expiry-guard status >/dev/null 2>&1 && OLD_GUARD_ACTIVE=1 || true
+    rc-service ${GUARD_NAME} status >/dev/null 2>&1 && OLD_GUARD_ACTIVE=1 || true
     rc-update show default 2>/dev/null | awk '$1 == "relaydock-agent" { found=1 } END { exit !found }' && OLD_AGENT_ENABLED=1 || true
-    rc-update show default 2>/dev/null | awk '$1 == "arcway-expiry-guard" { found=1 } END { exit !found }' && OLD_GUARD_ENABLED=1 || true
+    rc-update show default 2>/dev/null | awk '$1 == "${GUARD_NAME}" { found=1 } END { exit !found }' && OLD_GUARD_ENABLED=1 || true
 else
     pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1 && OLD_AGENT_ACTIVE=1 || true
-    pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1 && OLD_GUARD_ACTIVE=1 || true
+    pgrep -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1 && OLD_GUARD_ACTIVE=1 || true
 fi
 
 EXISTING_LISTEN_PORT=$(awk -F: '/^[[:space:]]*listen_port[[:space:]]*:/ { value=$2; gsub(/["[:space:]]/, "", value); print value; exit }' /etc/relaydock-agent/config.yaml 2>/dev/null || true)
@@ -1501,28 +1524,28 @@ BACKUP_DIR="$DOWNLOAD_DIR/backup"
 LEGACY_COMPAT_RULES_FILE="$BACKUP_DIR/legacy-compat.rules"
 TRACKED_PATHS=(
     /usr/local/bin/relaydock-agent
-    /usr/local/bin/arcway-expiry-guard
+    /usr/local/bin/${GUARD_NAME}
     /usr/local/bin/geoip.dat
     /usr/local/bin/geosite.dat
     /usr/local/bin/geoip.dat.tmp
     /usr/local/bin/geosite.dat.tmp
     /etc/relaydock-agent/config.yaml
-    /etc/arcway-expiry-guard.env
+    /etc/${GUARD_NAME}.env
     /var/lib/relaydock-agent
-    /var/lib/arcway-expiry-guard
+    /var/lib/${GUARD_NAME}
     /var/log/relaydock-agent
     /usr/local/etc/xray
     /etc/xray
     /opt/xray
-    /etc/arcway-port-firewall.env
-    /usr/local/sbin/arcway-agent-firewall
-    /usr/local/sbin/arcway-nginx-bridge
+    /etc/${PORT_FIREWALL_ENV_NAME}
+    /usr/local/sbin/${FIREWALL_HELPER_NAME}
+    /usr/local/sbin/${NGINX_BRIDGE_NAME}
     /etc/systemd/system/relaydock-agent.service
-    /etc/systemd/system/arcway-expiry-guard.service
+    /etc/systemd/system/${GUARD_NAME}.service
     /etc/init.d/relaydock-agent
-    /etc/init.d/arcway-expiry-guard
+    /etc/init.d/${GUARD_NAME}
     /usr/local/bin/relaydock-agent-supervisor.sh
-    /usr/local/bin/arcway-expiry-guard-supervisor.sh
+    /usr/local/bin/${GUARD_NAME}-supervisor.sh
     /etc/ufw/user.rules
     /etc/ufw/user6.rules
     /etc/rc.local
@@ -1550,7 +1573,9 @@ if [ "$NGINX_MODE" = "managed" ]; then
         /usr/local/nginx/stream_servers \
         /usr/local/nginx/cert \
         /www/server/panel/vhost/nginx/zz_arcway_loader.conf \
-        /www/server/panel/vhost/nginx/tcp/zz_arcway_loader.conf; do
+        /www/server/panel/vhost/nginx/tcp/zz_arcway_loader.conf \
+        /www/server/panel/vhost/nginx/zz_relaydock_loader.conf \
+        /www/server/panel/vhost/nginx/tcp/zz_relaydock_loader.conf; do
         track_path "$NGINX_BRIDGE_PATH"
     done
 fi
@@ -1592,10 +1617,10 @@ OLD_FIREWALL_PRESENT=0
 OLD_FIREWALL_USES_NFT=0
 OLD_FIREWALL_USES_HOST_CHAIN=0
 OLD_UFW_ACTIVE=0
-if [ -x /usr/local/sbin/arcway-agent-firewall ]; then
+if [ -x /usr/local/sbin/${FIREWALL_HELPER_NAME} ]; then
     OLD_FIREWALL_PRESENT=1
-    grep -q 'table inet arcway' /usr/local/sbin/arcway-agent-firewall 2>/dev/null && OLD_FIREWALL_USES_NFT=1 || true
-    grep -q 'HOST_FILTER_CHAIN=ARCWAY_PANEL_IN' /usr/local/sbin/arcway-agent-firewall 2>/dev/null && OLD_FIREWALL_USES_HOST_CHAIN=1 || true
+    grep -Eq 'table inet (arcway|relaydock)' /usr/local/sbin/${FIREWALL_HELPER_NAME} 2>/dev/null && OLD_FIREWALL_USES_NFT=1 || true
+    grep -Eq 'HOST_FILTER_CHAIN=(ARCWAY|RELAYDOCK)_PANEL_IN' /usr/local/sbin/${FIREWALL_HELPER_NAME} 2>/dev/null && OLD_FIREWALL_USES_HOST_CHAIN=1 || true
 fi
 if command -v ufw >/dev/null 2>&1; then
     if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' || grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
@@ -1691,25 +1716,25 @@ restart_quiesced_arcway_services() {
             systemctl start relaydock-agent >/dev/null 2>&1 && systemctl is-active --quiet relaydock-agent || return 1
         fi
         if [ "$OLD_GUARD_ACTIVE" = "1" ]; then
-            systemctl start arcway-expiry-guard >/dev/null 2>&1 && systemctl is-active --quiet arcway-expiry-guard || return 1
+            systemctl start ${GUARD_NAME} >/dev/null 2>&1 && systemctl is-active --quiet ${GUARD_NAME} || return 1
         fi
     elif [ "$HAS_OPENRC" = "1" ]; then
         if [ "$OLD_AGENT_ACTIVE" = "1" ]; then
             rc-service relaydock-agent start 9>&- >/dev/null 2>&1 && rc-service relaydock-agent status >/dev/null 2>&1 || return 1
         fi
         if [ "$OLD_GUARD_ACTIVE" = "1" ]; then
-            rc-service arcway-expiry-guard start 9>&- >/dev/null 2>&1 && rc-service arcway-expiry-guard status >/dev/null 2>&1 || return 1
+            rc-service ${GUARD_NAME} start 9>&- >/dev/null 2>&1 && rc-service ${GUARD_NAME} status >/dev/null 2>&1 || return 1
         fi
     else
         if [ "$OLD_AGENT_ACTIVE" = "1" ] && [ -x /usr/local/bin/relaydock-agent-supervisor.sh ]; then
             nohup /usr/local/bin/relaydock-agent-supervisor.sh 9>&- >/dev/null 2>&1 &
         fi
-        if [ "$OLD_GUARD_ACTIVE" = "1" ] && [ -x /usr/local/bin/arcway-expiry-guard-supervisor.sh ]; then
-            nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh 9>&- >/dev/null 2>&1 &
+        if [ "$OLD_GUARD_ACTIVE" = "1" ] && [ -x /usr/local/bin/${GUARD_NAME}-supervisor.sh ]; then
+            nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh 9>&- >/dev/null 2>&1 &
         fi
         sleep 1
         if [ "$OLD_AGENT_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then return 1; fi
-        if [ "$OLD_GUARD_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1; then return 1; fi
+        if [ "$OLD_GUARD_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1; then return 1; fi
     fi
 }
 restore_systemd_service_state() {
@@ -1746,8 +1771,8 @@ rollback_install() {
     set +e
     ROLLBACK_FAILED=0
 	if [ "$HAS_SYSTEMD" = "1" ]; then
-		systemctl stop arcway-expiry-guard relaydock-agent >/dev/null 2>&1
-			if systemctl is-active --quiet arcway-expiry-guard || systemctl is-active --quiet relaydock-agent; then
+		systemctl stop ${GUARD_NAME} relaydock-agent >/dev/null 2>&1
+			if systemctl is-active --quiet ${GUARD_NAME} || systemctl is-active --quiet relaydock-agent; then
 				ROLLBACK_FAILED=1
 			fi
 			if [ "$XRAY_UNIT_PRESENT" = "1" ]; then
@@ -1765,14 +1790,14 @@ rollback_install() {
 				systemctl disable relaydock-agent >/dev/null 2>&1 || ROLLBACK_FAILED=1
 				systemctl is-enabled --quiet relaydock-agent && ROLLBACK_FAILED=1
 			fi
-			if [ "$OLD_GUARD_ENABLED" != "1" ] && systemd_service_registered arcway-expiry-guard; then
-				systemctl disable arcway-expiry-guard >/dev/null 2>&1 || ROLLBACK_FAILED=1
-				systemctl is-enabled --quiet arcway-expiry-guard && ROLLBACK_FAILED=1
+			if [ "$OLD_GUARD_ENABLED" != "1" ] && systemd_service_registered ${GUARD_NAME}; then
+				systemctl disable ${GUARD_NAME} >/dev/null 2>&1 || ROLLBACK_FAILED=1
+				systemctl is-enabled --quiet ${GUARD_NAME} && ROLLBACK_FAILED=1
 		fi
 	elif [ "$HAS_OPENRC" = "1" ]; then
-		rc-service arcway-expiry-guard stop >/dev/null 2>&1
+		rc-service ${GUARD_NAME} stop >/dev/null 2>&1
 		rc-service relaydock-agent stop >/dev/null 2>&1
-		if rc-service arcway-expiry-guard status >/dev/null 2>&1 || rc-service relaydock-agent status >/dev/null 2>&1; then
+		if rc-service ${GUARD_NAME} status >/dev/null 2>&1 || rc-service relaydock-agent status >/dev/null 2>&1; then
 			ROLLBACK_FAILED=1
 		fi
 		# Remove runlevel links created by this transaction before missing init
@@ -1782,18 +1807,18 @@ rollback_install() {
 					openrc_default_enabled relaydock-agent && ROLLBACK_FAILED=1
 				fi
 				if [ "$OLD_GUARD_ENABLED" != "1" ]; then
-					if openrc_default_enabled arcway-expiry-guard; then rc-update del arcway-expiry-guard default >/dev/null 2>&1 || ROLLBACK_FAILED=1; fi
-					openrc_default_enabled arcway-expiry-guard && ROLLBACK_FAILED=1
+					if openrc_default_enabled ${GUARD_NAME}; then rc-update del ${GUARD_NAME} default >/dev/null 2>&1 || ROLLBACK_FAILED=1; fi
+					openrc_default_enabled ${GUARD_NAME} && ROLLBACK_FAILED=1
 				fi
 	else
-		pkill -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1
+		pkill -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1
         pkill -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1
         sleep 1
-        if pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then
+        if pgrep -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then
             ROLLBACK_FAILED=1
 		fi
 	fi
-		rm -f /usr/local/bin/.relaydock-agent.new /usr/local/bin/.arcway-expiry-guard.new || ROLLBACK_FAILED=1
+		rm -f /usr/local/bin/.relaydock-agent.new /usr/local/bin/.${GUARD_NAME}.new || ROLLBACK_FAILED=1
     for TRACKED_PATH in "${TRACKED_PATHS[@]}"; do
         if [ -e "$BACKUP_DIR$TRACKED_PATH.arcway-missing" ]; then
             rm -rf "$TRACKED_PATH" || ROLLBACK_FAILED=1
@@ -1823,7 +1848,7 @@ rollback_install() {
             HOST_FILTER_TOOL=${HOST_FILTER_SPEC%%:*}
             HOST_FILTER_NFT_FAMILY=${HOST_FILTER_SPEC#*:}
             if ! command -v "$HOST_FILTER_TOOL" >/dev/null 2>&1; then
-                if nft list chain "$HOST_FILTER_NFT_FAMILY" filter ARCWAY_PANEL_IN >/dev/null 2>&1; then
+                if nft list chain "$HOST_FILTER_NFT_FAMILY" filter ARCWAY_PANEL_IN >/dev/null 2>&1 || nft list chain "$HOST_FILTER_NFT_FAMILY" filter RELAYDOCK_PANEL_IN >/dev/null 2>&1; then
                     ROLLBACK_FAILED=1
                 fi
                 continue
@@ -1832,17 +1857,21 @@ rollback_install() {
                 ROLLBACK_FAILED=1
                 continue
             fi
-            if "$HOST_FILTER_TOOL" -w 5 -t filter -S ARCWAY_PANEL_IN >/dev/null 2>&1; then
-                if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S ARCWAY_PANEL_IN | grep -F -- '--comment arcway-managed' >/dev/null 2>&1; then
-                    ROLLBACK_FAILED=1
-                    continue
+            for ROLLBACK_CHAIN_SPEC in ARCWAY_PANEL_IN:arcway-managed RELAYDOCK_PANEL_IN:relaydock-managed; do
+                ROLLBACK_CHAIN=${ROLLBACK_CHAIN_SPEC%%:*}
+                ROLLBACK_COMMENT=${ROLLBACK_CHAIN_SPEC#*:}
+                if "$HOST_FILTER_TOOL" -w 5 -t filter -S "$ROLLBACK_CHAIN" >/dev/null 2>&1; then
+                    if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$ROLLBACK_CHAIN" | grep -F -- "--comment $ROLLBACK_COMMENT" >/dev/null 2>&1; then
+                        ROLLBACK_FAILED=1
+                        continue
+                    fi
+                    while "$HOST_FILTER_TOOL" -w 5 -t filter -C INPUT -m comment --comment "$ROLLBACK_COMMENT" -j "$ROLLBACK_CHAIN" >/dev/null 2>&1; do
+                        "$HOST_FILTER_TOOL" -w 5 -t filter -D INPUT -m comment --comment "$ROLLBACK_COMMENT" -j "$ROLLBACK_CHAIN" >/dev/null 2>&1 || { ROLLBACK_FAILED=1; break; }
+                    done
+                    "$HOST_FILTER_TOOL" -w 5 -t filter -F "$ROLLBACK_CHAIN" >/dev/null 2>&1 || ROLLBACK_FAILED=1
+                    "$HOST_FILTER_TOOL" -w 5 -t filter -X "$ROLLBACK_CHAIN" >/dev/null 2>&1 || ROLLBACK_FAILED=1
                 fi
-                while "$HOST_FILTER_TOOL" -w 5 -t filter -C INPUT -m comment --comment arcway-managed -j ARCWAY_PANEL_IN >/dev/null 2>&1; do
-                    "$HOST_FILTER_TOOL" -w 5 -t filter -D INPUT -m comment --comment arcway-managed -j ARCWAY_PANEL_IN >/dev/null 2>&1 || { ROLLBACK_FAILED=1; break; }
-                done
-                "$HOST_FILTER_TOOL" -w 5 -t filter -F ARCWAY_PANEL_IN >/dev/null 2>&1 || ROLLBACK_FAILED=1
-                "$HOST_FILTER_TOOL" -w 5 -t filter -X ARCWAY_PANEL_IN >/dev/null 2>&1 || ROLLBACK_FAILED=1
-            fi
+            done
         done
     fi
 
@@ -1854,14 +1883,14 @@ rollback_install() {
         fi
     fi
     FIREWALL_RESTORED=0
-    if [ "$OLD_FIREWALL_PRESENT" = "1" ] && [ -r /etc/arcway-port-firewall.env ] && [ -x /usr/local/sbin/arcway-agent-firewall ]; then
+    if [ "$OLD_FIREWALL_PRESENT" = "1" ] && [ -r /etc/${PORT_FIREWALL_ENV_NAME} ] && [ -x /usr/local/sbin/${FIREWALL_HELPER_NAME} ]; then
         set -a
-        if ! . /etc/arcway-port-firewall.env; then
+        if ! . /etc/${PORT_FIREWALL_ENV_NAME}; then
             FIREWALL_SAFE=0
             ROLLBACK_FAILED=1
         fi
         set +a
-        if [ "$FIREWALL_SAFE" = "1" ] && /usr/local/sbin/arcway-agent-firewall >/dev/null 2>&1; then
+        if [ "$FIREWALL_SAFE" = "1" ] && /usr/local/sbin/${FIREWALL_HELPER_NAME} >/dev/null 2>&1; then
             FIREWALL_RESTORED=1
         else
             FIREWALL_SAFE=0
@@ -1874,10 +1903,12 @@ rollback_install() {
     # A pre-nft helper cannot own the new table. If the old nft helper cannot be
     # restored either, remove the new table instead of leaving stale policy behind.
     if [ "$OLD_FIREWALL_USES_NFT" != "1" ] || [ "$FIREWALL_RESTORED" != "1" ]; then
-        if nft list table inet arcway >/dev/null 2>&1 && ! nft delete table inet arcway >/dev/null 2>&1; then
-            FIREWALL_SAFE=0
-            ROLLBACK_FAILED=1
-        fi
+        for ROLLBACK_NFT_TABLE in arcway relaydock; do
+            if nft list table inet "$ROLLBACK_NFT_TABLE" >/dev/null 2>&1 && ! nft delete table inet "$ROLLBACK_NFT_TABLE" >/dev/null 2>&1; then
+                FIREWALL_SAFE=0
+                ROLLBACK_FAILED=1
+            fi
+        done
     fi
 
 	if [ "$HAS_SYSTEMD" = "1" ]; then
@@ -1892,14 +1923,14 @@ rollback_install() {
             restore_systemd_service_state relaydock-agent "$OLD_AGENT_ENABLE_STATE" 0 || ROLLBACK_FAILED=1
         fi
         if [ "$OLD_GUARD_UNIT_PRESENT" = "1" ]; then
-            restore_systemd_service_state arcway-expiry-guard "$OLD_GUARD_ENABLE_STATE" 0 || ROLLBACK_FAILED=1
+            restore_systemd_service_state ${GUARD_NAME} "$OLD_GUARD_ENABLE_STATE" 0 || ROLLBACK_FAILED=1
         fi
         if [ "$FIREWALL_SAFE" = "1" ]; then
             if [ "$OLD_AGENT_ACTIVE" = "1" ]; then
                 systemctl start relaydock-agent >/dev/null 2>&1 && systemctl is-active --quiet relaydock-agent || ROLLBACK_FAILED=1
             fi
             if [ "$OLD_GUARD_ACTIVE" = "1" ]; then
-                systemctl start arcway-expiry-guard >/dev/null 2>&1 && systemctl is-active --quiet arcway-expiry-guard || ROLLBACK_FAILED=1
+                systemctl start ${GUARD_NAME} >/dev/null 2>&1 && systemctl is-active --quiet ${GUARD_NAME} || ROLLBACK_FAILED=1
             fi
         else
             ROLLBACK_FAILED=1
@@ -1914,18 +1945,18 @@ rollback_install() {
 				openrc_default_enabled relaydock-agent && ROLLBACK_FAILED=1
 			fi
 		fi
-		if [ -e /etc/init.d/arcway-expiry-guard ]; then
+		if [ -e /etc/init.d/${GUARD_NAME} ]; then
 			if [ "$OLD_GUARD_ENABLED" = "1" ]; then
-				rc-update add arcway-expiry-guard default >/dev/null 2>&1 || ROLLBACK_FAILED=1
-				openrc_default_enabled arcway-expiry-guard || ROLLBACK_FAILED=1
-			elif openrc_default_enabled arcway-expiry-guard; then
-				rc-update del arcway-expiry-guard default >/dev/null 2>&1 || ROLLBACK_FAILED=1
-				openrc_default_enabled arcway-expiry-guard && ROLLBACK_FAILED=1
+				rc-update add ${GUARD_NAME} default >/dev/null 2>&1 || ROLLBACK_FAILED=1
+				openrc_default_enabled ${GUARD_NAME} || ROLLBACK_FAILED=1
+			elif openrc_default_enabled ${GUARD_NAME}; then
+				rc-update del ${GUARD_NAME} default >/dev/null 2>&1 || ROLLBACK_FAILED=1
+				openrc_default_enabled ${GUARD_NAME} && ROLLBACK_FAILED=1
 			fi
 		fi
         if [ "$FIREWALL_SAFE" = "1" ]; then
             if [ "$OLD_AGENT_ACTIVE" = "1" ]; then rc-service relaydock-agent start 9>&- >/dev/null 2>&1 && rc-service relaydock-agent status >/dev/null 2>&1 || ROLLBACK_FAILED=1; fi
-            if [ "$OLD_GUARD_ACTIVE" = "1" ]; then rc-service arcway-expiry-guard start 9>&- >/dev/null 2>&1 && rc-service arcway-expiry-guard status >/dev/null 2>&1 || ROLLBACK_FAILED=1; fi
+            if [ "$OLD_GUARD_ACTIVE" = "1" ]; then rc-service ${GUARD_NAME} start 9>&- >/dev/null 2>&1 && rc-service ${GUARD_NAME} status >/dev/null 2>&1 || ROLLBACK_FAILED=1; fi
         else
             ROLLBACK_FAILED=1
         fi
@@ -1934,12 +1965,12 @@ rollback_install() {
             if [ "$OLD_AGENT_ACTIVE" = "1" ] && [ -x /usr/local/bin/relaydock-agent-supervisor.sh ]; then
                 nohup /usr/local/bin/relaydock-agent-supervisor.sh 9>&- >/dev/null 2>&1 &
             fi
-            if [ "$OLD_GUARD_ACTIVE" = "1" ] && [ -x /usr/local/bin/arcway-expiry-guard-supervisor.sh ]; then
-                nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh 9>&- >/dev/null 2>&1 &
+            if [ "$OLD_GUARD_ACTIVE" = "1" ] && [ -x /usr/local/bin/${GUARD_NAME}-supervisor.sh ]; then
+                nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh 9>&- >/dev/null 2>&1 &
             fi
             sleep 1
             if [ "$OLD_AGENT_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then ROLLBACK_FAILED=1; fi
-            if [ "$OLD_GUARD_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1; then ROLLBACK_FAILED=1; fi
+            if [ "$OLD_GUARD_ACTIVE" = "1" ] && ! pgrep -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1; then ROLLBACK_FAILED=1; fi
         else
             ROLLBACK_FAILED=1
         fi
@@ -1991,25 +2022,29 @@ MUTATION_STARTED=1
 # Step 2: Stop existing service if running
 echo "[2/7] Stopping existing service (if any)..."
 if [ "$HAS_SYSTEMD" = "1" ]; then
-    systemctl stop arcway-expiry-guard 2>/dev/null || true
+    systemctl stop ${GUARD_NAME} arcway-expiry-guard relaydock-expiry-guard 2>/dev/null || true
     systemctl stop relaydock-agent 2>/dev/null || true
-    if systemctl is-active --quiet arcway-expiry-guard || systemctl is-active --quiet relaydock-agent; then
+    if systemctl is-active --quiet ${GUARD_NAME} || systemctl is-active --quiet arcway-expiry-guard || systemctl is-active --quiet relaydock-expiry-guard || systemctl is-active --quiet relaydock-agent; then
         echo "ERROR: existing RelayDock services did not stop" >&2
         exit 1
     fi
 elif [ "$HAS_OPENRC" = "1" ]; then
+    rc-service ${GUARD_NAME} stop 2>/dev/null || true
     rc-service arcway-expiry-guard stop 2>/dev/null || true
+    rc-service relaydock-expiry-guard stop 2>/dev/null || true
     rc-service relaydock-agent stop 2>/dev/null || true
-    if rc-service arcway-expiry-guard status >/dev/null 2>&1 || rc-service relaydock-agent status >/dev/null 2>&1; then
+    if rc-service ${GUARD_NAME} status >/dev/null 2>&1 || rc-service arcway-expiry-guard status >/dev/null 2>&1 || rc-service relaydock-expiry-guard status >/dev/null 2>&1 || rc-service relaydock-agent status >/dev/null 2>&1; then
         echo "ERROR: existing RelayDock services did not stop" >&2
         exit 1
     fi
 else
     # nohup 兜底:杀掉现有 agent / guard 进程及 supervisor
+    pkill -f /usr/local/bin/${GUARD_NAME} 2>/dev/null || true
     pkill -f /usr/local/bin/arcway-expiry-guard 2>/dev/null || true
+    pkill -f /usr/local/bin/relaydock-expiry-guard 2>/dev/null || true
     pkill -f /usr/local/bin/relaydock-agent 2>/dev/null || true
     sleep 1
-    if pgrep -f '/usr/local/bin/arcway-expiry-guard' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then
+    if pgrep -f '/usr/local/bin/${GUARD_NAME}' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/(arcway|relaydock)-expiry-guard' >/dev/null 2>&1 || pgrep -f '/usr/local/bin/relaydock-agent' >/dev/null 2>&1; then
         echo "ERROR: existing RelayDock processes did not stop" >&2
         exit 1
     fi
@@ -2046,8 +2081,8 @@ echo ""
 echo "[3/7] Creating configuration..."
 mkdir -p /etc/relaydock-agent
 mkdir -p /var/lib/relaydock-agent
-mkdir -p /var/lib/arcway-expiry-guard
-chmod 0700 /var/lib/arcway-expiry-guard
+mkdir -p /var/lib/${GUARD_NAME}
+chmod 0700 /var/lib/${GUARD_NAME}
 
 # 端口探测:Agent 与 expiry guard 必须占用连续两个端口。每次同时检查 P 和 P+1,
 # 避免只挑到一个空闲端口后 guard 启动失败,导致过期客户端无法按时撤销。
@@ -2124,28 +2159,30 @@ case "$(printf '%s' "${RELAYDOCK_WEBSSH:-}" | tr '[:upper:]' '[:lower:]')" in
         ;;
 esac
 
-cat > /etc/arcway-expiry-guard.env << EOF
-ARCWAY_GUARD_LISTEN=:${GUARD_PORT}
-ARCWAY_AGENT_URL=http://127.0.0.1:${LISTEN_PORT}
-ARCWAY_GUARD_STATE=/var/lib/arcway-expiry-guard/state.json
-ARCWAY_GUARD_SECRET=${GUARD_SECRET}
-ARCWAY_AGENT_TOKEN=${TOKEN}
+cat > /etc/${GUARD_NAME}.env << EOF
+RELAYDOCK_GUARD_LISTEN=:${GUARD_PORT}
+RELAYDOCK_AGENT_URL=http://127.0.0.1:${LISTEN_PORT}
+RELAYDOCK_GUARD_STATE=/var/lib/${GUARD_NAME}/state.json
+RELAYDOCK_GUARD_SECRET=${GUARD_SECRET}
+RELAYDOCK_AGENT_TOKEN=${TOKEN}
 EOF
-chmod 0600 /etc/arcway-expiry-guard.env
-if [ ! -e /var/lib/arcway-expiry-guard/state.json ]; then
-    printf '%s\n' '{"version":1,"entries":[]}' > /var/lib/arcway-expiry-guard/state.json
+chmod 0600 /etc/${GUARD_NAME}.env
+if [ ! -e /var/lib/${GUARD_NAME}/state.json ]; then
+    printf '%s\n' '{"version":1,"entries":[]}' > /var/lib/${GUARD_NAME}/state.json
 fi
-chmod 0600 /var/lib/arcway-expiry-guard/state.json
+chmod 0600 /var/lib/${GUARD_NAME}/state.json
 
 # 保留上一版信息，用于删除 UFW 中旧出口地址的持久化规则。
 OLD_ARCWAY_AGENT_PORT=""
 OLD_ARCWAY_GUARD_PORT=""
 OLD_ARCWAY_PANEL_IPS=""
-if [ -r /etc/arcway-port-firewall.env ]; then
-    OLD_ARCWAY_AGENT_PORT=$(sed -n 's/^ARCWAY_AGENT_PORT=//p' /etc/arcway-port-firewall.env | head -n 1)
-    OLD_ARCWAY_GUARD_PORT=$(sed -n 's/^ARCWAY_GUARD_PORT=//p' /etc/arcway-port-firewall.env | head -n 1)
-    OLD_ARCWAY_PANEL_IPS=$(sed -n "s/^ARCWAY_PANEL_IPS='\(.*\)'$/\1/p" /etc/arcway-port-firewall.env | head -n 1)
-fi
+for OLD_PORT_ENV in /etc/${PORT_FIREWALL_ENV_NAME} /etc/arcway-port-firewall.env /etc/relaydock-port-firewall.env; do
+    [ -r "$OLD_PORT_ENV" ] || continue
+    OLD_ARCWAY_AGENT_PORT=$(sed -n 's/^\(ARCWAY\|RELAYDOCK\)_AGENT_PORT=//p' "$OLD_PORT_ENV" | head -n 1)
+    OLD_ARCWAY_GUARD_PORT=$(sed -n 's/^\(ARCWAY\|RELAYDOCK\)_GUARD_PORT=//p' "$OLD_PORT_ENV" | head -n 1)
+    OLD_ARCWAY_PANEL_IPS=$(sed -n "s/^\(ARCWAY\|RELAYDOCK\)_PANEL_IPS='\(.*\)'$/\2/p" "$OLD_PORT_ENV" | head -n 1)
+    [ -n "$OLD_ARCWAY_AGENT_PORT" ] && break
+done
 if [ -z "$OLD_ARCWAY_AGENT_PORT" ] && [ -n "$EXISTING_LISTEN_PORT" ]; then
     OLD_ARCWAY_AGENT_PORT="$EXISTING_LISTEN_PORT"
 fi
@@ -2156,20 +2193,31 @@ fi
 # 用独立 inet table 同时保护 IPv4/IPv6。helper 由各 init 系统在每次启动前调用，
 # nft -f 会将整份规则作为单个事务提交，校验或应用失败时旧 table 保持不变。
 mkdir -p /usr/local/sbin
-cat > /etc/arcway-port-firewall.env << EOF
+cat > /etc/${PORT_FIREWALL_ENV_NAME} << EOF
+RELAYDOCK_AGENT_PORT=${LISTEN_PORT}
+RELAYDOCK_GUARD_PORT=${GUARD_PORT}
+RELAYDOCK_PANEL_IPS='$PANEL_SOURCE_IPS'
 ARCWAY_AGENT_PORT=${LISTEN_PORT}
 ARCWAY_GUARD_PORT=${GUARD_PORT}
 ARCWAY_PANEL_IPS='$PANEL_SOURCE_IPS'
 EOF
-chmod 0600 /etc/arcway-port-firewall.env
-cat > /usr/local/sbin/arcway-agent-firewall << 'EOF'
+chmod 0600 /etc/${PORT_FIREWALL_ENV_NAME}
+cat > /usr/local/sbin/${FIREWALL_HELPER_NAME} << 'EOF'
 #!/bin/sh
 set -eu
-if { [ -z "${ARCWAY_AGENT_PORT:-}" ] || [ -z "${ARCWAY_GUARD_PORT:-}" ] || [ -z "${ARCWAY_PANEL_IPS:-}" ]; } && [ -r /etc/arcway-port-firewall.env ]; then
-    set -a
-    . /etc/arcway-port-firewall.env
-    set +a
+if [ -z "${ARCWAY_AGENT_PORT:-}" ] || [ -z "${ARCWAY_GUARD_PORT:-}" ] || [ -z "${ARCWAY_PANEL_IPS:-}" ]; then
+    for PORT_ENV_CANDIDATE in /etc/relaydock-port-firewall.env /etc/arcway-port-firewall.env; do
+        if [ -r "$PORT_ENV_CANDIDATE" ]; then
+            set -a
+            . "$PORT_ENV_CANDIDATE"
+            set +a
+            break
+        fi
+    done
 fi
+ARCWAY_AGENT_PORT=${ARCWAY_AGENT_PORT:-${RELAYDOCK_AGENT_PORT:-}}
+ARCWAY_GUARD_PORT=${ARCWAY_GUARD_PORT:-${RELAYDOCK_GUARD_PORT:-}}
+ARCWAY_PANEL_IPS=${ARCWAY_PANEL_IPS:-${RELAYDOCK_PANEL_IPS:-}}
 FIREWALL_MODE=${1:-full}
 case "$FIREWALL_MODE" in
     full|--nft-only) ;;
@@ -2191,12 +2239,19 @@ if [ "$CONFIGURED_AGENT_PORT" != "$ARCWAY_AGENT_PORT" ]; then
     exit 1
 fi
 
-if [ ! -r /etc/arcway-expiry-guard.env ]; then
+GUARD_ENV_FILE=""
+for GUARD_ENV_CANDIDATE in /etc/relaydock-expiry-guard.env /etc/arcway-expiry-guard.env; do
+    if [ -r "$GUARD_ENV_CANDIDATE" ]; then
+        GUARD_ENV_FILE="$GUARD_ENV_CANDIDATE"
+        break
+    fi
+done
+if [ -z "$GUARD_ENV_FILE" ]; then
     echo "ERROR: expiry guard configuration is missing" >&2
     exit 1
 fi
-CONFIGURED_GUARD_LISTEN=$(sed -n 's/^ARCWAY_GUARD_LISTEN=//p' /etc/arcway-expiry-guard.env | head -n 1)
-CONFIGURED_GUARD_AGENT_URL=$(sed -n 's/^ARCWAY_AGENT_URL=//p' /etc/arcway-expiry-guard.env | head -n 1)
+CONFIGURED_GUARD_LISTEN=$(sed -n 's/^\(ARCWAY\|RELAYDOCK\)_GUARD_LISTEN=//p' "$GUARD_ENV_FILE" | head -n 1)
+CONFIGURED_GUARD_AGENT_URL=$(sed -n 's/^\(ARCWAY\|RELAYDOCK\)_AGENT_URL=//p' "$GUARD_ENV_FILE" | head -n 1)
 if [ "$CONFIGURED_GUARD_LISTEN" != ":${ARCWAY_GUARD_PORT}" ]; then
     echo "ERROR: expiry guard listen port drifted from the protected RelayDock port" >&2
     exit 1
@@ -2207,7 +2262,8 @@ if [ "$CONFIGURED_GUARD_AGENT_URL" != "http://127.0.0.1:${ARCWAY_AGENT_PORT}" ];
 fi
 
 umask 077
-FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard
+FIREWALL_RUNTIME_DIR=/var/lib/relaydock-expiry-guard
+[ -d "$FIREWALL_RUNTIME_DIR" ] || FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard
 if [ ! -d "$FIREWALL_RUNTIME_DIR" ]; then
     echo "ERROR: RelayDock firewall runtime directory is unavailable" >&2
     exit 1
@@ -2220,9 +2276,9 @@ if ! flock -w 30 8; then
     echo "ERROR: timed out waiting for the RelayDock firewall lock" >&2
     exit 1
 fi
-RULESET=$(mktemp "$FIREWALL_RUNTIME_DIR/arcway-agent-firewall.nft.XXXXXX")
-PUBLIC_RULES_RAW=$(mktemp "$FIREWALL_RUNTIME_DIR/arcway-agent-firewall.rules.raw.XXXXXX")
-PUBLIC_RULES=$(mktemp "$FIREWALL_RUNTIME_DIR/arcway-agent-firewall.rules.XXXXXX")
+RULESET=$(mktemp "$FIREWALL_RUNTIME_DIR/relaydock-agent-firewall.nft.XXXXXX")
+PUBLIC_RULES_RAW=$(mktemp "$FIREWALL_RUNTIME_DIR/relaydock-agent-firewall.rules.raw.XXXXXX")
+PUBLIC_RULES=$(mktemp "$FIREWALL_RUNTIME_DIR/relaydock-agent-firewall.rules.XXXXXX")
 cleanup() {
     rm -f "$RULESET" "$PUBLIC_RULES_RAW" "$PUBLIC_RULES"
 }
@@ -2244,9 +2300,12 @@ if [ -n "$XRAY_CONFIG_PATH" ]; then
         echo "ERROR: RelayDock Agent binary cannot derive Xray firewall rules" >&2
         exit 1
     fi
-    if ! "$ARCWAY_AGENT_BINARY" -arcway-firewall-rules="$XRAY_CONFIG_PATH" > "$PUBLIC_RULES_RAW"; then
-        echo "ERROR: failed to derive public ports from Xray config" >&2
-        exit 1
+    if ! "$ARCWAY_AGENT_BINARY" -relaydock-firewall-rules="$XRAY_CONFIG_PATH" > "$PUBLIC_RULES_RAW" 2>/dev/null; then
+        # Older Agent binaries only know the legacy flag name.
+        if ! "$ARCWAY_AGENT_BINARY" -arcway-firewall-rules="$XRAY_CONFIG_PATH" > "$PUBLIC_RULES_RAW"; then
+            echo "ERROR: failed to derive public ports from Xray config" >&2
+            exit 1
+        fi
     fi
 fi
 while read -r public_protocol public_port extra; do
@@ -2273,7 +2332,10 @@ sort -u -o "$PUBLIC_RULES" "$PUBLIC_RULES"
     if nft list table inet arcway >/dev/null 2>&1; then
         echo 'delete table inet arcway'
     fi
-    echo 'table inet arcway {'
+    if nft list table inet relaydock >/dev/null 2>&1; then
+        echo 'delete table inet relaydock'
+    fi
+    echo 'table inet relaydock {'
     echo '  chain input {'
     echo '    type filter hook input priority -10; policy accept;'
     echo '    iifname "lo" return'
@@ -2294,7 +2356,7 @@ sort -u -o "$PUBLIC_RULES" "$PUBLIC_RULES"
 
 nft -c -f "$RULESET"
 nft -f "$RULESET"
-nft list chain inet arcway input >/dev/null
+nft list chain inet relaydock input >/dev/null
 
 # The Guard service runs with ProtectSystem=strict. Its pre-start may safely
 # refresh the nft table, but the full host-chain update needs the global
@@ -2308,8 +2370,10 @@ fi
 # the independent nft table as the authoritative deny boundary, and also put
 # the same exact-source accepts at the front of the host's IPv4/IPv6 INPUT
 # filter so trusted panel traffic survives a later default-drop policy.
-HOST_FILTER_CHAIN=ARCWAY_PANEL_IN
-HOST_FILTER_COMMENT=arcway-managed
+HOST_FILTER_CHAIN=RELAYDOCK_PANEL_IN
+HOST_FILTER_COMMENT=relaydock-managed
+LEGACY_HOST_FILTER_CHAIN=ARCWAY_PANEL_IN
+LEGACY_HOST_FILTER_COMMENT=arcway-managed
 host_filter_tool_ready() {
     command -v "$1" >/dev/null 2>&1 && command -v "${1}-restore" >/dev/null 2>&1 && "$1" -w 5 -t filter -S INPUT >/dev/null 2>&1
 }
@@ -2322,7 +2386,7 @@ ensure_host_filter_chain() {
         return 1
     fi
     if "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
-        if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -F -- "--comment $HOST_FILTER_COMMENT" >/dev/null 2>&1; then
+        if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -E -- "--comment ($HOST_FILTER_COMMENT|$LEGACY_HOST_FILTER_COMMENT)" >/dev/null 2>&1; then
             echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by RelayDock" >&2
             return 1
         fi
@@ -2376,6 +2440,24 @@ ensure_host_filter_chain() {
         "$HOST_FILTER_TOOL" -w 5 -t filter -I INPUT 1 -m comment --comment "$HOST_FILTER_COMMENT" -j "$HOST_FILTER_CHAIN" || return 1
     fi
     "$HOST_FILTER_TOOL" -w 5 -t filter -C INPUT -m comment --comment "$HOST_FILTER_COMMENT" -j "$HOST_FILTER_CHAIN" || return 1
+    # Rename migration: the new chain is live, drop the legacy arcway chain.
+    remove_legacy_host_filter_chain "$HOST_FILTER_TOOL" || return 1
+}
+
+remove_legacy_host_filter_chain() {
+    LEGACY_TOOL="$1"
+    if ! "$LEGACY_TOOL" -w 5 -t filter -S "$LEGACY_HOST_FILTER_CHAIN" >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! "$LEGACY_TOOL" -w 5 -t filter -S "$LEGACY_HOST_FILTER_CHAIN" | grep -F -- "--comment $LEGACY_HOST_FILTER_COMMENT" >/dev/null 2>&1; then
+        echo "ERROR: host firewall chain $LEGACY_HOST_FILTER_CHAIN exists but is not owned by RelayDock" >&2
+        return 1
+    fi
+    while "$LEGACY_TOOL" -w 5 -t filter -C INPUT -m comment --comment "$LEGACY_HOST_FILTER_COMMENT" -j "$LEGACY_HOST_FILTER_CHAIN" >/dev/null 2>&1; do
+        "$LEGACY_TOOL" -w 5 -t filter -D INPUT -m comment --comment "$LEGACY_HOST_FILTER_COMMENT" -j "$LEGACY_HOST_FILTER_CHAIN" || return 1
+    done
+    "$LEGACY_TOOL" -w 5 -t filter -F "$LEGACY_HOST_FILTER_CHAIN" || return 1
+    "$LEGACY_TOOL" -w 5 -t filter -X "$LEGACY_HOST_FILTER_CHAIN" || return 1
 }
 
 remove_host_filter_chain() {
@@ -2396,7 +2478,7 @@ remove_host_filter_chain() {
     if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" >/dev/null 2>&1; then
         return 0
     fi
-    if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -F -- "--comment $HOST_FILTER_COMMENT" >/dev/null 2>&1; then
+    if ! "$HOST_FILTER_TOOL" -w 5 -t filter -S "$HOST_FILTER_CHAIN" | grep -E -- "--comment ($HOST_FILTER_COMMENT|$LEGACY_HOST_FILTER_COMMENT)" >/dev/null 2>&1; then
         echo "ERROR: host firewall chain $HOST_FILTER_CHAIN exists but is not owned by RelayDock" >&2
         return 1
     fi
@@ -2405,6 +2487,7 @@ remove_host_filter_chain() {
     done
     "$HOST_FILTER_TOOL" -w 5 -t filter -F "$HOST_FILTER_CHAIN" || return 1
     "$HOST_FILTER_TOOL" -w 5 -t filter -X "$HOST_FILTER_CHAIN" || return 1
+    remove_legacy_host_filter_chain "$HOST_FILTER_TOOL" || return 1
 }
 
 HOST_FILTER_NEEDS_V4=0
@@ -2452,11 +2535,11 @@ else
     remove_host_filter_chain ip6tables ip6 || exit 1
 fi
 EOF
-chmod 0755 /usr/local/sbin/arcway-agent-firewall
+chmod 0755 /usr/local/sbin/${FIREWALL_HELPER_NAME}
 set -a
-. /etc/arcway-port-firewall.env
+. /etc/${PORT_FIREWALL_ENV_NAME}
 set +a
-if ! ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/arcway-agent-firewall; then
+if ! ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/${FIREWALL_HELPER_NAME}; then
     echo "ERROR: failed to protect the RelayDock management ports" >&2
     exit 1
 fi
@@ -2566,7 +2649,7 @@ if command -v ufw >/dev/null 2>&1; then
         for PANEL_IP in $PANEL_SOURCE_IPS; do
             for MANAGEMENT_PORT in "$LISTEN_PORT" "$GUARD_PORT"; do
                 echo "Persisting UFW rule for panel $PANEL_IP to management port $MANAGEMENT_PORT..."
-                if ! ufw allow proto tcp from "$PANEL_IP" to any port "$MANAGEMENT_PORT" comment 'arcway-managed'; then
+                if ! ufw allow proto tcp from "$PANEL_IP" to any port "$MANAGEMENT_PORT" comment 'relaydock-managed'; then
                     echo "ERROR: UFW could not persist the trusted source rule" >&2
                     exit 1
                 fi
@@ -2633,11 +2716,11 @@ if command -v ufw >/dev/null 2>&1; then
         fi
     fi
     if [ "$UFW_ACTIVE" = "1" ]; then
-        ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/arcway-agent-firewall
+        ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/${FIREWALL_HELPER_NAME}
     fi
 fi
 
-cat > /usr/local/sbin/arcway-nginx-bridge << 'EOF'
+cat > /usr/local/sbin/${NGINX_BRIDGE_NAME} << 'EOF'
 #!/bin/sh
 set -eu
 umask 077
@@ -2647,8 +2730,10 @@ BT_BIN="$BT_PREFIX/sbin/nginx"
 BT_CONF="$BT_PREFIX/conf/nginx.conf"
 BT_HTTP_DIR=/www/server/panel/vhost/nginx
 BT_STREAM_DIR="$BT_HTTP_DIR/tcp"
-HTTP_LOADER="$BT_HTTP_DIR/zz_arcway_loader.conf"
-STREAM_LOADER="$BT_STREAM_DIR/zz_arcway_loader.conf"
+HTTP_LOADER="$BT_HTTP_DIR/zz_relaydock_loader.conf"
+STREAM_LOADER="$BT_STREAM_DIR/zz_relaydock_loader.conf"
+LEGACY_HTTP_LOADER="$BT_HTTP_DIR/zz_arcway_loader.conf"
+LEGACY_STREAM_LOADER="$BT_STREAM_DIR/zz_arcway_loader.conf"
 MANAGED_ROOT=/usr/local/nginx
 HTTP_INCLUDE='/www/server/panel/vhost/nginx/*.conf'
 STREAM_INCLUDE='/www/server/panel/vhost/nginx/tcp/*.conf'
@@ -2712,7 +2797,7 @@ for MANAGED_DIR in "$MANAGED_ROOT/servers" "$MANAGED_ROOT/stream_servers" "$MANA
     fi
 done
 
-LOCK_FILE=/run/arcway-nginx-bridge.lock
+LOCK_FILE=/run/relaydock-nginx-bridge.lock
 exec 7>"$LOCK_FILE"
 chmod 0600 "$LOCK_FILE"
 if ! flock -w 30 7; then
@@ -2720,7 +2805,7 @@ if ! flock -w 30 7; then
     exit 1
 fi
 
-STATE_DIR=$(mktemp -d /run/arcway-nginx-bridge.XXXXXX)
+STATE_DIR=$(mktemp -d /run/relaydock-nginx-bridge.XXXXXX)
 TEMP_LOADER=""
 cleanup_bridge() {
     [ -z "$TEMP_LOADER" ] || rm -f "$TEMP_LOADER"
@@ -2743,13 +2828,15 @@ backup_loader() {
 }
 backup_loader "$HTTP_LOADER" http || exit 1
 backup_loader "$STREAM_LOADER" stream || exit 1
+backup_loader "$LEGACY_HTTP_LOADER" legacy-http || exit 1
+backup_loader "$LEGACY_STREAM_LOADER" legacy-stream || exit 1
 
 CHANGED=0
 write_loader() {
     target="$1"
     include_path="$2"
     loader_context="$3"
-    temp=$(mktemp "$(dirname "$target")/.arcway-loader.XXXXXX") || return 1
+    temp=$(mktemp "$(dirname "$target")/.relaydock-loader.XXXXXX") || return 1
     TEMP_LOADER="$temp"
     {
         echo '# Managed by RelayDock. BaoTa loads this file inside the matching Nginx context.'
@@ -2785,6 +2872,8 @@ rollback_bridge() {
     rollback_ok=1
     restore_loader "$HTTP_LOADER" http || rollback_ok=0
     restore_loader "$STREAM_LOADER" stream || rollback_ok=0
+    restore_loader "$LEGACY_HTTP_LOADER" legacy-http || rollback_ok=0
+    restore_loader "$LEGACY_STREAM_LOADER" legacy-stream || rollback_ok=0
     if [ "$rollback_ok" = "1" ]; then
         if ! "$BT_BIN" -p "$BT_PREFIX/" -c "$BT_CONF" -t >/dev/null 2>&1; then
             rollback_ok=0
@@ -2805,6 +2894,12 @@ fail_bridge() {
 
 write_loader "$HTTP_LOADER" "$MANAGED_ROOT/servers/*.conf" http || fail_bridge "cannot write the HTTP loader"
 write_loader "$STREAM_LOADER" "$MANAGED_ROOT/stream_servers/*.conf" stream || fail_bridge "cannot write the stream loader"
+# Rename migration: new loaders are in place; remove legacy arcway loaders so
+# nginx does not load the map/include twice. Rollback restores them.
+if [ -e "$LEGACY_HTTP_LOADER" ] || [ -e "$LEGACY_STREAM_LOADER" ]; then
+    rm -f "$LEGACY_HTTP_LOADER" "$LEGACY_STREAM_LOADER" || fail_bridge "cannot remove legacy arcway loaders"
+    CHANGED=1
+fi
 
 if ! TEST_OUTPUT=$("$BT_BIN" -p "$BT_PREFIX/" -c "$BT_CONF" -t 2>&1); then
     printf '%s\n' "$TEST_OUTPUT" >&2
@@ -2824,8 +2919,8 @@ if [ "$CHANGED" = "1" ] && ! "$BT_BIN" -p "$BT_PREFIX/" -c "$BT_CONF" -s reload 
     fail_bridge "BaoTa Nginx reload failed after validating the bridge"
 fi
 EOF
-chmod 0755 /usr/local/sbin/arcway-nginx-bridge
-if ! /usr/local/sbin/arcway-nginx-bridge; then
+chmod 0755 /usr/local/sbin/${NGINX_BRIDGE_NAME}
+if ! /usr/local/sbin/${NGINX_BRIDGE_NAME}; then
     echo "ERROR: failed to install the BaoTa Nginx compatibility bridge" >&2
     exit 1
 fi
@@ -2844,9 +2939,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment="RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY"
-EnvironmentFile=/etc/arcway-port-firewall.env
-ExecStartPre=/usr/local/sbin/arcway-agent-firewall
-ExecStartPre=/usr/local/sbin/arcway-nginx-bridge
+EnvironmentFile=/etc/${PORT_FIREWALL_ENV_NAME}
+ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}
+ExecStartPre=/usr/local/sbin/${NGINX_BRIDGE_NAME}
 ExecStart=/usr/local/bin/relaydock-agent -c /etc/relaydock-agent/config.yaml
 Restart=always
 RestartSec=5
@@ -2855,7 +2950,7 @@ WorkingDirectory=/var/lib/relaydock-agent
 [Install]
 WantedBy=multi-user.target
 EOF
-    cat > /etc/systemd/system/arcway-expiry-guard.service << EOF
+    cat > /etc/systemd/system/${GUARD_NAME}.service << EOF
 [Unit]
 Description=RelayDock Managed Client Expiry Guard
 After=network-online.target relaydock-agent.service
@@ -2864,22 +2959,22 @@ Requires=relaydock-agent.service
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/arcway-port-firewall.env
-EnvironmentFile=/etc/arcway-expiry-guard.env
-ExecStartPre=/usr/local/sbin/arcway-agent-firewall --nft-only
-ExecStart=/usr/local/bin/arcway-expiry-guard
+EnvironmentFile=/etc/${PORT_FIREWALL_ENV_NAME}
+EnvironmentFile=/etc/${GUARD_NAME}.env
+ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME} --nft-only
+ExecStart=/usr/local/bin/${GUARD_NAME}
 Restart=always
 RestartSec=5
-WorkingDirectory=/var/lib/arcway-expiry-guard
+WorkingDirectory=/var/lib/${GUARD_NAME}
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/arcway-expiry-guard
+ReadWritePaths=/var/lib/${GUARD_NAME}
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    chmod 0644 /etc/systemd/system/relaydock-agent.service /etc/systemd/system/arcway-expiry-guard.service
+    chmod 0644 /etc/systemd/system/relaydock-agent.service /etc/systemd/system/${GUARD_NAME}.service
     systemctl daemon-reload
 elif [ "$HAS_OPENRC" = "1" ]; then
     cat > /etc/init.d/relaydock-agent << 'EOF'
@@ -2893,42 +2988,55 @@ respawn_delay=5
 respawn_max=0
 # 日志由 agent 自身写文件并轮转(/var/log/relaydock-agent/relaydock-agent.log),不再用 output_log 重复落地(避免无轮转爆盘)
 start_pre() {
-    set -a
-    . /etc/arcway-port-firewall.env
-    set +a
-    /usr/local/sbin/arcway-agent-firewall || return 1
-    /usr/local/sbin/arcway-nginx-bridge || return 1
+    for PORT_ENV_CANDIDATE in /etc/relaydock-port-firewall.env /etc/arcway-port-firewall.env; do
+        if [ -r "$PORT_ENV_CANDIDATE" ]; then
+            set -a
+            . "$PORT_ENV_CANDIDATE"
+            set +a
+            break
+        fi
+    done
+    if [ -x /usr/local/sbin/relaydock-agent-firewall ]; then
+        /usr/local/sbin/relaydock-agent-firewall || return 1
+    else
+        /usr/local/sbin/arcway-agent-firewall || return 1
+    fi
+    if [ -x /usr/local/sbin/relaydock-nginx-bridge ]; then
+        /usr/local/sbin/relaydock-nginx-bridge || return 1
+    else
+        /usr/local/sbin/arcway-nginx-bridge || return 1
+    fi
 }
 depend() { need net; }
 EOF
     printf 'export RELAYDOCK_GITHUB_PROXY="%s"\n' "$GITHUB_PROXY" >> /etc/init.d/relaydock-agent
     chmod +x /etc/init.d/relaydock-agent
-    cat > /etc/init.d/arcway-expiry-guard << 'EOF'
+    cat > /etc/init.d/${GUARD_NAME} << EOF
 #!/sbin/openrc-run
-name="arcway-expiry-guard"
+name="${GUARD_NAME}"
 description="RelayDock Managed Client Expiry Guard"
-command="/usr/local/bin/arcway-expiry-guard"
+command="/usr/local/bin/${GUARD_NAME}"
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=0
 start_pre() {
     set -a
-    . /etc/arcway-port-firewall.env
+    . /etc/${PORT_FIREWALL_ENV_NAME}
     set +a
-    /usr/local/sbin/arcway-agent-firewall || return 1
+    /usr/local/sbin/${FIREWALL_HELPER_NAME} || return 1
     set -a
-    . /etc/arcway-expiry-guard.env || return 1
+    . /etc/${GUARD_NAME}.env || return 1
     set +a
 }
 depend() { need net relaydock-agent; }
 EOF
-    chmod +x /etc/init.d/arcway-expiry-guard
+    chmod +x /etc/init.d/${GUARD_NAME}
 else
     # 无 init 系统(典型 LXC 容器):写一个 supervisor 脚本,失败自动重启,放后台跑;同时塞进 rc.local 以便重启
     cat > /usr/local/bin/relaydock-agent-supervisor.sh << EOF
 #!/bin/sh
 export RELAYDOCK_GITHUB_PROXY="$GITHUB_PROXY"
-if ! /usr/local/sbin/arcway-nginx-bridge; then
+if ! /usr/local/sbin/${NGINX_BRIDGE_NAME}; then
     echo "[supervisor] RelayDock Nginx bridge validation failed" >&2
     exit 1
 fi
@@ -2941,18 +3049,18 @@ done
 EOF
     chmod +x /usr/local/bin/relaydock-agent-supervisor.sh
 
-    cat > /usr/local/bin/arcway-expiry-guard-supervisor.sh << 'EOF'
+    cat > /usr/local/bin/${GUARD_NAME}-supervisor.sh << EOF
 #!/bin/sh
 set -a
-. /etc/arcway-expiry-guard.env
+. /etc/${GUARD_NAME}.env
 set +a
 while true; do
-    /usr/local/bin/arcway-expiry-guard
-    echo "[supervisor] arcway-expiry-guard exited, restarting in 5s..."
+    /usr/local/bin/${GUARD_NAME}
+    echo "[supervisor] ${GUARD_NAME} exited, restarting in 5s..."
     sleep 5
 done
 EOF
-    chmod +x /usr/local/bin/arcway-expiry-guard-supervisor.sh
+    chmod +x /usr/local/bin/${GUARD_NAME}-supervisor.sh
 
     # 写入 rc.local 实现重启自启动(若文件不存在就建一个)
     if [ ! -f /etc/rc.local ]; then
@@ -2964,21 +3072,21 @@ EOF
     # installation where the firewall line had been appended after supervisors.
     RC_LOCAL_NEW="$DOWNLOAD_DIR/rc.local"
     awk '
-        /arcway-agent-firewall|arcway-nginx-bridge|relaydock-agent-supervisor[.]sh|arcway-expiry-guard-supervisor[.]sh/ { next }
+        /(arcway|relaydock)-agent-firewall|(arcway|relaydock)-nginx-bridge|relaydock-agent-supervisor[.]sh|(arcway|relaydock)-expiry-guard-supervisor[.]sh/ { next }
         /^exit 0[[:space:]]*$/ && !inserted {
-            print "set -a; . /etc/arcway-port-firewall.env; set +a; /usr/local/sbin/arcway-agent-firewall || exit 1"
-            print "/usr/local/sbin/arcway-nginx-bridge || exit 1"
+            print "set -a; . /etc/${PORT_FIREWALL_ENV_NAME}; set +a; /usr/local/sbin/${FIREWALL_HELPER_NAME} || exit 1"
+            print "/usr/local/sbin/${NGINX_BRIDGE_NAME} || exit 1"
             print "nohup /usr/local/bin/relaydock-agent-supervisor.sh >/dev/null 2>&1 &"
-            print "nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh >/dev/null 2>&1 &"
+            print "nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh >/dev/null 2>&1 &"
             inserted=1
         }
         { print }
         END {
             if (!inserted) {
-                print "set -a; . /etc/arcway-port-firewall.env; set +a; /usr/local/sbin/arcway-agent-firewall || exit 1"
-                print "/usr/local/sbin/arcway-nginx-bridge || exit 1"
+                print "set -a; . /etc/${PORT_FIREWALL_ENV_NAME}; set +a; /usr/local/sbin/${FIREWALL_HELPER_NAME} || exit 1"
+                print "/usr/local/sbin/${NGINX_BRIDGE_NAME} || exit 1"
                 print "nohup /usr/local/bin/relaydock-agent-supervisor.sh >/dev/null 2>&1 &"
-                print "nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh >/dev/null 2>&1 &"
+                print "nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh >/dev/null 2>&1 &"
             }
         }
     ' /etc/rc.local > "$RC_LOCAL_NEW"
@@ -2990,10 +3098,10 @@ echo ""
 echo "[5/7] Installing verified binaries..."
 install -m 0755 "$AGENT_DOWNLOAD" /usr/local/bin/.relaydock-agent.new
 mv -f /usr/local/bin/.relaydock-agent.new /usr/local/bin/relaydock-agent
-install -m 0755 "$GUARD_DOWNLOAD" /usr/local/bin/.arcway-expiry-guard.new
-mv -f /usr/local/bin/.arcway-expiry-guard.new /usr/local/bin/arcway-expiry-guard
+install -m 0755 "$GUARD_DOWNLOAD" /usr/local/bin/.${GUARD_NAME}.new
+mv -f /usr/local/bin/.${GUARD_NAME}.new /usr/local/bin/${GUARD_NAME}
 
-echo "Binaries installed to /usr/local/bin/relaydock-agent and /usr/local/bin/arcway-expiry-guard"
+echo "Binaries installed to /usr/local/bin/relaydock-agent and /usr/local/bin/${GUARD_NAME}"
 
 # Step 6: 启用并启动 service
 echo ""
@@ -3001,8 +3109,8 @@ echo "[6/7] Starting service..."
 if [ "$HAS_SYSTEMD" = "1" ]; then
     systemctl enable relaydock-agent
     systemctl start relaydock-agent
-    systemctl enable arcway-expiry-guard
-    systemctl start arcway-expiry-guard
+    systemctl enable ${GUARD_NAME}
+    systemctl start ${GUARD_NAME}
 elif [ "$HAS_OPENRC" = "1" ]; then
 	rc-update add relaydock-agent default
 	rc-update show default 2>/dev/null | awk '$1 == "relaydock-agent" { found=1 } END { exit !found }' || {
@@ -3010,15 +3118,15 @@ elif [ "$HAS_OPENRC" = "1" ]; then
 		exit 1
 	}
 	rc-service relaydock-agent start 9>&-
-	rc-update add arcway-expiry-guard default
-	rc-update show default 2>/dev/null | awk '$1 == "arcway-expiry-guard" { found=1 } END { exit !found }' || {
-		echo "ERROR: arcway-expiry-guard was not registered in the OpenRC default runlevel" >&2
+	rc-update add ${GUARD_NAME} default
+	rc-update show default 2>/dev/null | awk '$1 == "${GUARD_NAME}" { found=1 } END { exit !found }' || {
+		echo "ERROR: ${GUARD_NAME} was not registered in the OpenRC default runlevel" >&2
 		exit 1
 	}
-	rc-service arcway-expiry-guard start 9>&-
+	rc-service ${GUARD_NAME} start 9>&-
 else
     nohup /usr/local/bin/relaydock-agent-supervisor.sh 9>&- >/dev/null 2>&1 &
-    nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh 9>&- >/dev/null 2>&1 &
+    nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh 9>&- >/dev/null 2>&1 &
     echo "Started via nohup (PID=$!); 安装重启后通过 /etc/rc.local 自启动"
 fi
 
@@ -3032,13 +3140,13 @@ echo "[7/7] Verifying installation..."
 echo "Service status:"
 if [ "$HAS_SYSTEMD" = "1" ]; then
     systemctl status relaydock-agent --no-pager -l 2>/dev/null | head -15 || echo "Service started"
-    systemctl status arcway-expiry-guard --no-pager -l 2>/dev/null | head -15 || echo "Guard service started"
+    systemctl status ${GUARD_NAME} --no-pager -l 2>/dev/null | head -15 || echo "Guard service started"
 elif [ "$HAS_OPENRC" = "1" ]; then
     rc-service relaydock-agent status 2>/dev/null || echo "Service started"
-    rc-service arcway-expiry-guard status 2>/dev/null || echo "Guard service started"
+    rc-service ${GUARD_NAME} status 2>/dev/null || echo "Guard service started"
 else
     pgrep -af /usr/local/bin/relaydock-agent | head -5 || echo "Process not found in pgrep, check /var/log/relaydock-agent.log"
-    pgrep -af /usr/local/bin/arcway-expiry-guard | head -5 || echo "Guard process not found"
+    pgrep -af /usr/local/bin/${GUARD_NAME} | head -5 || echo "Guard process not found"
 fi
 guard_healthy=0
 for health_attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -3204,10 +3312,10 @@ echo ""
 echo "To check status:"
 if [ "$HAS_SYSTEMD" = "1" ]; then
     echo "  systemctl status relaydock-agent"
-    echo "  systemctl status arcway-expiry-guard"
+    echo "  systemctl status ${GUARD_NAME}"
 elif [ "$HAS_OPENRC" = "1" ]; then
     echo "  rc-service relaydock-agent status"
-    echo "  rc-service arcway-expiry-guard status"
+    echo "  rc-service ${GUARD_NAME} status"
 else
     echo "  tail -f /var/log/relaydock-agent.log  # 或: pgrep -af relaydock-agent"
 fi

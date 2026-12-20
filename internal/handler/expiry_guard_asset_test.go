@@ -181,9 +181,9 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		`retry_remote_install_post "/api/remote/install-finalize" 120 0`,
 		"flock -n 9",
 		"TRY_GUARD_PORT=$((TRY_PORT + 1))",
-		"ARCWAY_GUARD_LISTEN=:${GUARD_PORT}",
-		"ARCWAY_GUARD_SECRET=${GUARD_SECRET}",
-		"ARCWAY_AGENT_TOKEN=${TOKEN}",
+		"RELAYDOCK_GUARD_LISTEN=:${GUARD_PORT}",
+		"RELAYDOCK_GUARD_SECRET=${GUARD_SECRET}",
+		"RELAYDOCK_AGENT_TOKEN=${TOKEN}",
 		"hide_port_on_ws: false",
 		"if [ \"$(id -u)\" -ne 0 ]",
 		"select_download_root()",
@@ -201,8 +201,8 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		`if [ "$XRAY_REQUIRED_AFTER_INSTALL" = "1" ] && ! printf`,
 		"takeover mode requires a working Nginx installation",
 		"/var/lib/relaydock-agent",
-		"/var/lib/arcway-expiry-guard",
-		"chmod 0600 /var/lib/arcway-expiry-guard/state.json",
+		"/var/lib/${GUARD_NAME}",
+		"chmod 0600 /var/lib/${GUARD_NAME}/state.json",
 		"PANEL_SOURCE_IPS='203.0.113.10 2001:db8::10'",
 		"ARCWAY_PANEL_IPS='$PANEL_SOURCE_IPS'",
 		"-arcway-firewall-rules=\"$XRAY_CONFIG_PATH\"",
@@ -213,50 +213,50 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		"\"$HOST_FILTER_RESTORE\" -w 5 --test --noflush",
 		"\"$HOST_FILTER_RESTORE\" -w 5 --noflush",
 		"ufw allow proto tcp from \"$PANEL_IP\" to any port \"$MANAGEMENT_PORT\"",
-		"comment 'arcway-managed'",
-		"/etc/arcway-port-firewall.env",
-		"/usr/local/sbin/arcway-agent-firewall",
-		"ExecStartPre=/usr/local/sbin/arcway-agent-firewall",
-		"ExecStartPre=/usr/local/sbin/arcway-agent-firewall --nft-only",
+		"comment 'relaydock-managed'",
+		"/etc/${PORT_FIREWALL_ENV_NAME}",
+		"/usr/local/sbin/${FIREWALL_HELPER_NAME}",
+		"ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}",
+		"ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME} --nft-only",
 		"Requires=relaydock-agent.service",
 		"depend() { need net relaydock-agent; }",
-		"FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard",
+		"FIREWALL_RUNTIME_DIR=/var/lib/relaydock-expiry-guard",
 		"chmod 0700 \"$FIREWALL_RUNTIME_DIR\"",
 		"FIREWALL_LOCK_FILE=\"$FIREWALL_RUNTIME_DIR/firewall.flock\"",
 		"exec 8>\"$FIREWALL_LOCK_FILE\"",
 		"chmod 0600 \"$FIREWALL_LOCK_FILE\"",
 		"flock -w 30 8",
-		"RULESET=$(mktemp \"$FIREWALL_RUNTIME_DIR/arcway-agent-firewall.nft.XXXXXX\")",
-		"table inet arcway",
+		"RULESET=$(mktemp \"$FIREWALL_RUNTIME_DIR/relaydock-agent-firewall.nft.XXXXXX\")",
+		"table inet relaydock",
 		"nft -c -f \"$RULESET\"",
 		"nft -f \"$RULESET\"",
 		"FIREWALL_MODE=${1:-full}",
-		"HOST_FILTER_CHAIN=ARCWAY_PANEL_IN",
+		"HOST_FILTER_CHAIN=RELAYDOCK_PANEL_IN",
 		"ensure_host_filter_chain()",
 		"ensure_host_filter_chain iptables ipv4 || exit 1",
 		"ensure_host_filter_chain ip6tables ipv6 || exit 1",
 		"-I INPUT 1 -m comment --comment \"$HOST_FILTER_COMMENT\" -j \"$HOST_FILTER_CHAIN\"",
 		"OLD_FIREWALL_USES_HOST_CHAIN=0",
-		"host firewall chain ARCWAY_PANEL_IN is not owned",
+		"host firewall chain $RESERVED_CHAIN is not owned",
 		"is installed but cannot inspect the host INPUT filter",
 		"ip saddr %s tcp dport { %s, %s } accept",
 		"ip6 saddr %s tcp dport { %s, %s } accept",
 		"tcp dport { %s, %s } drop",
 		"relaydock-agent listen_port drifted from the protected RelayDock port",
-		"/etc/systemd/system/arcway-expiry-guard.service",
-		"chmod 0644 /etc/systemd/system/relaydock-agent.service /etc/systemd/system/arcway-expiry-guard.service",
-		"/etc/init.d/arcway-expiry-guard",
-		"/usr/local/bin/arcway-expiry-guard-supervisor.sh",
-		"/usr/local/sbin/arcway-agent-firewall || return 1",
+		"/etc/systemd/system/${GUARD_NAME}.service",
+		"chmod 0644 /etc/systemd/system/relaydock-agent.service /etc/systemd/system/${GUARD_NAME}.service",
+		"/etc/init.d/${GUARD_NAME}",
+		"/usr/local/bin/${GUARD_NAME}-supervisor.sh",
+		"/usr/local/sbin/${FIREWALL_HELPER_NAME} || return 1",
 		`supervisor="supervise-daemon"`,
 		"respawn_delay=5",
 		"respawn_max=0",
 		"relaydock-agent was not registered in the OpenRC default runlevel",
-		"arcway-expiry-guard was not registered in the OpenRC default runlevel",
+		"${GUARD_NAME} was not registered in the OpenRC default runlevel",
 		"systemctl disable relaydock-agent",
-		"systemctl disable arcway-expiry-guard",
+		"systemctl disable ${GUARD_NAME}",
 		"rc-update del relaydock-agent default",
-		"rc-update del arcway-expiry-guard default",
+		"rc-update del ${GUARD_NAME} default",
 		"cleanup_legacy_firewall()",
 		"SCRIPT_PROTOCOL='https'",
 		"CONNECTION_MODE='websocket'",
@@ -268,7 +268,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 			t.Errorf("install script missing %q", expected)
 		}
 	}
-	if strings.Contains(script, "ARCWAY_GUARD_SECRET=${TOKEN}") {
+	if strings.Contains(script, "RELAYDOCK_GUARD_SECRET=${TOKEN}") {
 		t.Fatal("install script reused the rotating Agent token as the guard secret")
 	}
 	if strings.Contains(script, `-H "Authorization: Bearer ${TOKEN}"`) {
@@ -327,7 +327,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		t.Fatal("install script makes IPv6 protection depend on address timing")
 	}
 	for _, staleLock := range []string{
-		`LOCK_DIR=/run/arcway-agent-firewall.lock`,
+		`LOCK_DIR=/run/relaydock-agent-firewall.lock`,
 		`LOCK_OWNER=`,
 		`kill -0 "$LOCK_OWNER"`,
 		`rm -rf "$LOCK_DIR"`,
@@ -335,7 +335,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		`rm -rf "$FIREWALL_LOCK_FILE"`,
 		`FIREWALL_LOCK_FILE=/run/`,
 		`RULESET="/run/`,
-		`/run/arcway-agent-firewall`,
+		`/run/relaydock-agent-firewall`,
 	} {
 		if strings.Contains(script, staleLock) {
 			t.Fatalf("install script retains the stale directory-lock implementation: %q", staleLock)
@@ -352,8 +352,8 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 		downloadIndex > dependencyIndex || dependencyIndex > backupIndex || backupIndex > mutationIndex {
 		t.Fatal("install script mutates the running node before downloads and integrity checks complete")
 	}
-	runtimeDirIndex := strings.Index(script, "mkdir -p /var/lib/arcway-expiry-guard")
-	firstFirewallRunIndex := strings.Index(script, "if ! ARCWAY_AGENT_BINARY=\"$AGENT_DOWNLOAD\" /usr/local/sbin/arcway-agent-firewall; then")
+	runtimeDirIndex := strings.Index(script, "mkdir -p /var/lib/${GUARD_NAME}")
+	firstFirewallRunIndex := strings.Index(script, "if ! ARCWAY_AGENT_BINARY=\"$AGENT_DOWNLOAD\" /usr/local/sbin/${FIREWALL_HELPER_NAME}; then")
 	if runtimeDirIndex < 0 || firstFirewallRunIndex < runtimeDirIndex {
 		t.Fatal("install script invokes the firewall helper before creating its writable runtime directory")
 	}
@@ -363,9 +363,9 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 	if readyIndex < 0 || legacyCleanupIndex < readyIndex || completeIndex < legacyCleanupIndex {
 		t.Fatal("install script reports success or removes rollback-only firewall state before semantic readiness")
 	}
-	firewallBootIndex := strings.LastIndex(script, `/usr/local/sbin/arcway-agent-firewall || exit 1`)
+	firewallBootIndex := strings.LastIndex(script, `/usr/local/sbin/${FIREWALL_HELPER_NAME} || exit 1`)
 	agentBootIndex := strings.LastIndex(script, `nohup /usr/local/bin/relaydock-agent-supervisor.sh`)
-	guardBootIndex := strings.LastIndex(script, `nohup /usr/local/bin/arcway-expiry-guard-supervisor.sh`)
+	guardBootIndex := strings.LastIndex(script, `nohup /usr/local/bin/${GUARD_NAME}-supervisor.sh`)
 	if firewallBootIndex < 0 || agentBootIndex < firewallBootIndex || guardBootIndex < agentBootIndex {
 		t.Fatal("rc.local managed services are not ordered firewall, Agent, expiry guard")
 	}
@@ -397,7 +397,7 @@ func TestRemoteInstallScriptInstallsExpiryGuard(t *testing.T) {
 			t.Fatalf("generated install script failed bash -n: %v\n%s", err, output)
 		}
 
-		const helperStart = "cat > /usr/local/sbin/arcway-agent-firewall << 'EOF'\n"
+		const helperStart = "cat > /usr/local/sbin/${FIREWALL_HELPER_NAME} << 'EOF'\n"
 		_, helperTail, found := strings.Cut(script, helperStart)
 		if !found {
 			t.Fatal("generated install script is missing the firewall helper body")
@@ -496,7 +496,7 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 	}
 
 	script := response.Body.String()
-	const helperStart = "cat > /usr/local/sbin/arcway-agent-firewall << 'EOF'\n"
+	const helperStart = "cat > /usr/local/sbin/${FIREWALL_HELPER_NAME} << 'EOF'\n"
 	_, helperTail, found := strings.Cut(script, helperStart)
 	if !found {
 		t.Fatal("generated installer is missing the firewall helper body")
@@ -506,8 +506,8 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 		t.Fatal("generated installer has an unterminated firewall helper")
 	}
 	for _, expected := range []string{
-		`HOST_FILTER_CHAIN=ARCWAY_PANEL_IN`,
-		`HOST_FILTER_COMMENT=arcway-managed`,
+		`HOST_FILTER_CHAIN=RELAYDOCK_PANEL_IN`,
+		`HOST_FILTER_COMMENT=relaydock-managed`,
 		`remove_host_filter_chain()`,
 		`printf -- '-A %s -s %s -p tcp --dport %s`,
 		`"$HOST_FILTER_RESTORE" -w 5 --test --noflush`,
@@ -534,21 +534,21 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 		t.Fatal("generated installer is missing the Agent unit")
 	}
 	agentUnit, _, found := strings.Cut(agentTail, "\nEOF\n")
-	if !found || !strings.Contains(agentUnit, "ExecStartPre=/usr/local/sbin/arcway-agent-firewall\n") {
+	if !found || !strings.Contains(agentUnit, "ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}\n") {
 		t.Fatal("Agent unit does not apply the full host firewall before startup")
 	}
 
-	const guardUnitStart = "cat > /etc/systemd/system/arcway-expiry-guard.service << EOF\n"
+	const guardUnitStart = "cat > /etc/systemd/system/${GUARD_NAME}.service << EOF\n"
 	_, guardTail, found := strings.Cut(script, guardUnitStart)
 	if !found {
 		t.Fatal("generated installer is missing the Guard unit")
 	}
 	guardUnit, _, found := strings.Cut(guardTail, "\nEOF\n")
 	if !found || !strings.Contains(guardUnit, "Requires=relaydock-agent.service") ||
-		!strings.Contains(guardUnit, "ExecStartPre=/usr/local/sbin/arcway-agent-firewall --nft-only") {
+		!strings.Contains(guardUnit, "ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME} --nft-only") {
 		t.Fatal("sandboxed Guard unit does not rely on the Agent's full firewall setup")
 	}
-	if strings.Contains(guardUnit, "ExecStartPre=/usr/local/sbin/arcway-agent-firewall\n") {
+	if strings.Contains(guardUnit, "ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}\n") {
 		t.Fatal("sandboxed Guard unit invokes the xtables-writing firewall mode")
 	}
 
@@ -558,7 +558,7 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 		t.Fatal("reserved host firewall chain collision is not rejected before the install transaction")
 	}
 	rollbackOwnership := strings.Index(script, `if [ "$OLD_FIREWALL_USES_HOST_CHAIN" != "1" ]`)
-	rollbackDelete := strings.Index(script, `-X ARCWAY_PANEL_IN`)
+	rollbackDelete := strings.Index(script, `-X "$ROLLBACK_CHAIN"`)
 	if rollbackOwnership < 0 || rollbackDelete < rollbackOwnership {
 		t.Fatal("rollback does not remove a host filter chain unsupported by the restored helper")
 	}
@@ -591,7 +591,7 @@ func TestRemoteInstallFirewallHelperReconcilesHostInputChain(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	const helperStart = "cat > /usr/local/sbin/arcway-agent-firewall << 'EOF'\n"
+	const helperStart = "cat > /usr/local/sbin/${FIREWALL_HELPER_NAME} << 'EOF'\n"
 	_, helperTail, found := strings.Cut(response.Body.String(), helperStart)
 	if !found {
 		t.Fatal("generated installer is missing the firewall helper body")
@@ -607,7 +607,7 @@ func TestRemoteInstallFirewallHelperReconcilesHostInputChain(t *testing.T) {
 	guardEnvPath := filepath.Join(testRoot, "guard.env")
 	firewallEnvPath := filepath.Join(testRoot, "firewall.env")
 	runtimeDir := filepath.Join(testRoot, "runtime")
-	helperPath := filepath.Join(testRoot, "arcway-agent-firewall")
+	helperPath := filepath.Join(testRoot, "${FIREWALL_HELPER_NAME}")
 	mockBin := filepath.Join(testRoot, "mock-bin")
 	failureLog := filepath.Join(testRoot, "xtables-failure.log")
 	if err := os.Mkdir(runtimeDir, 0700); err != nil {
@@ -636,9 +636,9 @@ func TestRemoteInstallFirewallHelperReconcilesHostInputChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	helper = strings.ReplaceAll(helper, "/etc/relaydock-agent/config.yaml", configPath)
-	helper = strings.ReplaceAll(helper, "/etc/arcway-expiry-guard.env", guardEnvPath)
-	helper = strings.ReplaceAll(helper, "/etc/arcway-port-firewall.env", firewallEnvPath)
-	helper = strings.ReplaceAll(helper, "FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard", "FIREWALL_RUNTIME_DIR="+runtimeDir)
+	helper = strings.ReplaceAll(helper, "/etc/${GUARD_NAME}.env", guardEnvPath)
+	helper = strings.ReplaceAll(helper, "/etc/${PORT_FIREWALL_ENV_NAME}", firewallEnvPath)
+	helper = strings.ReplaceAll(helper, "FIREWALL_RUNTIME_DIR=/var/lib/relaydock-expiry-guard", "FIREWALL_RUNTIME_DIR="+runtimeDir)
 	if err := os.WriteFile(helperPath, []byte(helper), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -652,44 +652,44 @@ if PATH=` + shellSingleQuote(mockBin) + `:/usr/sbin:/usr/bin:/bin ` + shellSingl
     exit 1
 fi
 grep -F -- 'iptables is installed but cannot inspect the host INPUT filter' ` + shellSingleQuote(failureLog) + ` >/dev/null
-! iptables -w 5 -t filter -S ARCWAY_PANEL_IN >/dev/null 2>&1
+! iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN >/dev/null 2>&1
 ` + shellSingleQuote(helperPath) + `
 ` + shellSingleQuote(helperPath) + `
 INPUT_RULES=$(iptables -w 5 -t filter -S INPUT)
-CHAIN_RULES=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
-[ "$(printf '%s\n' "$INPUT_RULES" | awk '/arcway-managed/ && /ARCWAY_PANEL_IN/ { count++ } END { print count+0 }')" -eq 1 ]
+CHAIN_RULES=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
+[ "$(printf '%s\n' "$INPUT_RULES" | awk '/relaydock-managed/ && /RELAYDOCK_PANEL_IN/ { count++ } END { print count+0 }')" -eq 1 ]
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/203[.]0[.]113[.]10/ && /--dport 23889/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/203[.]0[.]113[.]10/ && /--dport 23890/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/-p tcp/ && /--dport 2033/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/-p udp/ && /--dport 2033/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/-p udp/ && /--dport 51820/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
-HOST_FILTER_BEFORE=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+HOST_FILTER_BEFORE=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 if FAKE_ARCWAY_RULES='tcp 23889' ` + shellSingleQuote(helperPath) + ` >/dev/null 2>&1; then
     exit 1
 fi
-HOST_FILTER_AFTER=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+HOST_FILTER_AFTER=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 [ "$HOST_FILTER_BEFORE" = "$HOST_FILTER_AFTER" ]
 FAKE_ARCWAY_RULES='udp 51820' ` + shellSingleQuote(helperPath) + `
-CHAIN_RULES=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+CHAIN_RULES=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 ! printf '%s\n' "$CHAIN_RULES" | grep -F -- '--dport 2033' >/dev/null
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/-p udp/ && /--dport 51820/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 1 ]
 export ARCWAY_PANEL_IPS=198.51.100.20
 ` + shellSingleQuote(helperPath) + `
-CHAIN_RULES=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+CHAIN_RULES=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 ! printf '%s\n' "$CHAIN_RULES" | grep -F -- '203.0.113.10' >/dev/null
 [ "$(printf '%s\n' "$CHAIN_RULES" | awk '/198[.]51[.]100[.]20/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 2 ]
-HOST_FILTER_BEFORE=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+HOST_FILTER_BEFORE=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 export ARCWAY_PANEL_IPS=192.0.2.30
 ` + shellSingleQuote(helperPath) + ` --nft-only
-HOST_FILTER_AFTER=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+HOST_FILTER_AFTER=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 [ "$HOST_FILTER_BEFORE" = "$HOST_FILTER_AFTER" ]
-nft list chain inet arcway input >/dev/null
+nft list chain inet relaydock input >/dev/null
 export ARCWAY_PANEL_IPS=2001:db8::10
 ` + shellSingleQuote(helperPath) + `
-IPV4_CHAIN_RULES=$(iptables -w 5 -t filter -S ARCWAY_PANEL_IN)
+IPV4_CHAIN_RULES=$(iptables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 ! printf '%s\n' "$IPV4_CHAIN_RULES" | grep -F -- '198.51.100.20' >/dev/null
 [ "$(printf '%s\n' "$IPV4_CHAIN_RULES" | awk '/--dport 2033/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 2 ]
-IPV6_CHAIN_RULES=$(ip6tables -w 5 -t filter -S ARCWAY_PANEL_IN)
+IPV6_CHAIN_RULES=$(ip6tables -w 5 -t filter -S RELAYDOCK_PANEL_IN)
 [ "$(printf '%s\n' "$IPV6_CHAIN_RULES" | awk '/2001:db8::10/ && /-j ACCEPT/ { count++ } END { print count+0 }')" -eq 2 ]
 `
 	command := exec.Command(unshare, "-n", "sh", "-c", harness)
@@ -717,7 +717,7 @@ func TestRemoteInstallFirewallHelperSerializesWithKernelLock(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	const helperStart = "cat > /usr/local/sbin/arcway-agent-firewall << 'EOF'\n"
+	const helperStart = "cat > /usr/local/sbin/${FIREWALL_HELPER_NAME} << 'EOF'\n"
 	_, helperTail, found := strings.Cut(response.Body.String(), helperStart)
 	if !found {
 		t.Fatal("generated installer is missing the firewall helper body")
@@ -738,7 +738,7 @@ func TestRemoteInstallFirewallHelperSerializesWithKernelLock(t *testing.T) {
 	runtimeDir := t.TempDir()
 	lockFile := filepath.Join(runtimeDir, "firewall.flock")
 	lockBlock = strings.Replace(lockBlock,
-		"FIREWALL_RUNTIME_DIR=/var/lib/arcway-expiry-guard",
+		"FIREWALL_RUNTIME_DIR=/var/lib/relaydock-expiry-guard",
 		"FIREWALL_RUNTIME_DIR="+shellSingleQuote(runtimeDir), 1)
 
 	if err := os.WriteFile(lockFile, []byte("stale\n"), 0644); err != nil {
@@ -1051,7 +1051,7 @@ func TestRemoteInstallActiveUFWReapplyUsesDownloadedAgent(t *testing.T) {
 	if err := os.WriteFile(downloadedAgent, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	firewallHelper := filepath.Join(testRoot, "arcway-agent-firewall")
+	firewallHelper := filepath.Join(testRoot, "${FIREWALL_HELPER_NAME}")
 	helper := `#!/bin/sh
 set -eu
 [ "${ARCWAY_AGENT_BINARY:-}" = "$EXPECTED_AGENT_BINARY" ]
@@ -1060,7 +1060,7 @@ set -eu
 	if err := os.WriteFile(firewallHelper, []byte(helper), 0755); err != nil {
 		t.Fatal(err)
 	}
-	fragment = strings.ReplaceAll(fragment, "/usr/local/sbin/arcway-agent-firewall", shellSingleQuote(firewallHelper))
+	fragment = strings.ReplaceAll(fragment, "/usr/local/sbin/${FIREWALL_HELPER_NAME}", shellSingleQuote(firewallHelper))
 	command := exec.Command(bash, "-c", fragment)
 	command.Env = append(os.Environ(),
 		"UFW_ACTIVE=1",
@@ -1072,7 +1072,7 @@ set -eu
 		t.Fatalf("active-UFW clean-install reapply did not use the downloaded Agent: %v\n%s", err, output)
 	}
 
-	reapply := `ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/arcway-agent-firewall`
+	reapply := `ARCWAY_AGENT_BINARY="$AGENT_DOWNLOAD" /usr/local/sbin/${FIREWALL_HELPER_NAME}`
 	if count := strings.Count(script, reapply); count < 2 {
 		t.Fatalf("downloaded Agent override count=%d want at least 2", count)
 	}

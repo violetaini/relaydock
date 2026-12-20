@@ -28,16 +28,16 @@ MOCK_RELEASE_ASSET_DIR="$TEST_ROOT/release-assets"
 mkdir -p "$MOCK_BIN" "$MOCK_RELEASE_ASSET_DIR"
 install -m 0755 \
     "$REPO_ROOT/deploy/arcway-wireguard-probe-egress.sh" \
-    "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-egress"
+    "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-egress"
 install -m 0644 \
     "$REPO_ROOT/deploy/arcway-wireguard-probe-egress.service" \
-    "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-egress.service"
+    "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-egress.service"
 install -m 0644 \
     "$REPO_ROOT/deploy/arcway-wireguard-probe-relay.conf" \
-    "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-relay.conf"
+    "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-relay.conf"
 install -m 0644 \
     "$REPO_ROOT/deploy/wireguard-probe-egress.conf.example" \
-    "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-egress.conf.example"
+    "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-egress.conf.example"
 export MOCK_RELEASE_ASSET_DIR
 
 cat > "$MOCK_BIN/apt-get" <<'EOF'
@@ -95,10 +95,10 @@ if [ "$asset" = "checksums.txt" ]; then
         relaydock-linux-amd64 \
         arcway-expiry-guard-linux-amd64 \
         arcway-expiry-guard-linux-arm64 \
-        arcway-wireguard-probe-egress \
-        arcway-wireguard-probe-egress.service \
-        arcway-wireguard-probe-relay.conf \
-        arcway-wireguard-probe-egress.conf.example; do
+        relaydock-wireguard-probe-egress \
+        relaydock-wireguard-probe-egress.service \
+        relaydock-wireguard-probe-relay.conf \
+        relaydock-wireguard-probe-egress.conf.example; do
         if [ -f "$MOCK_RELEASE_ASSET_DIR/$name" ]; then
             digest=$(sha256sum "$MOCK_RELEASE_ASSET_DIR/$name" | awk '{print $1}')
         else
@@ -157,7 +157,7 @@ for arg in "$@"; do
     esac
 done
 unit=${ARCWAY_SYSTEMD_UNIT_DIR:?}/$requested_unit
-if [ "$requested_unit" = "arcway-wireguard-probe-egress.service" ]; then
+if [ "$requested_unit" = "arcway-wireguard-probe-egress.service" ] || [ "$requested_unit" = "relaydock-wireguard-probe-egress.service" ]; then
     state_prefix=wireguard-
 else
     state_prefix=
@@ -447,7 +447,7 @@ make_old_installation "$BAD_RELAY_CHECKSUM_ROOT" enabled active
 set +e
 PATH="$MOCK_BIN:/usr/bin:/bin" \
     MOCK_APT_MARKER="$BAD_RELAY_CHECKSUM_ROOT/apt-called" \
-    MOCK_BAD_CHECKSUM_ASSET=arcway-wireguard-probe-egress \
+    MOCK_BAD_CHECKSUM_ASSET=relaydock-wireguard-probe-egress \
     MOCK_STATE_DIR="$BAD_RELAY_CHECKSUM_ROOT/state" \
     ARCWAY_INSTALL_DIR="$BAD_RELAY_CHECKSUM_ROOT/bin" \
     ARCWAY_DATA_DIR="$BAD_RELAY_CHECKSUM_ROOT/data" \
@@ -544,12 +544,12 @@ grep -q '^v9.9.9$' "$SUCCESS_ROOT/data/.version" || fail "successful reinstall d
 [ "$(cat "$SUCCESS_ROOT/state/wireguard-enabled")" = enabled ] || fail "successful reinstall did not enable the WireGuard probe service"
 [ "$(cat "$SUCCESS_ROOT/state/wireguard-active")" = active ] || fail "successful reinstall did not start the WireGuard probe service"
 [ -s "$SUCCESS_ROOT/verify.log" ] || fail "successful reinstall did not verify staged unit"
-cmp -s "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-egress" "$SUCCESS_ROOT/bin/arcway-wireguard-probe-egress" || fail "successful reinstall did not install the verified WireGuard script"
-cmp -s "$MOCK_RELEASE_ASSET_DIR/arcway-wireguard-probe-egress.conf.example" "$SUCCESS_ROOT/config/wireguard-probe-egress.conf.example" || fail "successful reinstall did not install the verified WireGuard example"
+cmp -s "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-egress" "$SUCCESS_ROOT/bin/relaydock-wireguard-probe-egress" || fail "successful reinstall did not install the verified WireGuard script"
+cmp -s "$MOCK_RELEASE_ASSET_DIR/relaydock-wireguard-probe-egress.conf.example" "$SUCCESS_ROOT/config/wireguard-probe-egress.conf.example" || fail "successful reinstall did not install the verified WireGuard example"
 [ "$(stat -c '%a' "$SUCCESS_ROOT/config/wireguard-probe-egress.conf")" = 600 ] || fail "WireGuard probe configuration is not private"
 grep -q '^192\.0\.2\.10 39443 443$' "$SUCCESS_ROOT/config/wireguard-probe-egress.conf" || fail "successful reinstall wrote the wrong WireGuard probe tuple"
-grep -Fq "ExecStart=$SUCCESS_ROOT/bin/arcway-wireguard-probe-egress apply $SUCCESS_ROOT/config/wireguard-probe-egress.conf" "$SUCCESS_ROOT/systemd/arcway-wireguard-probe-egress.service" || fail "WireGuard service does not use the detected custom installation paths"
-grep -Fq "ExecStartPre=$SUCCESS_ROOT/bin/arcway-wireguard-probe-egress status $SUCCESS_ROOT/config/wireguard-probe-egress.conf" "$SUCCESS_ROOT/systemd/arcway.service.d/wireguard-probe-relay.conf" || fail "RelayDock drop-in does not validate the managed WireGuard rules"
+grep -Fq "ExecStart=$SUCCESS_ROOT/bin/relaydock-wireguard-probe-egress apply $SUCCESS_ROOT/config/wireguard-probe-egress.conf" "$SUCCESS_ROOT/systemd/relaydock-wireguard-probe-egress.service" || fail "WireGuard service does not use the detected custom installation paths"
+grep -Fq "ExecStartPre=$SUCCESS_ROOT/bin/relaydock-wireguard-probe-egress status $SUCCESS_ROOT/config/wireguard-probe-egress.conf" "$SUCCESS_ROOT/systemd/arcway.service.d/wireguard-probe-relay.conf" || fail "RelayDock drop-in does not validate the managed WireGuard rules"
 grep -q '^Environment="PORT=19090"$' "$SUCCESS_ROOT/systemd/arcway.service" || fail "explicit PORT did not override the existing port"
 if grep -q '^Environment="ARCWAY_AGENT_ASSET_DIR=' "$SUCCESS_ROOT/systemd/arcway.service"; then
     fail "reinstall retained the obsolete Agent asset directory setting"
