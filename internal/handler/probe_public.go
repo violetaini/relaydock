@@ -244,8 +244,17 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		out = append(out, probe)
 	}
 
+	welcomeRaw, _ := h.repo.GetSystemSetting(ctx, probeDisguiseWelcomeKey)
+	hitokotoRaw, _ := h.repo.GetSystemSetting(ctx, probeDisguiseHitokotoKey)
+	hitokotoAPI, _ := h.repo.GetSystemSetting(ctx, probeDisguiseHitokotoAPIKey)
+	if hitokotoAPI == "" {
+		hitokotoAPI = defaultHitokotoAPI
+	}
 	return map[string]any{
 		"enabled":         true,
+		"show_welcome":    welcomeRaw != "0",
+		"hitokoto_enabled": hitokotoRaw != "0",
+		"hitokoto_api":    hitokotoAPI,
 		"title":           title,
 		"logo":            logo,
 		"block_login":     blockLogin == "1",

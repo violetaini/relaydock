@@ -381,7 +381,12 @@ const (
 	probeDisguiseMetricDiskKey    = "probe_disguise_metric_disk"
 	probeDisguiseMetricTrafficKey = "probe_disguise_metric_traffic"
 	probeDisguiseMetricSpeedKey   = "probe_disguise_metric_speed"
+	probeDisguiseWelcomeKey       = "probe_disguise_welcome"        // 访客欢迎卡，未配置默认开启
+	probeDisguiseHitokotoKey      = "probe_disguise_hitokoto"       // 一言底栏，未配置默认开启
+	probeDisguiseHitokotoAPIKey   = "probe_disguise_hitokoto_api"   // 一言接口，空=官方默认
 )
+
+const defaultHitokotoAPI = "https://v1.hitokoto.cn/"
 
 const probeLogoMaxBytes = 128 * 1024
 
@@ -446,6 +451,9 @@ func (h *SystemSettingsHandler) GetProbeDisguise(w http.ResponseWriter, r *http.
 	metricDisk, _ := h.repo.GetSystemSetting(ctx, probeDisguiseMetricDiskKey)
 	metricTraffic, _ := h.repo.GetSystemSetting(ctx, probeDisguiseMetricTrafficKey)
 	metricSpeed, _ := h.repo.GetSystemSetting(ctx, probeDisguiseMetricSpeedKey)
+	welcome, _ := h.repo.GetSystemSetting(ctx, probeDisguiseWelcomeKey)
+	hitokoto, _ := h.repo.GetSystemSetting(ctx, probeDisguiseHitokotoKey)
+	hitokotoAPI, _ := h.repo.GetSystemSetting(ctx, probeDisguiseHitokotoAPIKey)
 
 	ids := []int64{}
 	selected, selectionConfigured := probeDisguiseServerSelection(ctx, h.repo)
@@ -490,6 +498,9 @@ func (h *SystemSettingsHandler) GetProbeDisguise(w http.ResponseWriter, r *http.
 		"show_traffic": metricTraffic != "0",
 		"show_speed":   metricSpeed != "0",
 		"show_ping":    false,
+		"show_welcome": welcome != "0",
+		"hitokoto_enabled": hitokoto != "0",
+		"hitokoto_api": hitokotoAPI,
 	})
 }
 
@@ -518,6 +529,9 @@ func (h *SystemSettingsHandler) SetProbeDisguise(w http.ResponseWriter, r *http.
 		MetricDisk    *bool   `json:"metric_disk"`
 		MetricTraffic *bool   `json:"metric_traffic"`
 		MetricSpeed   *bool   `json:"metric_speed"`
+		ShowWelcome   *bool   `json:"show_welcome"`
+		Hitokoto      *bool   `json:"hitokoto_enabled"`
+		HitokotoAPI   *string `json:"hitokoto_api"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -595,11 +609,29 @@ func (h *SystemSettingsHandler) SetProbeDisguise(w http.ResponseWriter, r *http.
 		setBool(probeDisguiseMetricMemKey, req.MetricMem, "0") != nil ||
 		setBool(probeDisguiseMetricDiskKey, req.MetricDisk, "0") != nil ||
 		setBool(probeDisguiseMetricTrafficKey, req.MetricTraffic, "0") != nil ||
-		setBool(probeDisguiseMetricSpeedKey, req.MetricSpeed, "0") != nil {
+		setBool(probeDisguiseMetricSpeedKey, req.MetricSpeed, "0") != nil ||
+		setBool(probeDisguiseWelcomeKey, req.ShowWelcome, "0") != nil ||
+		setBool(probeDisguiseHitokotoKey, req.Hitokoto, "0") != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "保存失败"})
 		return
+	}
+
+	if req.HitokotoAPI != nil {
+		api := strings.TrimSpace(*req.HitokotoAPI)
+		if api != "" && !strings.HasPrefix(api, "https://") && !strings.HasPrefix(api, "http://") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "一言接口只支持 http(s) 地址"})
+			return
+		}
+		if err := h.repo.SetSystemSetting(ctx, probeDisguiseHitokotoAPIKey, api); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "保存失败"})
+			return
+		}
 	}
 
 	if h.wsHandler != nil {

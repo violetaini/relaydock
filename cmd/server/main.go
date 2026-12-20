@@ -1164,6 +1164,7 @@ func main() {
 	xrayServerHandler.SetBillingUpdatedCallback(probePublicHandler.InvalidateCache)
 	mux.Handle("/api/public/probe-servers", probePublicHandler)
 	mux.Handle("/api/public/probe-ws", handler.NewProbeWSHandler(probePublicHandler))
+	mux.HandleFunc("/api/public/probe-visitor", probePublicHandler.ServeVisitor)
 	mux.Handle("/api/public/exchange-rates", handler.NewExchangeRateHandler())
 
 	// 伪装探针配置(开关 + 标题 + 展示的服务器 + 是否显名)
