@@ -298,6 +298,8 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 	market.approvedDigest = nil
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
+		case "catalog-v2.json":
+			return nil, fmt.Errorf("catalog-v2.json not found")
 		case "catalog.json":
 			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"2.0.0","capability":"webssh.v2","name":"Agent WebSSH","publisher":"RelayDock","description":"Dynamic","sha256":"%s"}]}`, upgradedDigest)), nil
 		case "packages/webssh-2.0.0.json":
@@ -366,6 +368,8 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	tampered := true
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
+		case "catalog-v2.json":
+			return nil, fmt.Errorf("catalog-v2.json not found")
 		case "catalog.json":
 			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"1.0.0","capability":"webssh.v1","name":"Agent WebSSH","publisher":"RelayDock","description":"Fixture","sha256":"%s"}]}`, digest)), nil
 		case "packages/webssh-1.0.0.json":
@@ -431,6 +435,8 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	market.approvedDigest = nil
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
+		case "catalog-v2.json":
+			return nil, fmt.Errorf("catalog-v2.json not found")
 		case "catalog.json":
 			return []byte(fmt.Sprintf(`{"schema":1,"plugins":[{"id":"webssh","version":"2.0.0","capability":"webssh.v2","name":"Agent WebSSH","publisher":"RelayDock","description":"Komari UI","sha256":"%s"}]}`, v2Digest)), nil
 		case "packages/webssh-2.0.0.json":
