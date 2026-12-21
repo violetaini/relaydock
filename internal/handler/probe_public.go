@@ -206,7 +206,8 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 	billingMap, _ := h.repo.GetRemoteServerBillingMap(ctx)
 	streamingCfg := h.repo.StreamingConfig(ctx)
 	streamingStackMode := storage.NormalizeStreamingStackMode(streamingCfg.StackMode)
-	streamingPublic := streamingCfg.Enabled && streamingCfg.Public
+	streamingPluginEnabled, streamingPluginPublic, streamingErr := h.repo.StreamingSettings(ctx)
+	streamingPublic := streamingErr == nil && streamingPluginEnabled && streamingPluginPublic && streamingCfg.Enabled && streamingCfg.Public
 	streamingByServer := map[int64][]publicStreaming{}
 	if streamingPublic {
 		if latest, err := h.repo.LatestStreamingResults(ctx); err == nil {
@@ -345,6 +346,7 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		"show_speed":      showSpeed,
 		"show_ping":            false,
 		"show_monitoring":      publicKey != "",
+		"show_streaming":       streamingPublic,
 		"streaming_stack_mode": streamingStackMode,
 		"servers":              out,
 	}, nil

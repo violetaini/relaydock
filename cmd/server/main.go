@@ -638,11 +638,13 @@ func main() {
 	mux.HandleFunc("GET /api/admin/monitoring/retention", pluginMarket.AdminGetMonitoringRetention)
 	mux.HandleFunc("PUT /api/admin/monitoring/retention", pluginMarket.AdminUpdateMonitoringRetention)
 	mux.HandleFunc("POST /api/admin/monitoring/retention/compact", pluginMarket.AdminCompactMonitoringDB)
+	mux.HandleFunc("PUT /api/admin/plugins/streaming", pluginMarket.ConfigureStreamingPlugin)
 	mux.HandleFunc("GET /api/admin/streaming", pluginMarket.AdminStreaming)
 	mux.HandleFunc("PUT /api/admin/streaming", pluginMarket.AdminConfigureStreaming)
 	mux.HandleFunc("GET /api/admin/streaming/history", pluginMarket.AdminStreamingHistory)
 	mux.HandleFunc("GET /api/public/probe-monitoring", pluginMarket.PublicMonitoring)
 	mux.HandleFunc("GET /api/plugins/monitoring/renderer", pluginMarket.MonitoringRenderer)
+	mux.HandleFunc("GET /api/plugins/streaming/renderer", pluginMarket.StreamingRenderer)
 
 	// 限速配置推送器
 	limiterPusher := handler.NewLimiterConfigPusher(repo, remoteWSHandler)

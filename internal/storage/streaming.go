@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const StreamingPluginID = "streaming"
+
 // StreamingServices mirrors the agent's curated checker list.
 var StreamingServices = []string{
 	"netflix", "disney", "youtube", "chatgpt", "spotify",
@@ -69,8 +71,16 @@ func (r *TrafficRepository) migrateStreaming() error {
 
 func (r *TrafficRepository) StreamingConfig(ctx context.Context) StreamingConfig {
 	cfg := StreamingConfig{IntervalSec: 3600, StackMode: "dual", Services: append([]string(nil), StreamingServices...)}
-	if v, err := r.GetSystemSetting(ctx, "streaming_enabled"); err == nil && v == "1" {
-		cfg.Enabled = true
+	if pluginEnabled, pluginPublic, err := r.StreamingSettings(ctx); err == nil {
+		cfg.Enabled = pluginEnabled
+		cfg.Public = pluginPublic
+	} else {
+		if v, err := r.GetSystemSetting(ctx, "streaming_enabled"); err == nil && v == "1" {
+			cfg.Enabled = true
+		}
+		if v, err := r.GetSystemSetting(ctx, "streaming_public"); err == nil && v == "1" {
+			cfg.Public = true
+		}
 	}
 	if v, err := r.GetSystemSetting(ctx, "streaming_stack_mode"); err == nil && strings.TrimSpace(v) != "" {
 		cfg.StackMode = NormalizeStreamingStackMode(v)
@@ -97,9 +107,6 @@ func (r *TrafficRepository) StreamingConfig(ctx context.Context) StreamingConfig
 		if json.Unmarshal([]byte(v), &ids) == nil {
 			cfg.ServerIDs = ids
 		}
-	}
-	if v, err := r.GetSystemSetting(ctx, "streaming_public"); err == nil && v == "1" {
-		cfg.Public = true
 	}
 	return cfg
 }
@@ -140,15 +147,45 @@ func (r *TrafficRepository) SetStreamingConfig(ctx context.Context, cfg Streamin
 	return nil
 }
 
+// StreamingSettings reports whether the official streaming plugin is installed and its enabled/public flags.
+func (r *TrafficRepository) StreamingSettings(ctx context.Context) (enabled, public bool, err error) {
+	err = r.db.QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT value FROM system_settings WHERE key = 'streaming_enabled'), '1') = '1',
+		COALESCE((SELECT value FROM system_settings WHERE key = 'streaming_public'), '1') = '1'
+		FROM installed_plugins WHERE id = 'streaming'`).Scan(&enabled, &public)
+	return
+}
+
+// SetStreamingSetting updates the streaming plugin enabled/public switch when installed by the founder.
+func (r *TrafficRepository) SetStreamingSetting(ctx context.Context, founder string, public, value bool) (bool, error) {
+	key := "streaming_enabled"
+	if public {
+		key = "streaming_public"
+	}
+	setting := "0"
+	if value {
+		setting = "1"
+	}
+	result, err := r.db.ExecContext(ctx, `INSERT INTO system_settings (key, value, updated_at)
+		SELECT ?, ?, CURRENT_TIMESTAMP WHERE EXISTS (SELECT 1 FROM installed_plugins WHERE id = 'streaming')
+		  AND EXISTS (`+activeFounderSQL+`)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, setting, founder)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
+}
+
 // StreamingEnabledForServer reports whether checks should run on a server:
-// the monitoring plugin must be enabled and the server in scope.
+// the streaming plugin must be installed and enabled, and the server in scope.
 func (r *TrafficRepository) StreamingEnabledForServer(ctx context.Context, serverID int64) (StreamingConfig, bool) {
 	cfg := r.StreamingConfig(ctx)
-	if !cfg.Enabled || len(cfg.Services) == 0 {
+	if len(cfg.Services) == 0 {
 		return cfg, false
 	}
-	monitoringEnabled, _, err := r.MonitoringSettings(ctx)
-	if err != nil || !monitoringEnabled {
+	pluginEnabled, _, err := r.StreamingSettings(ctx)
+	if err != nil || !pluginEnabled || !cfg.Enabled {
 		return cfg, false
 	}
 	if len(cfg.ServerIDs) == 0 {

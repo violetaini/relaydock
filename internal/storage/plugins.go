@@ -71,6 +71,11 @@ func (r *TrafficRepository) RemovePlugin(ctx context.Context, founder, id string
 			return false, err
 		}
 	}
+	if id == StreamingPluginID {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE key IN ('streaming_enabled', 'streaming_public')`); err != nil {
+			return false, err
+		}
+	}
 	err = tx.Commit()
 	return err == nil, err
 }
