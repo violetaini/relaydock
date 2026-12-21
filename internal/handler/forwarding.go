@@ -752,6 +752,7 @@ type userForwardResponse struct {
 	SuspendReason      string                   `json:"suspend_reason"`
 	EffectiveExpiresAt *time.Time               `json:"effective_expires_at,omitempty"`
 	LastErrorCode      string                   `json:"last_error_code,omitempty"`
+	LastErrorDetail    string                   `json:"last_error_detail,omitempty"`
 	Route              []string                 `json:"route"`
 	SourceCIDRs        []string                 `json:"source_cidrs"`
 	SpeedLimitMbps     float64                  `json:"speed_limit_mbps,omitempty"`
@@ -771,10 +772,14 @@ type forwardDTOLookupCache struct {
 }
 
 func (h *ForwardingHandler) userForwardDTO(ctx context.Context, f storage.UserForwardRule) userForwardResponse {
-	return h.userForwardDTOWithCache(ctx, f, nil)
+	return h.userForwardDTOWithCache(ctx, f, nil, false)
 }
 
-func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f storage.UserForwardRule, cache *forwardDTOLookupCache) userForwardResponse {
+func (h *ForwardingHandler) adminForwardDTO(ctx context.Context, f storage.UserForwardRule) userForwardResponse {
+	return h.userForwardDTOWithCache(ctx, f, nil, true)
+}
+
+func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f storage.UserForwardRule, cache *forwardDTOLookupCache, includeErrorDetail bool) userForwardResponse {
 	out := userForwardResponse{
 		ID:                 f.PublicID,
 		Name:               f.Name,
@@ -795,6 +800,9 @@ func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f stora
 		LastErrorCode:      f.LastErrorCode,
 		CreatedAt:          f.CreatedAt,
 		Hops:               f.Hops,
+	}
+	if includeErrorDetail {
+		out.LastErrorDetail = f.LastErrorDetail
 	}
 	var grant *storage.UserTunnelGrant
 	if cache != nil {
@@ -1407,7 +1415,7 @@ func (h *ForwardingHandler) HandleAdminForwards(w http.ResponseWriter, r *http.R
 	}
 	out := make([]userForwardResponse, 0, len(items))
 	for _, item := range items {
-		out = append(out, h.userForwardDTOWithCache(r.Context(), item, cache))
+		out = append(out, h.userForwardDTOWithCache(r.Context(), item, cache, true))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "forwards": out})
 }
@@ -1434,7 +1442,11 @@ func (h *ForwardingHandler) handleForwardItem(w http.ResponseWriter, r *http.Req
 	}
 	action := strings.TrimSpace(r.PathValue("action"))
 	if action == "" && r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "forward": h.userForwardDTO(r.Context(), *f)})
+		dto := h.userForwardDTO(r.Context(), *f)
+		if admin {
+			dto = h.adminForwardDTO(r.Context(), *f)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "forward": dto})
 		return
 	}
 	if action == "" && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
@@ -1478,15 +1490,27 @@ func (h *ForwardingHandler) handleForwardItem(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		writeForwardingError(w, err)
+		if admin {
+			writeAdminForwardingError(w, r, err)
+		} else {
+			writeForwardingError(w, err)
+		}
 		return
 	}
 	latest, err := h.repo.GetUserForward(r.Context(), id, username)
 	if err != nil {
-		writeForwardingError(w, err)
+		if admin {
+			writeAdminForwardingError(w, r, err)
+		} else {
+			writeForwardingError(w, err)
+		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "forward": h.userForwardDTO(r.Context(), *latest)})
+	dto := h.userForwardDTO(r.Context(), *latest)
+	if admin {
+		dto = h.adminForwardDTO(r.Context(), *latest)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "forward": dto})
 }
 
 type updateForwardRequest struct {
@@ -1557,7 +1581,11 @@ func (h *ForwardingHandler) handleUpdateForward(w http.ResponseWriter, r *http.R
 	} else if req.TargetNodeID > 0 && req.TargetNodeID != f.TargetNodeID {
 		node, host, port, _, err := h.resolveManagedForwardTarget(r.Context(), targetUser, req.TargetNodeID)
 		if err != nil {
-			writeForwardingError(w, err)
+			if admin {
+				writeAdminForwardingError(w, r, err)
+			} else {
+				writeForwardingError(w, err)
+			}
 			return
 		}
 		targetNodeID = node.ID
@@ -1581,7 +1609,11 @@ func (h *ForwardingHandler) handleUpdateForward(w http.ResponseWriter, r *http.R
 		Actor:              actor,
 	})
 	if err != nil {
-		writeForwardingError(w, err)
+		if admin {
+			writeAdminForwardingError(w, r, err)
+		} else {
+			writeForwardingError(w, err)
+		}
 		return
 	}
 
