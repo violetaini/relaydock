@@ -35,9 +35,21 @@ type StreamingResult struct {
 type StreamingConfig struct {
 	Enabled     bool     `json:"enabled"`
 	IntervalSec int      `json:"interval_sec"`
+	StackMode   string   `json:"stack_mode"` // "dual" | "ipv4" | "ipv6"
 	Services    []string `json:"services"`
 	ServerIDs   []int64  `json:"server_ids"` // empty = all servers
 	Public      bool     `json:"public"`
+}
+
+func NormalizeStreamingStackMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ipv4", "v4":
+		return "ipv4"
+	case "ipv6", "v6":
+		return "ipv6"
+	default:
+		return "dual"
+	}
 }
 
 func (r *TrafficRepository) migrateStreaming() error {
@@ -56,9 +68,12 @@ func (r *TrafficRepository) migrateStreaming() error {
 }
 
 func (r *TrafficRepository) StreamingConfig(ctx context.Context) StreamingConfig {
-	cfg := StreamingConfig{IntervalSec: 3600, Services: append([]string(nil), StreamingServices...)}
+	cfg := StreamingConfig{IntervalSec: 3600, StackMode: "dual", Services: append([]string(nil), StreamingServices...)}
 	if v, err := r.GetSystemSetting(ctx, "streaming_enabled"); err == nil && v == "1" {
 		cfg.Enabled = true
+	}
+	if v, err := r.GetSystemSetting(ctx, "streaming_stack_mode"); err == nil && strings.TrimSpace(v) != "" {
+		cfg.StackMode = NormalizeStreamingStackMode(v)
 	}
 	if v, err := r.GetSystemSetting(ctx, "streaming_interval_sec"); err == nil {
 		if sec, err := strconv.Atoi(v); err == nil && sec >= 900 && sec <= 86400 {
@@ -113,6 +128,7 @@ func (r *TrafficRepository) SetStreamingConfig(ctx context.Context, cfg Streamin
 	for key, value := range map[string]string{
 		"streaming_enabled":      boolStr(cfg.Enabled),
 		"streaming_interval_sec": strconv.Itoa(cfg.IntervalSec),
+		"streaming_stack_mode":   NormalizeStreamingStackMode(cfg.StackMode),
 		"streaming_services":     string(servicesJSON),
 		"streaming_server_ids":   string(idsJSON),
 		"streaming_public":       boolStr(cfg.Public),
@@ -165,7 +181,7 @@ func (r *TrafficRepository) InsertStreamingResults(ctx context.Context, results 
 		if !ValidStreamingService(res.Service) || (res.Stack != "ipv4" && res.Stack != "ipv6") {
 			continue
 		}
-		if res.Status != "unlocked" && res.Status != "blocked" && res.Status != "error" {
+		if res.Status != "unlocked" && res.Status != "originals" && res.Status != "blocked" && res.Status != "error" {
 			continue
 		}
 		if len(res.Region) > 16 {

@@ -24,6 +24,7 @@ func streamingAgentUpdates(ctx context.Context, repo *storage.TrafficRepository,
 	services, _ := json.Marshal(cfg.Services)
 	updates["streaming_enabled"] = "1"
 	updates["streaming_interval_sec"] = strconv.Itoa(cfg.IntervalSec)
+	updates["streaming_stack_mode"] = storage.NormalizeStreamingStackMode(cfg.StackMode)
 	updates["streaming_services"] = string(services)
 }
 

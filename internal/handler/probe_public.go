@@ -93,10 +93,19 @@ type probeServer struct {
 	Streaming    []publicStreaming `json:"streaming,omitempty"`
 }
 
+type publicStreamingStack struct {
+	Status string `json:"status"`
+	Region string `json:"region,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
 type publicStreaming struct {
-	Service string `json:"service"`
-	Status  string `json:"status"`
-	Region  string `json:"region,omitempty"`
+	Service string                `json:"service"`
+	Status  string                `json:"status"`
+	Region  string                `json:"region,omitempty"`
+	Detail  string                `json:"detail,omitempty"`
+	IPv4    *publicStreamingStack `json:"ipv4,omitempty"`
+	IPv6    *publicStreamingStack `json:"ipv6,omitempty"`
 }
 
 // InvalidateCache clears the cached public probe payload so billing or metadata edits show up immediately.
@@ -196,27 +205,60 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 	}
 	billingMap, _ := h.repo.GetRemoteServerBillingMap(ctx)
 	streamingCfg := h.repo.StreamingConfig(ctx)
+	streamingStackMode := storage.NormalizeStreamingStackMode(streamingCfg.StackMode)
 	streamingPublic := streamingCfg.Enabled && streamingCfg.Public
 	streamingByServer := map[int64][]publicStreaming{}
 	if streamingPublic {
 		if latest, err := h.repo.LatestStreamingResults(ctx); err == nil {
-			byKey := map[string]publicStreaming{}
+			byKey := map[string]*publicStreaming{}
 			order := map[int64][]string{}
 			for _, res := range latest {
-				key := res.Service
-				// Prefer IPv4; IPv6 fills in only when IPv4 is missing/error.
-				existing, seen := byKey[fmt.Sprintf("%d:%s", res.ServerID, key)]
-				if seen && existing.Status != "error" {
+				if streamingStackMode == "ipv4" && res.Stack != "ipv4" {
 					continue
 				}
-				if !seen {
-					order[res.ServerID] = append(order[res.ServerID], key)
+				if streamingStackMode == "ipv6" && res.Stack != "ipv6" {
+					continue
 				}
-				byKey[fmt.Sprintf("%d:%s", res.ServerID, key)] = publicStreaming{Service: res.Service, Status: res.Status, Region: res.Region}
+				k := fmt.Sprintf("%d:%s", res.ServerID, res.Service)
+				entry, seen := byKey[k]
+				if !seen {
+					entry = &publicStreaming{Service: res.Service, Status: res.Status, Region: res.Region, Detail: res.Detail}
+					byKey[k] = entry
+					order[res.ServerID] = append(order[res.ServerID], res.Service)
+				}
+				stackVal := &publicStreamingStack{Status: res.Status, Region: res.Region, Detail: res.Detail}
+				if res.Stack == "ipv4" {
+					entry.IPv4 = stackVal
+				} else if res.Stack == "ipv6" {
+					entry.IPv6 = stackVal
+				}
 			}
 			for serverID, services := range order {
 				for _, svc := range services {
-					streamingByServer[serverID] = append(streamingByServer[serverID], byKey[fmt.Sprintf("%d:%s", serverID, svc)])
+					entry := byKey[fmt.Sprintf("%d:%s", serverID, svc)]
+					var primary *publicStreamingStack
+					switch streamingStackMode {
+					case "ipv4":
+						primary = entry.IPv4
+					case "ipv6":
+						primary = entry.IPv6
+					default:
+						if entry.IPv4 != nil && entry.IPv4.Status != "error" {
+							primary = entry.IPv4
+						} else if entry.IPv6 != nil && entry.IPv6.Status != "error" {
+							primary = entry.IPv6
+						} else if entry.IPv4 != nil {
+							primary = entry.IPv4
+						} else {
+							primary = entry.IPv6
+						}
+					}
+					if primary != nil {
+						entry.Status = primary.Status
+						entry.Region = primary.Region
+						entry.Detail = primary.Detail
+					}
+					streamingByServer[serverID] = append(streamingByServer[serverID], *entry)
 				}
 			}
 		}
@@ -301,9 +343,10 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 		"show_disk":       showDisk,
 		"show_traffic":    showTraffic,
 		"show_speed":      showSpeed,
-		"show_ping":       false,
-		"show_monitoring": publicKey != "",
-		"servers":         out,
+		"show_ping":            false,
+		"show_monitoring":      publicKey != "",
+		"streaming_stack_mode": streamingStackMode,
+		"servers":              out,
 	}, nil
 }
 
