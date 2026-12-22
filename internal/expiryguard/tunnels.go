@@ -51,38 +51,42 @@ func (OSCommandRunner) CombinedOutput(ctx context.Context, name string, args ...
 // dokodemo-door inbound. The guard derives Tag from ResourceID; callers cannot
 // use this API to overwrite arbitrary Xray inbounds.
 type TunnelResource struct {
-	ResourceID      string     `json:"resource_id"`
-	Tag             string     `json:"tag"`
-	Generation      uint64     `json:"generation"`
-	ListenIP        string     `json:"listen_ip"`
-	ListenPort      int        `json:"listen_port"`
-	TargetIP        string     `json:"target_ip"`
-	TargetPort      int        `json:"target_port"`
-	Network         string     `json:"network"`
-	SourceCIDRs     []string   `json:"source_cidrs,omitempty"`
-	HardNotAfter    time.Time  `json:"hard_not_after"`
-	LeaseUntil      time.Time  `json:"lease_until"`
-	State           string     `json:"state"`
-	CleanupTerminal string     `json:"cleanup_terminal,omitempty"`
-	Attempts        int        `json:"attempts,omitempty"`
-	NextAttemptAt   *time.Time `json:"next_attempt_at,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ResourceID      string         `json:"resource_id"`
+	Tag             string         `json:"tag"`
+	Generation      uint64         `json:"generation"`
+	ListenIP        string         `json:"listen_ip"`
+	ListenPort      int            `json:"listen_port"`
+	TargetIP        string         `json:"target_ip"`
+	TargetPort      int            `json:"target_port"`
+	Targets         []TunnelTarget `json:"targets,omitempty"`
+	Strategy        string         `json:"strategy,omitempty"`
+	Network         string         `json:"network"`
+	SourceCIDRs     []string       `json:"source_cidrs,omitempty"`
+	HardNotAfter    time.Time      `json:"hard_not_after"`
+	LeaseUntil      time.Time      `json:"lease_until"`
+	State           string         `json:"state"`
+	CleanupTerminal string         `json:"cleanup_terminal,omitempty"`
+	Attempts        int            `json:"attempts,omitempty"`
+	NextAttemptAt   *time.Time     `json:"next_attempt_at,omitempty"`
+	LastError       string         `json:"last_error,omitempty"`
+	UpdatedAt       time.Time      `json:"updated_at"`
 }
 
 type TunnelApplyRequest struct {
-	ResourceID               string    `json:"resource_id"`
-	Generation               uint64    `json:"generation"`
-	ListenIP                 string    `json:"listen_ip,omitempty"`
-	ListenPort               int       `json:"listen_port"`
-	TargetIP                 string    `json:"target_ip"`
-	TargetPort               int       `json:"target_port"`
-	Network                  string    `json:"network"`
-	SourceCIDRs              []string  `json:"source_cidrs,omitempty"`
-	HardNotAfter             time.Time `json:"hard_not_after"`
-	LeaseUntil               time.Time `json:"lease_until"`
-	SpeedLimitBytesPerSecond uint64    `json:"speed_limit_bytes_per_second,omitempty"`
-	ConnectionLimit          int       `json:"connection_limit,omitempty"`
+	ResourceID               string         `json:"resource_id"`
+	Generation               uint64         `json:"generation"`
+	ListenIP                 string         `json:"listen_ip,omitempty"`
+	ListenPort               int            `json:"listen_port"`
+	TargetIP                 string         `json:"target_ip"`
+	TargetPort               int            `json:"target_port"`
+	Targets                  []TunnelTarget `json:"targets,omitempty"`
+	Strategy                 string         `json:"strategy,omitempty"`
+	Network                  string         `json:"network"`
+	SourceCIDRs              []string       `json:"source_cidrs,omitempty"`
+	HardNotAfter             time.Time      `json:"hard_not_after"`
+	LeaseUntil               time.Time      `json:"lease_until"`
+	SpeedLimitBytesPerSecond uint64         `json:"speed_limit_bytes_per_second,omitempty"`
+	ConnectionLimit          int            `json:"connection_limit,omitempty"`
 }
 
 type TunnelIdentityRequest struct {
@@ -97,12 +101,13 @@ type TunnelTraffic struct {
 
 type TunnelStatus struct {
 	TunnelResource
-	EffectiveNotAfter time.Time      `json:"effective_not_after"`
-	Configured        bool           `json:"configured"`
-	Running           bool           `json:"running"`
-	ObservedState     string         `json:"observed_state"`
-	ObservationError  string         `json:"observation_error,omitempty"`
-	Traffic           *TunnelTraffic `json:"traffic,omitempty"`
+	EffectiveNotAfter time.Time            `json:"effective_not_after"`
+	Configured        bool                 `json:"configured"`
+	Running           bool                 `json:"running"`
+	ObservedState     string               `json:"observed_state"`
+	ObservationError  string               `json:"observation_error,omitempty"`
+	Traffic           *TunnelTraffic       `json:"traffic,omitempty"`
+	TargetHealth      []TunnelTargetHealth `json:"target_health,omitempty"`
 }
 
 type tunnelAPIError struct {
@@ -262,16 +267,28 @@ func normalizeTunnelApply(request TunnelApplyRequest, now time.Time) (TunnelReso
 	if request.Generation == 0 {
 		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_generation", "generation must be greater than zero")
 	}
-	if request.ListenPort < 1024 || request.ListenPort > 65535 || request.TargetPort < 1 || request.TargetPort > 65535 {
+	if request.ListenPort < 1024 || request.ListenPort > 65535 || (len(request.Targets) == 0 && (request.TargetPort < 1 || request.TargetPort > 65535)) {
 		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_port", "listen_port must be 1024-65535 and target_port must be 1-65535")
 	}
 	listenIP, err := normalizeIP(request.ListenIP, "listen_ip", net.IPv4zero)
 	if err != nil {
 		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_listen_ip", err.Error())
 	}
-	targetIP, err := normalizeTargetHost(request.TargetIP, "target_ip")
+	targets, strategy, err := normalizeTunnelTargets(request)
 	if err != nil {
-		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_target_ip", err.Error())
+		return TunnelResource{}, err
+	}
+	targetIP := ""
+	targetPort := request.TargetPort
+	if len(targets) > 0 {
+		targetIP = targets[0].Host
+		targetPort = targets[0].Port
+	} else {
+		var terr error
+		targetIP, terr = normalizeTargetHost(request.TargetIP, "target_ip")
+		if terr != nil {
+			return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_target_ip", terr.Error())
+		}
 	}
 	network, supported := normalizeTunnelApplyNetwork(request.Network)
 	if !supported {
@@ -302,7 +319,9 @@ func normalizeTunnelApply(request TunnelApplyRequest, now time.Time) (TunnelReso
 		ListenIP:     listenIP,
 		ListenPort:   request.ListenPort,
 		TargetIP:     targetIP,
-		TargetPort:   request.TargetPort,
+		TargetPort:   targetPort,
+		Targets:      targets,
+		Strategy:     strategy,
 		Network:      network,
 		SourceCIDRs:  sourceCIDRs,
 		HardNotAfter: hardNotAfter,
@@ -338,6 +357,11 @@ func validatePersistedTunnelResource(resource TunnelResource) error {
 	if normalized, err := normalizeSourceCIDRs(resource.SourceCIDRs); err != nil || strings.Join(normalized, "\x00") != strings.Join(resource.SourceCIDRs, "\x00") {
 		return errors.New("invalid source CIDRs")
 	}
+	if len(resource.Targets) > 0 {
+		if _, _, err := normalizeTunnelTargets(TunnelApplyRequest{Targets: resource.Targets, Strategy: resource.Strategy}); err != nil {
+			return errors.New("invalid targets")
+		}
+	}
 	return nil
 }
 
@@ -370,7 +394,8 @@ func (resource TunnelResource) needsACL() bool {
 func sameTunnelSpec(left, right TunnelResource) bool {
 	return left.ResourceID == right.ResourceID && left.Tag == right.Tag && left.Generation == right.Generation &&
 		left.ListenIP == right.ListenIP && left.ListenPort == right.ListenPort && left.TargetIP == right.TargetIP &&
-		left.TargetPort == right.TargetPort && left.Network == right.Network &&
+		left.TargetPort == right.TargetPort && left.Network == right.Network && left.Strategy == right.Strategy &&
+		fmt.Sprint(left.Targets) == fmt.Sprint(right.Targets) &&
 		strings.Join(left.SourceCIDRs, "\x00") == strings.Join(right.SourceCIDRs, "\x00") &&
 		left.HardNotAfter.Equal(right.HardNotAfter)
 }
@@ -378,6 +403,7 @@ func sameTunnelSpec(left, right TunnelResource) bool {
 func sameTunnelDefinition(left, right TunnelResource) bool {
 	return left.ResourceID == right.ResourceID && left.Tag == right.Tag && left.ListenIP == right.ListenIP &&
 		left.ListenPort == right.ListenPort && left.TargetIP == right.TargetIP && left.TargetPort == right.TargetPort &&
+		left.Strategy == right.Strategy && fmt.Sprint(left.Targets) == fmt.Sprint(right.Targets) &&
 		canUpgradeTunnelNetwork(left.Network, right.Network) && strings.Join(left.SourceCIDRs, "\x00") == strings.Join(right.SourceCIDRs, "\x00")
 }
 
@@ -841,6 +867,14 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 		g.notify()
 		return resource, false, tunnelErr(http.StatusBadGateway, "agent_apply_failed", "Agent did not atomically apply the tunnel inbound")
 	}
+	if err := g.applyTunnelLB(ctx, resource); err != nil {
+		resource.LastError = boundedTunnelError(err)
+		next := now
+		resource.NextAttemptAt = &next
+		_ = g.storeTunnel(resource)
+		g.notify()
+		return resource, false, tunnelErr(http.StatusBadGateway, "agent_apply_failed", "Agent did not apply tunnel load balancing")
+	}
 	resource.State = TunnelStateActive
 	resource.CleanupTerminal = ""
 	resource.LastError = ""
@@ -895,6 +929,7 @@ func (g *Guard) transitionTunnelForCleanup(ctx context.Context, request TunnelId
 	if err := g.storeTunnel(resource); err != nil {
 		return resource, false, tunnelErr(http.StatusInternalServerError, "state_persist_failed", "cleanup intent was not durably persisted")
 	}
+	_ = g.removeTunnelLB(ctx, resource)
 	if err := g.removeTunnelInbound(ctx, resource); err != nil {
 		resource.LastError = boundedTunnelError(err)
 		next := time.Now().UTC().Add(retryDelay(1))
@@ -989,6 +1024,9 @@ func (g *Guard) TunnelStatus(ctx context.Context, request TunnelIdentityRequest)
 	if traffic, trafficErr := g.tunnelTraffic(ctx, resource.Tag); trafficErr == nil {
 		status.Traffic = traffic
 	}
+	if resource.multiTarget() {
+		status.TargetHealth = tunnelTargetHealth(resource)
+	}
 	return status, nil
 }
 
@@ -1040,6 +1078,7 @@ func (g *Guard) expireOrCleanupTunnel(ctx context.Context, expected TunnelResour
 			return
 		}
 	}
+	_ = g.removeTunnelLB(ctx, resource)
 	if err := g.removeTunnelInbound(ctx, resource); err != nil {
 		resource.Attempts++
 		next := time.Now().UTC().Add(retryDelay(resource.Attempts))
@@ -1077,6 +1116,7 @@ func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 	acl := g.nftAvailable(ctx)
 	return map[string]interface{}{
 		"managed_tunnel_v1":  true,
+		"tunnel_lb_v1":       true,
 		"inbound_expiry_v1":  true,
 		"inbound_acl_v1":     acl,
 		"inbound_limiter_v1": false,
