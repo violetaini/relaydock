@@ -1,6 +1,10 @@
 package expiryguard
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 )
@@ -96,5 +100,104 @@ func TestHealthStateMachineAndSelection(t *testing.T) {
 	}
 	if got := selectTargets(TunnelStrategyFailover, states, 1, now); got[0] != 0 {
 		t.Fatalf("failover all-unhealthy fallback = %v", got)
+	}
+}
+
+type recordingAgent struct {
+	mu      sync.Mutex
+	routing map[string]interface{}
+	posts   []map[string]interface{}
+}
+
+func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.Method == http.MethodGet {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "routing": a.routing})
+		return
+	}
+	var body map[string]interface{}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	a.posts = append(a.posts, body)
+	if routing, ok := body["routing"].(map[string]interface{}); ok {
+		a.routing = routing
+	}
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+}
+
+func lbTestResource(id, tag string) TunnelResource {
+	return TunnelResource{ResourceID: id, Tag: tag, State: TunnelStateActive, Strategy: TunnelStrategyFailover,
+		Targets: []TunnelTarget{{Host: "127.0.0.1", Port: 1, Priority: 1, Weight: 1}, {Host: "127.0.0.1", Port: 2, Priority: 2, Weight: 1}}}
+}
+
+func TestApplySelectionUsesSetHot(t *testing.T) {
+	agent := &recordingAgent{routing: map[string]interface{}{}}
+	guard, _, _ := newTestGuard(t, agent)
+	res := lbTestResource("r1", "hop-a")
+	if err := guard.applyTunnelLBSelection(context.Background(), res, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.posts) != 1 || agent.posts[0]["action"] != "set_hot" {
+		t.Fatalf("posts = %+v", agent.posts)
+	}
+	if _, ok := agent.posts[0]["burstObservatory"]; ok {
+		t.Fatal("set_hot must not carry observatory")
+	}
+}
+
+func TestBurstObservatoryUnionAndSync(t *testing.T) {
+	union := burstObservatoryUnion([]TunnelResource{lbTestResource("r1", "hop-a"), lbTestResource("r2", "hop-b"), lbTestResource("r1", "hop-a")})
+	selector := union["subjectSelector"].([]interface{})
+	if len(selector) != 2 || selector[0] != "hop-a-out-" || selector[1] != "hop-b-out-" {
+		t.Fatalf("selector = %v", selector)
+	}
+	agent := &recordingAgent{routing: map[string]interface{}{}}
+	guard, _, _ := newTestGuard(t, agent)
+	guard.tunnels["r1"] = lbTestResource("r1", "hop-a")
+	guard.tunnels["r2"] = lbTestResource("r2", "hop-b")
+	if err := guard.syncBurstObservatory(context.Background(), "", nil); err != nil {
+		t.Fatal(err)
+	}
+	post := agent.posts[len(agent.posts)-1]
+	if post["action"] != "set" || post["no_restart"] != true {
+		t.Fatalf("observatory post = %+v", post)
+	}
+	obs := post["burstObservatory"].(map[string]interface{})
+	if len(obs["subjectSelector"].([]interface{})) != 2 {
+		t.Fatalf("union not synced: %+v", obs)
+	}
+}
+
+func TestRestoreSeedsFromLiveSelector(t *testing.T) {
+	res := lbTestResource("r1", "hop-a")
+	routing := mergeRoutingLB(map[string]interface{}{}, res, []int{1})
+	if got := selectorFromRouting(routing, res); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("selector = %v", got)
+	}
+	agent := &recordingAgent{routing: routing}
+	guard, _, _ := newTestGuard(t, agent)
+	guard.tunnels["r1"] = res
+	guard.restoreTunnelLBHealth(context.Background())
+	defer guard.stopTunnelHealth("r1")
+	healthMu.Lock()
+	rt := healthRuntimes["r1"]
+	healthMu.Unlock()
+	if rt == nil {
+		t.Fatal("health runtime not restored")
+	}
+	rt.mu.Lock()
+	applied, current := rt.applied, rt.current
+	rt.mu.Unlock()
+	if len(applied) != 1 || applied[0] != 1 || current != 1 {
+		t.Fatalf("seed applied=%v current=%d", applied, current)
+	}
+	// No set_hot re-push when selection already live (only observatory sync).
+	for _, post := range agent.posts {
+		if post["action"] == "set_hot" {
+			t.Fatalf("unchanged selection re-pushed: %+v", agent.posts)
+		}
+	}
+	if !sameSelection([]int{1}, []int{1}) || sameSelection([]int{0}, []int{1}) {
+		t.Fatal("sameSelection broken")
 	}
 }

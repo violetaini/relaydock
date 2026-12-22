@@ -786,6 +786,9 @@ func (g *Guard) InitializeTunnelSafety(ctx context.Context) error {
 	if aclErr != nil {
 		return fmt.Errorf("restore tunnel source ACLs: %w; affected inbounds were withdrawn", aclErr)
 	}
+	// Guard restart: resume LB health probing for persisted resources,
+	// seeded from the selector already live on the Agent.
+	g.restoreTunnelLBHealth(ctx)
 	return nil
 }
 

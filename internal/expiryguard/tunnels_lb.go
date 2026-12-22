@@ -158,9 +158,22 @@ func tunnelLBConfig(resource TunnelResource, selected []int) (outbounds []map[st
 	return outbounds, balancer, rule
 }
 
-func burstObservatoryFor(resource TunnelResource) map[string]interface{} {
+// burstObservatoryUnion builds one burstObservatory covering every LB
+// resource; the top-level object is a singleton, so per-resource writes
+// would clobber each other.
+func burstObservatoryUnion(resources []TunnelResource) map[string]interface{} {
+	seen := map[string]bool{}
+	selector := []interface{}{}
+	for _, r := range resources {
+		prefix := r.Tag + "-out-"
+		if !seen[prefix] {
+			seen[prefix] = true
+			selector = append(selector, prefix)
+		}
+	}
+	sort.Slice(selector, func(i, j int) bool { return selector[i].(string) < selector[j].(string) })
 	return map[string]interface{}{
-		"subjectSelector": []interface{}{resource.Tag + "-out-"},
+		"subjectSelector": selector,
 		"pingConfig": map[string]interface{}{
 			"destination":   "http://127.0.0.1/",
 			"interval":      "1s",
@@ -253,13 +266,42 @@ type tunnelHealthRuntime struct {
 	cancel  context.CancelFunc
 	states  []targetHealthState
 	current int
+	applied []int // selector last successfully pushed to the Agent
 	mu      sync.Mutex
 }
 
 var (
 	healthMu       sync.Mutex
 	healthRuntimes = map[string]*tunnelHealthRuntime{}
+	// lbMu serializes routing read-merge-write cycles across resources.
+	lbMu sync.Mutex
+	// observatoryWritten tracks whether we own the top-level
+	// burstObservatory, so removal only clears what we wrote.
+	observatoryWritten bool
 )
+
+func sameSelection(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeSelection(resource TunnelResource, selected []int) []int {
+	if len(selected) > 0 {
+		return append([]int(nil), selected...)
+	}
+	all := make([]int, len(resource.effectiveTargets()))
+	for i := range all {
+		all[i] = i
+	}
+	return all
+}
 
 func dialTarget(ctx context.Context, t TunnelTarget) bool {
 	d := net.Dialer{Timeout: healthProbeTimeout}
@@ -272,12 +314,21 @@ func dialTarget(ctx context.Context, t TunnelTarget) bool {
 }
 
 func (g *Guard) startTunnelHealth(resource TunnelResource) {
+	g.startTunnelHealthSeeded(resource, nil)
+}
+
+// startTunnelHealthSeeded starts probing; seed is the selector already live
+// on the Agent (restart recovery), so an unchanged selection is not re-pushed.
+func (g *Guard) startTunnelHealthSeeded(resource TunnelResource, seed []int) {
 	if !resource.multiTarget() {
 		return
 	}
 	g.stopTunnelHealth(resource.ResourceID)
 	ctx, cancel := context.WithCancel(context.Background())
-	rt := &tunnelHealthRuntime{cancel: cancel, states: make([]targetHealthState, len(resource.Targets)), current: 0}
+	rt := &tunnelHealthRuntime{cancel: cancel, states: make([]targetHealthState, len(resource.Targets)), current: 0, applied: normalizeSelection(resource, seed)}
+	if len(seed) == 1 {
+		rt.current = seed[0]
+	}
 	healthMu.Lock()
 	healthRuntimes[resource.ResourceID] = rt
 	healthMu.Unlock()
@@ -289,23 +340,25 @@ func (g *Guard) startTunnelHealth(resource TunnelResource) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				changed := false
 				rt.mu.Lock()
 				for i, t := range resource.Targets {
-					if rt.states[i].observe(dialTarget(ctx, t), now) {
-						changed = true
-					}
+					rt.states[i].observe(dialTarget(ctx, t), now)
 				}
 				selected := selectTargets(resource.Strategy, rt.states, rt.current, now)
 				if len(selected) == 1 {
-					if selected[0] != rt.current {
-						changed = true
-					}
 					rt.current = selected[0]
 				}
+				// Health flips that do not change the selector (e.g. a
+				// standby member flapping) must not touch the Agent.
+				needPush := !sameSelection(selected, rt.applied)
 				rt.mu.Unlock()
-				if changed {
-					_ = g.applyTunnelLBSelection(context.Background(), resource, selected)
+				if needPush {
+					if err := g.applyTunnelLBSelection(context.Background(), resource, selected); err == nil {
+						rt.mu.Lock()
+						rt.applied = append([]int(nil), selected...)
+						rt.mu.Unlock()
+					}
+					// On failure applied stays stale; next tick retries.
 				}
 			}
 		}
@@ -413,7 +466,12 @@ func removeRoutingLB(routing map[string]interface{}, resource TunnelResource) ma
 	return routing
 }
 
+// applyTunnelLBSelection hot-swaps routing (rules+balancers) via the
+// Agent's set_hot action: Xray is not restarted and live connections stay
+// up. set_hot rejects observatory fields, which are persisted separately.
 func (g *Guard) applyTunnelLBSelection(ctx context.Context, resource TunnelResource, selected []int) error {
+	lbMu.Lock()
+	defer lbMu.Unlock()
 	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
 	if err != nil {
 		return err
@@ -421,11 +479,115 @@ func (g *Guard) applyTunnelLBSelection(ctx context.Context, resource TunnelResou
 	routing, _ := current["routing"].(map[string]interface{})
 	routing = mergeRoutingLB(routing, resource, selected)
 	_, err = g.agentJSON(ctx, http.MethodPost, "/api/child/routing", map[string]interface{}{
-		"action":           "set",
-		"routing":          routing,
-		"burstObservatory": burstObservatoryFor(resource),
+		"action":  "set_hot",
+		"routing": routing,
 	})
 	return err
+}
+
+// lbResources returns active multi-target resources, optionally excluding one.
+func (g *Guard) lbResources(excludeID string) []TunnelResource {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []TunnelResource
+	for _, r := range g.tunnels {
+		if r.ResourceID != excludeID && r.multiTarget() && r.State == TunnelStateActive {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// syncBurstObservatory persists the union observatory for all LB resources
+// without restarting Xray (no_restart); it takes effect on next Xray start
+// and is only a second signal behind Guard probing.
+func (g *Guard) syncBurstObservatory(ctx context.Context, excludeID string, extra *TunnelResource) error {
+	resources := g.lbResources(excludeID)
+	if extra != nil {
+		resources = append(resources, *extra)
+	}
+	lbMu.Lock()
+	defer lbMu.Unlock()
+	if len(resources) == 0 && !observatoryWritten {
+		return nil
+	}
+	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
+	if err != nil {
+		return err
+	}
+	routing, _ := current["routing"].(map[string]interface{})
+	if routing == nil {
+		routing = map[string]interface{}{}
+	}
+	var observatory interface{}
+	if len(resources) > 0 {
+		observatory = burstObservatoryUnion(resources)
+	}
+	_, err = g.agentJSON(ctx, http.MethodPost, "/api/child/routing", map[string]interface{}{
+		"action":           "set",
+		"routing":          routing,
+		"burstObservatory": observatory,
+		"no_restart":       true,
+	})
+	if err == nil {
+		observatoryWritten = len(resources) > 0
+	}
+	return err
+}
+
+// selectorFromRouting extracts the live balancer selector indices for a
+// resource, or nil when absent (restart recovery seeding).
+func selectorFromRouting(routing map[string]interface{}, resource TunnelResource) []int {
+	balancers, _ := routing["balancers"].([]interface{})
+	for _, b := range balancers {
+		bm, ok := b.(map[string]interface{})
+		if !ok || bm["tag"] != tunnelBalancerTag(resource) {
+			continue
+		}
+		raw, _ := bm["selector"].([]interface{})
+		var out []int
+		for _, item := range raw {
+			tag, _ := item.(string)
+			for i := range resource.effectiveTargets() {
+				if tag == tunnelOutboundTag(resource, i) {
+					out = append(out, i)
+				}
+			}
+		}
+		if len(out) > 0 {
+			sort.Ints(out)
+			return out
+		}
+	}
+	return nil
+}
+
+// restoreTunnelLBHealth restarts probing for persisted LB resources after a
+// Guard restart, seeding from the selector already live on the Agent.
+func (g *Guard) restoreTunnelLBHealth(ctx context.Context) {
+	resources := g.lbResources("")
+	if len(resources) == 0 {
+		return
+	}
+	var routing map[string]interface{}
+	if current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil); err == nil {
+		routing, _ = current["routing"].(map[string]interface{})
+	}
+	for _, resource := range resources {
+		seed := selectorFromRouting(routing, resource)
+		if seed == nil {
+			// Balancer missing on Agent: re-apply initial selection hot.
+			initial := []int{0}
+			if resource.Strategy == TunnelStrategyRoundRobin {
+				initial = normalizeSelection(resource, nil)
+			}
+			if err := g.applyTunnelLBSelection(ctx, resource, initial); err == nil {
+				seed = initial
+			}
+		}
+		g.startTunnelHealthSeeded(resource, seed)
+	}
+	_ = g.syncBurstObservatory(ctx, "", nil)
 }
 
 func (g *Guard) applyTunnelLB(ctx context.Context, resource TunnelResource) error {
@@ -442,12 +604,14 @@ func (g *Guard) applyTunnelLB(ctx context.Context, resource TunnelResource) erro
 	}
 	initial := []int{0}
 	if resource.Strategy == TunnelStrategyRoundRobin {
-		initial = nil
+		initial = normalizeSelection(resource, nil)
 	}
 	if err := g.applyTunnelLBSelection(ctx, resource, initial); err != nil {
 		return err
 	}
-	g.startTunnelHealth(resource)
+	extra := resource
+	_ = g.syncBurstObservatory(ctx, resource.ResourceID, &extra)
+	g.startTunnelHealthSeeded(resource, initial)
 	return nil
 }
 
@@ -456,14 +620,17 @@ func (g *Guard) removeTunnelLB(ctx context.Context, resource TunnelResource) err
 	if !resource.multiTarget() {
 		return nil
 	}
+	lbMu.Lock()
 	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
 	if err == nil {
 		routing, _ := current["routing"].(map[string]interface{})
 		routing = removeRoutingLB(routing, resource)
 		_, _ = g.agentJSON(ctx, http.MethodPost, "/api/child/routing", map[string]interface{}{
-			"action": "set", "routing": routing,
+			"action": "set_hot", "routing": routing,
 		})
 	}
+	lbMu.Unlock()
+	_ = g.syncBurstObservatory(ctx, resource.ResourceID, nil)
 	for i := range resource.Targets {
 		_, _ = g.agentJSON(ctx, http.MethodPost, "/api/child/outbounds", map[string]interface{}{
 			"action": "remove", "tag": tunnelOutboundTag(resource, i),
