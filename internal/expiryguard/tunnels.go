@@ -267,8 +267,8 @@ func normalizeTunnelApply(request TunnelApplyRequest, now time.Time) (TunnelReso
 	if request.Generation == 0 {
 		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_generation", "generation must be greater than zero")
 	}
-	if request.ListenPort < 1024 || request.ListenPort > 65535 || (len(request.Targets) == 0 && (request.TargetPort < 1 || request.TargetPort > 65535)) {
-		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_port", "listen_port must be 1024-65535 and target_port must be 1-65535")
+	if request.ListenPort < 1 || request.ListenPort > 65535 || (len(request.Targets) == 0 && (request.TargetPort < 1 || request.TargetPort > 65535)) {
+		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_port", "listen_port must be 1-65535 and target_port must be 1-65535")
 	}
 	listenIP, err := normalizeIP(request.ListenIP, "listen_ip", net.IPv4zero)
 	if err != nil {
