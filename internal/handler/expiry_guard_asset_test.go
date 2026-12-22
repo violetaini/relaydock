@@ -537,6 +537,11 @@ func TestRemoteInstallHostFilterSurvivesLaterDefaultDrop(t *testing.T) {
 	if !found || !strings.Contains(agentUnit, "ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}\n") {
 		t.Fatal("Agent unit does not apply the full host firewall before startup")
 	}
+	if !strings.Contains(agentUnit, "RuntimeDirectory=chitanda-replay\n") ||
+		!strings.Contains(agentUnit, "RuntimeDirectoryPreserve=yes\n") ||
+		!strings.Contains(agentUnit, `Environment="CHITANDA_STATE_DIR=/run/chitanda-replay"`) {
+		t.Fatal("Agent unit does not configure tmpfs Chitanda replay state directory")
+	}
 
 	const guardUnitStart = "cat > /etc/systemd/system/${GUARD_NAME}.service << EOF\n"
 	_, guardTail, found := strings.Cut(script, guardUnitStart)

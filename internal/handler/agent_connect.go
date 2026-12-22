@@ -2938,6 +2938,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+RuntimeDirectory=chitanda-replay
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment="CHITANDA_STATE_DIR=/run/chitanda-replay"
 Environment="RELAYDOCK_GITHUB_PROXY=$GITHUB_PROXY"
 EnvironmentFile=/etc/${PORT_FIREWALL_ENV_NAME}
 ExecStartPre=/usr/local/sbin/${FIREWALL_HELPER_NAME}
