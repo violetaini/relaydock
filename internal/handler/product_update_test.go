@@ -296,8 +296,9 @@ func TestLoadCurrentProductStateReconcilesInstalledWebLink(t *testing.T) {
 	if managedRoot != root || warning != "" {
 		t.Fatalf("reconciled external web state = root=%q warning=%q", managedRoot, warning)
 	}
-	if _, recorded := installed.Components[productrelease.ComponentWeb]; recorded {
-		t.Fatalf("mismatched web link remained recorded: %+v", installed)
+	web, webRecorded := installed.Components[productrelease.ComponentWeb]
+	if !webRecorded || web.Version == "v1.0.1" {
+		t.Fatalf("live web link was not adopted over stale recorded state: %+v", installed)
 	}
 }
 
