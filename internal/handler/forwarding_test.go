@@ -1511,3 +1511,16 @@ func TestCleanupForwardingConflictsAndForceDeleteOfflineServer(t *testing.T) {
 	}
 }
 
+
+func TestTunnelTemplateRequestDecodesFrontendHopPriority(t *testing.T) {
+	body := `{"name":"DMIT入口","description":"","state":"active","billing_mode":"bidirectional","traffic_multiplier_milli":1000,"max_total_forwards":0,"port_range_start":1,"port_range_end":65535,"server_ids":[9],"hops":[{"strategy":"single","members":[{"server_id":9,"priority":0,"weight":1}]}],"version":3}`
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/tunnel-templates/40", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	var decoded tunnelTemplateRequest
+	if !decodeForwardingJSON(rec, req, &decoded) {
+		t.Fatalf("decode failed: %s", rec.Body.String())
+	}
+	if len(decoded.Hops) != 1 || len(decoded.Hops[0].Members) != 1 || decoded.Hops[0].Members[0].ServerID != 9 {
+		t.Fatalf("unexpected decoded hops: %+v", decoded.Hops)
+	}
+}

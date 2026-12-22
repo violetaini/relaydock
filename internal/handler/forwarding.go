@@ -132,6 +132,7 @@ type tunnelHopGroupRequest struct {
 
 type tunnelHopMemberRequest struct {
 	ServerID    int64  `json:"server_id"`
+	Priority    int    `json:"priority,omitempty"`
 	Weight      int    `json:"weight,omitempty"`
 	ConnectHost string `json:"connect_host,omitempty"`
 }
