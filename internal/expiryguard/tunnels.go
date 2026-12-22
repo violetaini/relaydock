@@ -345,7 +345,7 @@ func validatePersistedTunnelResource(resource TunnelResource) error {
 	if !validResourceID(resource.ResourceID) || resource.Tag != tunnelTag(resource.ResourceID) || resource.Generation == 0 {
 		return errors.New("invalid identity or generation")
 	}
-	if resource.ListenPort < 1024 || resource.ListenPort > 65535 || resource.TargetPort < 1 || resource.TargetPort > 65535 {
+	if resource.ListenPort < 1 || resource.ListenPort > 65535 || resource.TargetPort < 1 || resource.TargetPort > 65535 {
 		return errors.New("invalid port")
 	}
 	if net.ParseIP(resource.ListenIP) == nil || !isValidTargetHost(resource.TargetIP) || !validPersistedTunnelNetwork(resource.Network) {
