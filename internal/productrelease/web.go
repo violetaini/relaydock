@@ -21,6 +21,8 @@ import (
 	"golang.org/x/net/html"
 )
 
+var errWebReleaseAlreadyActive = errors.New("frontend release is already active")
+
 const (
 	WebMetadataFilename = "relaydock-release.json"
 	maxWebArchiveSize   = 128 << 20
@@ -286,6 +288,10 @@ func StageWebArchive(archivePath, root, releaseID string, expected WebMetadata) 
 	// archive has been fully extracted and validated. An invalid retry archive
 	// must leave the diagnostic copy exactly where the rollback left it.
 	if err := quarantineRetryableWebRelease(root, releases, releaseID, expected); err != nil {
+		if errors.Is(err, errWebReleaseAlreadyActive) {
+			keep = true
+			return stage, nil
+		}
 		return "", err
 	}
 	keep = true
@@ -323,7 +329,10 @@ func quarantineRetryableWebRelease(root, releases, releaseID string, expected We
 	}
 	managedTarget := filepath.ToSlash(filepath.Join("releases", releaseID))
 	if currentTarget == managedTarget {
-		return fmt.Errorf("frontend release is already active: %s", releaseID)
+		// The target release is already live with matching metadata (e.g. an
+		// operator installed it manually before the panel transaction ran).
+		// Treat staging as already done; activation becomes a no-op.
+		return errWebReleaseAlreadyActive
 	}
 	previousTarget, hasPrevious, err := readManagedPrevious(root)
 	if err != nil {
@@ -385,7 +394,16 @@ func PrepareWebActivation(root, stagingPath, releaseID string) (WebActivation, e
 	}
 	target := filepath.Join(releases, releaseID)
 	if _, err := os.Lstat(target); err == nil {
-		return WebActivation{}, fmt.Errorf("frontend release already exists: %s", releaseID)
+		if currentTarget != filepath.ToSlash(filepath.Join("releases", releaseID)) {
+			return WebActivation{}, fmt.Errorf("frontend release already exists: %s", releaseID)
+		}
+		existingMetadata, validateErr := ValidateWebReleaseDirectory(target)
+		if validateErr != nil {
+			return WebActivation{}, validateErr
+		}
+		if existingMetadata != metadata {
+			return WebActivation{}, errors.New("active frontend release metadata does not match the update")
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return WebActivation{}, err
 	}
@@ -448,7 +466,19 @@ func ActivatePreparedWebRelease(root string, activation WebActivation) error {
 			return errors.New("published frontend release metadata does not match the activation")
 		}
 		if _, err := os.Lstat(activation.StagingPath); err == nil {
-			return errors.New("frontend activation has both staging and published directories")
+			currentNow, _, currentErr := managedCurrentTarget(root)
+			if currentErr != nil {
+				return currentErr
+			}
+			if currentNow != activation.ActivatedTarget {
+				return errors.New("frontend activation has both staging and published directories")
+			}
+			// Already active (manual install raced the transaction): the
+			// staged copy is redundant.
+			if err := os.RemoveAll(activation.StagingPath); err != nil {
+				return err
+			}
+			return syncWebDirectory(root)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
