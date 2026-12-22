@@ -314,6 +314,51 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplate(w http.ResponseWriter, r *
 	}
 }
 
+// HandleAdminTunnelTemplateDirection handles PUT /api/admin/tunnel-templates/{id}/direction.
+func (h *ForwardingHandler) HandleAdminTunnelTemplateDirection(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Direction string `json:"direction"`
+		PartnerID string `json:"partner_id,omitempty"`
+	}
+	if !decodeForwardingJSON(w, r, &req) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	primary, err := h.repo.GetTunnelTemplate(r.Context(), id)
+	if err != nil {
+		writeForwardingError(w, err)
+		return
+	}
+	serverIDs := []int64{}
+	for _, hop := range primary.Hops {
+		for _, member := range hop.EffectiveMembers() {
+			serverIDs = append(serverIDs, member.ServerID)
+		}
+	}
+	ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), serverIDs)
+	if err != nil {
+		writeAdminForwardingError(w, r, err)
+		return
+	}
+	defer release()
+	if req.Direction == storage.TunnelDirectionBidirectional {
+		if err := h.probeTunnelServerCapabilities(ctx, serverIDs); err != nil {
+			writeAdminForwardingError(w, r, err)
+			return
+		}
+	}
+	updated, partner, err := h.repo.SwitchTunnelTemplateDirection(ctx, id, req.Direction, req.PartnerID, managedActor(r))
+	if err != nil {
+		writeAdminForwardingError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "tunnel": updated, "partner": partner, "direction": req.Direction})
+}
+
 func (h *ForwardingHandler) acquireTemplateMutationLeases(ctx context.Context, serverIDs []int64) (context.Context, func(), error) {
 	unique := make(map[int64]struct{}, len(serverIDs))
 	for _, serverID := range serverIDs {
