@@ -57,6 +57,13 @@ func (h *ForwardingHandler) SetRemoteManage(remoteManage *RemoteManageHandler) {
 // ForwardTunnelSpec is the controller-to-Agent contract. The expiry-guard
 // client implements this interface using authenticated /v1/tunnels calls; the
 // legacy adapter exists only for compatibility during rolling upgrades.
+type ForwardTunnelTarget struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Priority int    `json:"priority,omitempty"`
+	Weight   int    `json:"weight,omitempty"`
+}
+
 type ForwardTunnelSpec struct {
 	ResourceID   string
 	Generation   int64
@@ -66,6 +73,8 @@ type ForwardTunnelSpec struct {
 	ListenPort   int
 	TargetHost   string
 	TargetPort   int
+	Targets      []ForwardTunnelTarget
+	Strategy     string
 	SourceCIDRs  []string
 	HardNotAfter *time.Time
 	LeaseUntil   time.Time
@@ -79,6 +88,18 @@ type ForwardTunnelDeployer interface {
 
 type ForwardTunnelReadiness interface {
 	Probe(context.Context, int64) error
+}
+
+type ForwardTargetHealth struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Priority int    `json:"priority"`
+	Healthy  bool   `json:"healthy"`
+	Selected bool   `json:"selected,omitempty"`
+}
+
+type ForwardTunnelHealthReporter interface {
+	TargetHealth(ctx context.Context, serverID int64, resourceID string) ([]ForwardTargetHealth, error)
 }
 
 var ErrForwardTunnelPortInUse = errors.New("managed tunnel port is already in use")
@@ -99,14 +120,51 @@ type tunnelTemplateRequest struct {
 	MaxTotalForwards       int     `json:"max_total_forwards"`
 	PortRangeStart         int     `json:"port_range_start"`
 	PortRangeEnd           int     `json:"port_range_end"`
-	ServerIDs              []int64 `json:"server_ids"`
-	Version                int64   `json:"version"`
+	ServerIDs              []int64                 `json:"server_ids"`
+	Hops                   []tunnelHopGroupRequest `json:"hops,omitempty"`
+	Version                int64                   `json:"version"`
+}
+
+type tunnelHopGroupRequest struct {
+	Strategy string                    `json:"strategy,omitempty"`
+	Members  []tunnelHopMemberRequest  `json:"members"`
+}
+
+type tunnelHopMemberRequest struct {
+	ServerID    int64  `json:"server_id"`
+	Weight      int    `json:"weight,omitempty"`
+	ConnectHost string `json:"connect_host,omitempty"`
+}
+
+func (q tunnelTemplateRequest) allServerIDs() []int64 {
+	if len(q.Hops) == 0 {
+		return q.ServerIDs
+	}
+	ids := []int64{}
+	for _, group := range q.Hops {
+		for _, member := range group.Members {
+			ids = append(ids, member.ServerID)
+		}
+	}
+	return ids
 }
 
 func (q tunnelTemplateRequest) model(actor string) storage.TunnelTemplate {
-	hops := make([]storage.TunnelTemplateHop, len(q.ServerIDs))
-	for i, serverID := range q.ServerIDs {
-		hops[i] = storage.TunnelTemplateHop{Position: i, ServerID: serverID}
+	var hops []storage.TunnelTemplateHop
+	if len(q.Hops) > 0 {
+		hops = make([]storage.TunnelTemplateHop, len(q.Hops))
+		for i, group := range q.Hops {
+			members := make([]storage.TunnelHopMember, len(group.Members))
+			for j, member := range group.Members {
+				members[j] = storage.TunnelHopMember{ServerID: member.ServerID, Weight: member.Weight, ConnectHost: member.ConnectHost}
+			}
+			hops[i] = storage.TunnelTemplateHop{Position: i, Strategy: group.Strategy, Members: members}
+		}
+	} else {
+		hops = make([]storage.TunnelTemplateHop, len(q.ServerIDs))
+		for i, serverID := range q.ServerIDs {
+			hops[i] = storage.TunnelTemplateHop{Position: i, ServerID: serverID}
+		}
 	}
 	return storage.TunnelTemplate{
 		Name: q.Name, Description: q.Description, State: q.State, Network: storage.ForwardNetworkTCPUDP,
@@ -187,13 +245,13 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplates(w http.ResponseWriter, r 
 		if !decodeForwardingJSON(w, r, &req) {
 			return
 		}
-		ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), req.ServerIDs)
+		ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), req.allServerIDs())
 		if err != nil {
 			writeForwardingError(w, err)
 			return
 		}
 		defer release()
-		if err := h.probeTunnelServerCapabilities(ctx, req.ServerIDs); err != nil {
+		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs()); err != nil {
 			writeForwardingError(w, err)
 			return
 		}
@@ -228,13 +286,13 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplate(w http.ResponseWriter, r *
 		if !decodeForwardingJSON(w, r, &req) {
 			return
 		}
-		ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), req.ServerIDs)
+		ctx, release, err := h.acquireTemplateMutationLeases(r.Context(), req.allServerIDs())
 		if err != nil {
 			writeAdminForwardingError(w, r, err)
 			return
 		}
 		defer release()
-		if err := h.probeTunnelServerCapabilities(ctx, req.ServerIDs); err != nil {
+		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs()); err != nil {
 			writeAdminForwardingError(w, r, err)
 			return
 		}
@@ -298,13 +356,13 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplatePreflight(w http.ResponseWr
 	if !decodeForwardingJSON(w, r, &req) {
 		return
 	}
-	if len(req.ServerIDs) < 1 || len(req.ServerIDs) > 8 {
+	if len(req.allServerIDs()) < 1 || len(req.allServerIDs()) > 64 {
 		writeForwardingError(w, storage.ErrForwardingInvalid)
 		return
 	}
 	seen := map[int64]bool{}
-	servers := make([]map[string]any, 0, len(req.ServerIDs))
-	for _, id := range req.ServerIDs {
+	servers := make([]map[string]any, 0, len(req.allServerIDs()))
+	for _, id := range req.allServerIDs() {
 		if id <= 0 || seen[id] {
 			writeForwardingError(w, storage.ErrForwardingInvalid)
 			return
@@ -327,7 +385,7 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplatePreflight(w http.ResponseWr
 		}
 		servers = append(servers, map[string]any{"id": server.ID, "name": server.Name, "status": server.Status, "ready": true})
 	}
-	if err := h.probeTunnelServerCapabilities(r.Context(), req.ServerIDs); err != nil {
+	if err := h.probeTunnelServerCapabilities(r.Context(), req.allServerIDs()); err != nil {
 		writeForwardingError(w, err)
 		return
 	}
@@ -1464,6 +1522,10 @@ func (h *ForwardingHandler) handleForwardItem(w http.ResponseWriter, r *http.Req
 		h.handleForwardProbe(w, r, f)
 		return
 	}
+	if action == "member-health" && r.Method == http.MethodGet {
+		h.handleForwardMemberHealth(w, r, f)
+		return
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -2173,6 +2235,46 @@ func (h *ForwardingHandler) acquireForwardLeases(ctx context.Context, hops []sto
 	return leased, releaseAll, nil
 }
 
+// entryGroupHops returns all members of the entry hop group.
+func entryGroupHops(hops []storage.UserForwardHop) []storage.UserForwardHop {
+	out := []storage.UserForwardHop{}
+	for _, hop := range hops {
+		if hop.Position == 0 {
+			out = append(out, hop)
+		}
+	}
+	return out
+}
+
+// handleForwardMemberHealth passes through Guard target_health per hop.
+func (h *ForwardingHandler) handleForwardMemberHealth(w http.ResponseWriter, r *http.Request, f *storage.UserForwardRule) {
+	reporter, ok := h.deployer.(ForwardTunnelHealthReporter)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "hops": []any{}})
+		return
+	}
+	type hopHealth struct {
+		Position     int                   `json:"position"`
+		MemberIndex  int                   `json:"member_index"`
+		ServerID     int64                 `json:"server_id"`
+		Strategy     string                `json:"strategy,omitempty"`
+		TargetHealth []ForwardTargetHealth `json:"target_health,omitempty"`
+		Error        string                `json:"error,omitempty"`
+	}
+	out := make([]hopHealth, 0, len(f.Hops))
+	for _, hop := range f.Hops {
+		item := hopHealth{Position: hop.Position, MemberIndex: hop.MemberIndex, ServerID: hop.ServerID, Strategy: hop.Strategy}
+		health, err := reporter.TargetHealth(r.Context(), hop.ServerID, hop.ResourceID)
+		if err != nil {
+			item.Error = err.Error()
+		} else {
+			item.TargetHealth = health
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "hops": out})
+}
+
 func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwardRule, index int) (ForwardTunnelSpec, error) {
 	if h.deployer == nil || index < 0 || index >= len(f.Hops) {
 		return ForwardTunnelSpec{}, errors.New("managed tunnel deployer is unavailable")
@@ -2188,21 +2290,69 @@ func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwa
 		perpetual := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
 		spec.HardNotAfter = &perpetual
 	}
-	if index == 0 {
-		spec.SourceCIDRs = append([]string(nil), f.SourceCIDRs...)
-	}
-	if index > 0 {
-		previous, err := h.repo.GetRemoteServer(ctx, f.Hops[index-1].ServerID)
-		if err != nil || previous == nil {
-			return ForwardTunnelSpec{}, storage.ErrForwardingInvalid
+	// Targets: all members of the next hop group (same logical port).
+	nextGroup := []storage.UserForwardHop{}
+	for _, candidate := range f.Hops {
+		if candidate.Position == hop.Position+1 {
+			nextGroup = append(nextGroup, candidate)
 		}
-		for _, raw := range []string{previous.IPAddress, previous.IPAddressV6} {
-			address, err := netip.ParseAddr(strings.TrimSpace(raw))
-			if err != nil {
+	}
+	if len(nextGroup) > 0 {
+		spec.Strategy = nextGroup[0].Strategy
+		if spec.Strategy == "" {
+			if len(nextGroup) > 1 {
+				spec.Strategy = storage.TunnelStrategyFailover
+			} else {
+				spec.Strategy = storage.TunnelStrategySingle
+			}
+		}
+		for _, member := range nextGroup {
+			host := strings.TrimSpace(member.ConnectHost)
+			if host == "" {
+				server, err := h.repo.GetRemoteServer(ctx, member.ServerID)
+				if err != nil || server == nil {
+					return ForwardTunnelSpec{}, storage.ErrForwardingInvalid
+				}
+				host = strings.TrimSpace(server.IPAddress)
+				if host == "" {
+					host = strings.TrimSpace(server.IPAddressV6)
+				}
+			}
+			if host == "" {
+				return ForwardTunnelSpec{}, storage.ErrForwardingInvalid
+			}
+			spec.Targets = append(spec.Targets, ForwardTunnelTarget{
+				Host: host, Port: member.ListenPort, Priority: member.Priority, Weight: member.Weight,
+			})
+		}
+		spec.TargetHost = spec.Targets[0].Host
+		spec.TargetPort = spec.Targets[0].Port
+	}
+	if hop.Position == 0 {
+		spec.SourceCIDRs = append([]string(nil), f.SourceCIDRs...)
+	} else {
+		// Source whitelist = union of all previous-group member IPs.
+		seen := map[string]bool{}
+		for _, candidate := range f.Hops {
+			if candidate.Position != hop.Position-1 {
 				continue
 			}
-			address = address.Unmap()
-			spec.SourceCIDRs = append(spec.SourceCIDRs, netip.PrefixFrom(address, address.BitLen()).String())
+			previous, err := h.repo.GetRemoteServer(ctx, candidate.ServerID)
+			if err != nil || previous == nil {
+				return ForwardTunnelSpec{}, storage.ErrForwardingInvalid
+			}
+			for _, raw := range []string{previous.IPAddress, previous.IPAddressV6} {
+				address, err := netip.ParseAddr(strings.TrimSpace(raw))
+				if err != nil {
+					continue
+				}
+				address = address.Unmap()
+				cidr := netip.PrefixFrom(address, address.BitLen()).String()
+				if !seen[cidr] {
+					seen[cidr] = true
+					spec.SourceCIDRs = append(spec.SourceCIDRs, cidr)
+				}
+			}
 		}
 		if len(spec.SourceCIDRs) == 0 {
 			return ForwardTunnelSpec{}, storage.ErrForwardingInvalid
@@ -2229,7 +2379,7 @@ func (h *ForwardingHandler) deployForwardOnce(ctx context.Context, f *storage.Us
 		if specErr != nil {
 			err = specErr
 		} else {
-			if i == 0 {
+			if hop.Position == 0 {
 				grant, grantErr := h.repo.GetUserTunnelGrantByID(leased, f.GrantID)
 				if grantErr != nil {
 					err = grantErr
@@ -2299,14 +2449,19 @@ func forwardNeedsPortConvergence(f *storage.UserForwardRule) bool {
 		if f.Hops[i].ListenPort <= 0 {
 			return true
 		}
-		if i+1 < len(f.Hops) {
-			if f.Hops[i].NextPort <= 0 || f.Hops[i].NextPort != f.Hops[i+1].ListenPort {
+		nextPort := 0
+		for j := i + 1; j < len(f.Hops); j++ {
+			if f.Hops[j].Position > f.Hops[i].Position {
+				nextPort = f.Hops[j].ListenPort
+				break
+			}
+		}
+		if nextPort > 0 {
+			if f.Hops[i].NextPort <= 0 || f.Hops[i].NextPort != nextPort {
 				return true
 			}
-		} else {
-			if f.TargetPort > 0 && f.Hops[i].NextPort != f.TargetPort {
-				return true
-			}
+		} else if f.TargetPort > 0 && f.Hops[i].NextPort != f.TargetPort {
+			return true
 		}
 	}
 	return false
@@ -2398,7 +2553,8 @@ func (h *ForwardingHandler) suspendForwardLocked(ctx context.Context, f *storage
 	if err != nil {
 		return err
 	}
-	leased, release, err := h.acquireForwardLeases(ctx, updated.Hops[:1])
+	entry := entryGroupHops(updated.Hops)
+	leased, release, err := h.acquireForwardLeases(ctx, entry)
 	if err != nil {
 		return err
 	}
@@ -2406,15 +2562,17 @@ func (h *ForwardingHandler) suspendForwardLocked(ctx context.Context, f *storage
 	if h.deployer == nil {
 		return errors.New("managed tunnel deployer is unavailable")
 	}
-	if err = h.deployer.Suspend(leased, updated.Hops[0].ServerID, updated.Hops[0].ResourceID, updated.Hops[0].Generation); err != nil {
-		return err
-	}
-	if h.limiterPusher != nil {
-		if err = h.limiterPusher.pushToServerCheckedLeased(leased, updated.Hops[0].ServerID); err != nil {
-			return fmt.Errorf("clear forwarding speed limiter: %w", err)
+	for _, hop := range entry {
+		if err = h.deployer.Suspend(leased, hop.ServerID, hop.ResourceID, hop.Generation); err != nil {
+			return err
 		}
+		if h.limiterPusher != nil {
+			if err = h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
+				return fmt.Errorf("clear forwarding speed limiter: %w", err)
+			}
+		}
+		_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
 	}
-	_ = h.repo.MarkUserForwardHop(ctx, updated.Hops[0].ID, storage.ForwardObservedSuspended, true, "")
 	return h.repo.MarkUserForwardDeployment(ctx, updated.ID, storage.ForwardObservedSuspended, true, "", "")
 }
 
@@ -2655,23 +2813,25 @@ func (h *ForwardingHandler) systemSuspendForwardLocked(ctx context.Context, f *s
 	if err != nil {
 		return err
 	}
-	leased, release, err := h.acquireForwardLeases(ctx, updated.Hops[:1])
+	entry := entryGroupHops(updated.Hops)
+	leased, release, err := h.acquireForwardLeases(ctx, entry)
 	if err != nil {
 		return err
 	}
 	defer release()
-	hop := updated.Hops[0]
-	if err := h.deployer.Suspend(leased, hop.ServerID, hop.ResourceID, hop.Generation); err != nil {
-		_ = h.repo.MarkUserForwardSystemState(ctx, updated.ID, storage.ForwardObservedError, reason, "suspend_failed", err.Error())
-		return err
-	}
-	if h.limiterPusher != nil {
-		if err := h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
-			_ = h.repo.MarkUserForwardSystemState(ctx, updated.ID, storage.ForwardObservedError, reason, "limiter_clear_failed", err.Error())
-			return fmt.Errorf("clear forwarding speed limiter: %w", err)
+	for _, hop := range entry {
+		if err := h.deployer.Suspend(leased, hop.ServerID, hop.ResourceID, hop.Generation); err != nil {
+			_ = h.repo.MarkUserForwardSystemState(ctx, updated.ID, storage.ForwardObservedError, reason, "suspend_failed", err.Error())
+			return err
 		}
+		if h.limiterPusher != nil {
+			if err := h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
+				_ = h.repo.MarkUserForwardSystemState(ctx, updated.ID, storage.ForwardObservedError, reason, "limiter_clear_failed", err.Error())
+				return fmt.Errorf("clear forwarding speed limiter: %w", err)
+			}
+		}
+		_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
 	}
-	_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
 	return h.repo.MarkUserForwardSystemState(ctx, updated.ID, storage.ForwardObservedSuspended, reason, "", "")
 }
 
@@ -2695,23 +2855,25 @@ func (h *ForwardingHandler) retryInactiveForwardSuspendLocked(ctx context.Contex
 	if len(f.Hops) == 0 || h.deployer == nil {
 		return storage.ErrForwardingInvalid
 	}
-	leased, release, err := h.acquireForwardLeases(ctx, f.Hops[:1])
+	entry := entryGroupHops(f.Hops)
+	leased, release, err := h.acquireForwardLeases(ctx, entry)
 	if err != nil {
 		return err
 	}
 	defer release()
-	hop := f.Hops[0]
-	if err := h.deployer.Suspend(leased, hop.ServerID, hop.ResourceID, hop.Generation); err != nil {
-		_ = h.repo.MarkUserForwardDeployment(ctx, f.ID, storage.ForwardObservedError, false, "suspend_failed", err.Error())
-		return err
-	}
-	if h.limiterPusher != nil {
-		if err := h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
-			_ = h.repo.MarkUserForwardDeployment(ctx, f.ID, storage.ForwardObservedError, false, "limiter_clear_failed", err.Error())
-			return fmt.Errorf("clear forwarding speed limiter: %w", err)
+	for _, hop := range entry {
+		if err := h.deployer.Suspend(leased, hop.ServerID, hop.ResourceID, hop.Generation); err != nil {
+			_ = h.repo.MarkUserForwardDeployment(ctx, f.ID, storage.ForwardObservedError, false, "suspend_failed", err.Error())
+			return err
 		}
+		if h.limiterPusher != nil {
+			if err := h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
+				_ = h.repo.MarkUserForwardDeployment(ctx, f.ID, storage.ForwardObservedError, false, "limiter_clear_failed", err.Error())
+				return fmt.Errorf("clear forwarding speed limiter: %w", err)
+			}
+		}
+		_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
 	}
-	_ = h.repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedSuspended, true, "")
 	return h.repo.MarkUserForwardDeployment(ctx, f.ID, storage.ForwardObservedSuspended, true, "", "")
 }
 

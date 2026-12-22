@@ -219,21 +219,23 @@ func requireForwardingSpeedCapability(ctx context.Context, repo *storage.Traffic
 	if len(tunnel.Hops) == 0 {
 		return storage.ErrForwardingInvalid
 	}
-	entryServer, err := repo.GetRemoteServer(ctx, tunnel.Hops[0].ServerID)
-	if err != nil {
-		return err
-	}
-	if !strings.EqualFold(strings.TrimSpace(entryServer.XrayMode), "embedded") {
-		return fmt.Errorf("%w: forwarding speed limits require embedded Xray on the entry server", ErrForwardTunnelCapability)
-	}
-	probe := []WSLimiterConfigPayload{{
-		InboundSharedLimit: true,
-		NodeLimit:          nodeLimit,
-		Users:              []WSUserLimitInfo{},
-		WireGuardPeers:     []WSWireGuardPeerIdentity{},
-	}}
-	if err := pusher.requireLimiterCapabilities(ctx, entryServer, probe); err != nil {
-		return fmt.Errorf("%w: entry server %d cannot enforce forwarding speed: %v", ErrForwardTunnelCapability, entryServer.ID, err)
+	for _, member := range tunnel.Hops[0].EffectiveMembers() {
+		entryServer, err := repo.GetRemoteServer(ctx, member.ServerID)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(strings.TrimSpace(entryServer.XrayMode), "embedded") {
+			return fmt.Errorf("%w: forwarding speed limits require embedded Xray on the entry server", ErrForwardTunnelCapability)
+		}
+		probe := []WSLimiterConfigPayload{{
+			InboundSharedLimit: true,
+			NodeLimit:          nodeLimit,
+			Users:              []WSUserLimitInfo{},
+			WireGuardPeers:     []WSWireGuardPeerIdentity{},
+		}}
+		if err := pusher.requireLimiterCapabilities(ctx, entryServer, probe); err != nil {
+			return fmt.Errorf("%w: entry server %d cannot enforce forwarding speed: %v", ErrForwardTunnelCapability, entryServer.ID, err)
+		}
 	}
 	return nil
 }
@@ -246,12 +248,17 @@ func (p *LimiterConfigPusher) buildForwardingLimiterSnapshots(ctx context.Contex
 	snapshots := make([]WSLimiterConfigPayload, 0)
 	for i := range forwards {
 		forward := &forwards[i]
-		if len(forward.Hops) == 0 || forward.Hops[0].ServerID != serverID {
-			continue
+		entryTags := []string{}
+		for _, hop := range forward.Hops {
+			if hop.Position == 0 && hop.ServerID == serverID {
+				if strings.TrimSpace(hop.ResourceTag) == "" {
+					return nil, fmt.Errorf("forward %s has no entry inbound tag", forward.PublicID)
+				}
+				entryTags = append(entryTags, strings.TrimSpace(hop.ResourceTag))
+			}
 		}
-		tag := strings.TrimSpace(forward.Hops[0].ResourceTag)
-		if tag == "" {
-			return nil, fmt.Errorf("forward %s has no entry inbound tag", forward.PublicID)
+		if len(entryTags) == 0 {
+			continue
 		}
 		var nodeLimit uint64
 		if forward.DesiredState == storage.ForwardDesiredActive {
@@ -264,10 +271,12 @@ func (p *LimiterConfigPusher) buildForwardingLimiterSnapshots(ctx context.Contex
 				return nil, fmt.Errorf("forward %s speed limit: %w", forward.PublicID, err)
 			}
 		}
-		snapshots = append(snapshots, WSLimiterConfigPayload{
-			InboundTag: tag, NodeLimit: nodeLimit, InboundSharedLimit: true,
-			Users: []WSUserLimitInfo{}, WireGuardPeers: []WSWireGuardPeerIdentity{},
-		})
+		for _, tag := range entryTags {
+			snapshots = append(snapshots, WSLimiterConfigPayload{
+				InboundTag: tag, NodeLimit: nodeLimit, InboundSharedLimit: true,
+				Users: []WSUserLimitInfo{}, WireGuardPeers: []WSWireGuardPeerIdentity{},
+			})
+		}
 	}
 	return snapshots, nil
 }

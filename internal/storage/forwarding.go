@@ -78,14 +78,51 @@ type TunnelTemplate struct {
 	Hops                    []TunnelTemplateHop `json:"hops"`
 }
 
+const (
+	TunnelStrategySingle     = "single"
+	TunnelStrategyFailover   = "failover"
+	TunnelStrategyRoundRobin = "round_robin"
+)
+
+type TunnelHopMember struct {
+	ServerID    int64  `json:"server_id"`
+	ServerName  string `json:"server_name,omitempty"`
+	Priority    int    `json:"priority"`
+	Weight      int    `json:"weight"`
+	ConnectHost string `json:"connect_host,omitempty"`
+}
+
+// TunnelTemplateHop is one hop group: one or more parallel member servers.
+// ServerID/ServerName/ConnectHost mirror the first member for compatibility.
 type TunnelTemplateHop struct {
-	ID          int64     `json:"id"`
-	TunnelID    int64     `json:"tunnel_id"`
-	Position    int       `json:"position"`
-	ServerID    int64     `json:"server_id"`
-	ServerName  string    `json:"server_name,omitempty"`
-	ConnectHost string    `json:"connect_host,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          int64             `json:"id"`
+	TunnelID    int64             `json:"tunnel_id"`
+	Position    int               `json:"position"`
+	ServerID    int64             `json:"server_id"`
+	ServerName  string            `json:"server_name,omitempty"`
+	ConnectHost string            `json:"connect_host,omitempty"`
+	Strategy    string            `json:"strategy"`
+	Members     []TunnelHopMember `json:"members,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+}
+
+// EffectiveMembers returns the member list, synthesizing a single member
+// from the legacy fields when Members is empty.
+func (h TunnelTemplateHop) EffectiveMembers() []TunnelHopMember {
+	if len(h.Members) > 0 {
+		return h.Members
+	}
+	return []TunnelHopMember{{ServerID: h.ServerID, ServerName: h.ServerName, ConnectHost: h.ConnectHost, Weight: 1}}
+}
+
+func (h TunnelTemplateHop) EffectiveStrategy() string {
+	if h.Strategy != "" {
+		return h.Strategy
+	}
+	if len(h.EffectiveMembers()) > 1 {
+		return TunnelStrategyFailover
+	}
+	return TunnelStrategySingle
 }
 
 type UserTunnelGrant struct {
@@ -175,6 +212,11 @@ type UserForwardHop struct {
 	ForwardID         int64     `json:"forward_id"`
 	TemplateHopID     int64     `json:"template_hop_id"`
 	Position          int       `json:"position"`
+	MemberIndex       int       `json:"member_index"`
+	Priority          int       `json:"priority"`
+	Weight            int       `json:"weight"`
+	Strategy          string    `json:"strategy,omitempty"`
+	ConnectHost       string    `json:"connect_host,omitempty"`
 	ServerID          int64     `json:"server_id"`
 	ServerName        string    `json:"server_name,omitempty"`
 	ResourceID        string    `json:"resource_id"`
@@ -247,7 +289,9 @@ CREATE TABLE IF NOT EXISTS tunnel_template_hops (
  id INTEGER PRIMARY KEY AUTOINCREMENT, tunnel_id INTEGER NOT NULL,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 7), server_id INTEGER NOT NULL,
  connect_host TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
- UNIQUE(tunnel_id, position), UNIQUE(tunnel_id, server_id)
+ member_index INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+ weight INTEGER NOT NULL DEFAULT 1, strategy TEXT NOT NULL DEFAULT 'single',
+ UNIQUE(tunnel_id, position, member_index)
 );
 CREATE INDEX IF NOT EXISTS idx_tunnel_hops_server ON tunnel_template_hops(server_id);
 CREATE TABLE IF NOT EXISTS user_tunnel_grants (
@@ -298,7 +342,10 @@ CREATE TABLE IF NOT EXISTS user_forward_hops (
  generation INTEGER NOT NULL DEFAULT 1, applied_generation INTEGER NOT NULL DEFAULT 0,
  retry_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
- UNIQUE(forward_id, position)
+ member_index INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+ weight INTEGER NOT NULL DEFAULT 1, strategy TEXT NOT NULL DEFAULT 'single',
+ connect_host TEXT NOT NULL DEFAULT '',
+ UNIQUE(forward_id, position, member_index)
 );
 CREATE INDEX IF NOT EXISTS idx_forward_hops_server ON user_forward_hops(server_id, desired_state);
 CREATE TABLE IF NOT EXISTS server_port_allocations (
@@ -353,8 +400,92 @@ CREATE INDEX IF NOT EXISTS idx_tunnel_audit_entity ON tunnel_audit_events(entity
 	if _, err := r.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_forward_hops_resource_id ON user_forward_hops(resource_id) WHERE resource_id != ''`); err != nil {
 		return fmt.Errorf("migrate user_forward_hops.resource_id index: %w", err)
 	}
+	if err := r.migrateTunnelHopGroups(); err != nil {
+		return err
+	}
 	if err := r.migrateLegacyForwardedNodes(context.Background()); err != nil {
 		return err
+	}
+	return nil
+}
+
+// migrateTunnelHopGroups upgrades hop tables to member rows: each existing
+// hop becomes a single-member group (member_index=0, strategy='single'),
+// preserving behavior exactly.
+func (r *TrafficRepository) migrateTunnelHopGroups() error {
+	for _, col := range []struct{ table, name, def string }{
+		{"tunnel_template_hops", "member_index", "INTEGER NOT NULL DEFAULT 0"},
+		{"tunnel_template_hops", "priority", "INTEGER NOT NULL DEFAULT 0"},
+		{"tunnel_template_hops", "weight", "INTEGER NOT NULL DEFAULT 1"},
+		{"tunnel_template_hops", "strategy", "TEXT NOT NULL DEFAULT 'single'"},
+		{"user_forward_hops", "member_index", "INTEGER NOT NULL DEFAULT 0"},
+		{"user_forward_hops", "priority", "INTEGER NOT NULL DEFAULT 0"},
+		{"user_forward_hops", "weight", "INTEGER NOT NULL DEFAULT 1"},
+		{"user_forward_hops", "strategy", "TEXT NOT NULL DEFAULT 'single'"},
+		{"user_forward_hops", "connect_host", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := r.ensureTableColumn(col.table, col.name, col.def); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", col.table, col.name, err)
+		}
+	}
+	// Old schemas have UNIQUE(tunnel_id,position) / UNIQUE(forward_id,position)
+	// which forbid member rows; rebuild those tables without them.
+	for _, rebuild := range []struct{ table, create, cols string }{
+		{"tunnel_template_hops", `CREATE TABLE tunnel_template_hops_new (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, tunnel_id INTEGER NOT NULL,
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 7), server_id INTEGER NOT NULL,
+ connect_host TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ member_index INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+ weight INTEGER NOT NULL DEFAULT 1, strategy TEXT NOT NULL DEFAULT 'single',
+ UNIQUE(tunnel_id, position, member_index))`,
+			"id,tunnel_id,position,server_id,connect_host,created_at,member_index,priority,weight,strategy"},
+		{"user_forward_hops", `CREATE TABLE user_forward_hops_new (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, forward_id INTEGER NOT NULL, template_hop_id INTEGER NOT NULL,
+ position INTEGER NOT NULL, server_id INTEGER NOT NULL, resource_id TEXT NOT NULL UNIQUE,
+ resource_tag TEXT NOT NULL UNIQUE,
+ listen_port INTEGER NOT NULL, next_host TEXT NOT NULL DEFAULT '', next_port INTEGER NOT NULL DEFAULT 0,
+ desired_state TEXT NOT NULL DEFAULT 'active', observed_state TEXT NOT NULL DEFAULT 'pending',
+ generation INTEGER NOT NULL DEFAULT 1, applied_generation INTEGER NOT NULL DEFAULT 0,
+ retry_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+ updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ member_index INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+ weight INTEGER NOT NULL DEFAULT 1, strategy TEXT NOT NULL DEFAULT 'single',
+ connect_host TEXT NOT NULL DEFAULT '',
+ UNIQUE(forward_id, position, member_index))`,
+			"id,forward_id,template_hop_id,position,server_id,resource_id,resource_tag,listen_port,next_host,next_port,desired_state,observed_state,generation,applied_generation,retry_count,last_error,updated_at,member_index,priority,weight,strategy,connect_host"},
+	} {
+		var sqlText string
+		err := r.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, rebuild.table).Scan(&sqlText)
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", rebuild.table, err)
+		}
+		if strings.Contains(sqlText, "member_index") && strings.Contains(sqlText, "position, member_index") {
+			continue
+		}
+		tx, err := r.db.Begin()
+		if err != nil {
+			return err
+		}
+		stmts := []string{
+			rebuild.create,
+			fmt.Sprintf(`INSERT INTO %s_new(%s) SELECT %s FROM %s`, rebuild.table, rebuild.cols, rebuild.cols, rebuild.table),
+			fmt.Sprintf(`DROP TABLE %s`, rebuild.table),
+			fmt.Sprintf(`ALTER TABLE %s_new RENAME TO %s`, rebuild.table, rebuild.table),
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.Exec(stmt); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("rebuild %s: %w", rebuild.table, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("rebuild %s commit: %w", rebuild.table, err)
+		}
+	}
+	if _, err := r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tunnel_hops_server ON tunnel_template_hops(server_id);
+CREATE INDEX IF NOT EXISTS idx_forward_hops_server ON user_forward_hops(server_id, desired_state);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_forward_hops_resource_id ON user_forward_hops(resource_id) WHERE resource_id != ''`); err != nil {
+		return fmt.Errorf("migrate hop group indexes: %w", err)
 	}
 	return nil
 }
@@ -876,21 +1007,70 @@ func normalizeTemplate(t *TunnelTemplate) error {
 	t.AllowManagedTarget = true
 	seen := map[int64]bool{}
 	for i := range t.Hops {
-		if t.Hops[i].ServerID <= 0 || seen[t.Hops[i].ServerID] {
+		members := t.Hops[i].EffectiveMembers()
+		if len(members) < 1 || len(members) > 8 {
 			return ErrForwardingInvalid
 		}
-		t.Hops[i].ConnectHost = strings.TrimSpace(t.Hops[i].ConnectHost)
-		if t.Hops[i].ConnectHost != "" && !isValidTargetHost(t.Hops[i].ConnectHost) {
+		strategy := strings.ToLower(strings.TrimSpace(t.Hops[i].Strategy))
+		if strategy == "" {
+			if len(members) > 1 {
+				strategy = TunnelStrategyFailover
+			} else {
+				strategy = TunnelStrategySingle
+			}
+		}
+		switch strategy {
+		case TunnelStrategySingle:
+			if len(members) != 1 {
+				return ErrForwardingInvalid
+			}
+		case TunnelStrategyFailover, TunnelStrategyRoundRobin:
+		default:
 			return ErrForwardingInvalid
 		}
-		seen[t.Hops[i].ServerID] = true
+		for j := range members {
+			if members[j].ServerID <= 0 || seen[members[j].ServerID] {
+				return ErrForwardingInvalid
+			}
+			members[j].ConnectHost = strings.TrimSpace(members[j].ConnectHost)
+			if members[j].ConnectHost != "" && !isValidTargetHost(members[j].ConnectHost) {
+				return ErrForwardingInvalid
+			}
+			if members[j].Weight < 0 || members[j].Weight > 100 {
+				return ErrForwardingInvalid
+			}
+			if members[j].Weight == 0 {
+				members[j].Weight = 1
+			}
+			members[j].Priority = j
+			seen[members[j].ServerID] = true
+		}
+		t.Hops[i].Members = members
+		t.Hops[i].Strategy = strategy
+		t.Hops[i].ServerID = members[0].ServerID
+		t.Hops[i].ServerName = members[0].ServerName
+		t.Hops[i].ConnectHost = members[0].ConnectHost
 		t.Hops[i].Position = i
+	}
+	return nil
+}
+
+func insertTunnelHopRowsTx(ctx context.Context, tx *sql.Tx, tunnelID int64, hops []TunnelTemplateHop) error {
+	for _, hop := range hops {
+		for j, member := range hop.EffectiveMembers() {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tunnel_template_hops(tunnel_id,position,server_id,connect_host,member_index,priority,weight,strategy) VALUES(?,?,?,?,?,?,?,?)`,
+				tunnelID, hop.Position, member.ServerID, strings.TrimSpace(member.ConnectHost), j, member.Priority, member.Weight, hop.EffectiveStrategy()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
 func validateTunnelServersTx(ctx context.Context, tx *sql.Tx, hops []TunnelTemplateHop) error {
 	for _, hop := range hops {
+		for _, member := range hop.EffectiveMembers() {
+			hop := TunnelTemplateHop{ServerID: member.ServerID}
 		var status, host string
 		var xrayRunning, locallyOwned int
 		err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(xray_running, 0),
@@ -905,6 +1085,7 @@ FROM remote_servers WHERE id = ? AND xray_mode <> ? AND deleted_at IS NULL`, hop
 		}
 		if (status != "online" && status != "connected") || xrayRunning == 0 || locallyOwned == 0 || !isValidTargetHost(strings.TrimSpace(host)) {
 			return ErrForwardingInvalid
+		}
 		}
 	}
 	return nil
@@ -935,10 +1116,8 @@ func (r *TrafficRepository) CreateTunnelTemplate(ctx context.Context, t TunnelTe
 		return nil, fmt.Errorf("create tunnel template: %w", err)
 	}
 	t.ID, _ = res.LastInsertId()
-	for _, hop := range t.Hops {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tunnel_template_hops(tunnel_id,position,server_id,connect_host) VALUES(?,?,?,?)`, t.ID, hop.Position, hop.ServerID, strings.TrimSpace(hop.ConnectHost)); err != nil {
-			return nil, fmt.Errorf("create tunnel hop: %w", err)
-		}
+	if err := insertTunnelHopRowsTx(ctx, tx, t.ID, t.Hops); err != nil {
+		return nil, fmt.Errorf("create tunnel hop: %w", err)
 	}
 	if err := insertForwardAudit(ctx, tx, t.CreatedBy, "create", "tunnel_template", t.ID, "", ""); err != nil {
 		return nil, err
@@ -960,17 +1139,29 @@ func scanTunnelTemplate(s rowScanner) (TunnelTemplate, error) {
 }
 
 func (r *TrafficRepository) loadTunnelHops(ctx context.Context, t *TunnelTemplate) error {
-	rows, err := r.db.QueryContext(ctx, `SELECT h.id,h.tunnel_id,h.position,h.server_id,COALESCE(rs.name,''),h.connect_host,h.created_at FROM tunnel_template_hops h LEFT JOIN remote_servers rs ON rs.id=h.server_id WHERE h.tunnel_id=? ORDER BY h.position`, t.ID)
+	rows, err := r.db.QueryContext(ctx, `SELECT h.id,h.tunnel_id,h.position,h.server_id,COALESCE(rs.name,''),h.connect_host,h.created_at,h.member_index,h.priority,h.weight,h.strategy FROM tunnel_template_hops h LEFT JOIN remote_servers rs ON rs.id=h.server_id WHERE h.tunnel_id=? ORDER BY h.position,h.member_index`, t.ID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var h TunnelTemplateHop
-		if err := rows.Scan(&h.ID, &h.TunnelID, &h.Position, &h.ServerID, &h.ServerName, &h.ConnectHost, &h.CreatedAt); err != nil {
+		var id, tunnelID, serverID int64
+		var position, memberIndex, priority, weight int
+		var serverName, connectHost, strategy string
+		var createdAt time.Time
+		if err := rows.Scan(&id, &tunnelID, &position, &serverID, &serverName, &connectHost, &createdAt, &memberIndex, &priority, &weight, &strategy); err != nil {
 			return err
 		}
-		t.Hops = append(t.Hops, h)
+		member := TunnelHopMember{ServerID: serverID, ServerName: serverName, Priority: priority, Weight: weight, ConnectHost: connectHost}
+		if len(t.Hops) > 0 && t.Hops[len(t.Hops)-1].Position == position {
+			t.Hops[len(t.Hops)-1].Members = append(t.Hops[len(t.Hops)-1].Members, member)
+			continue
+		}
+		t.Hops = append(t.Hops, TunnelTemplateHop{
+			ID: id, TunnelID: tunnelID, Position: position, ServerID: serverID,
+			ServerName: serverName, ConnectHost: connectHost, Strategy: strategy,
+			Members: []TunnelHopMember{member}, CreatedAt: createdAt,
+		})
 	}
 	return rows.Err()
 }
@@ -1067,8 +1258,15 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 	pathChanged := current.Network != in.Network || len(current.Hops) != len(in.Hops)
 	if !pathChanged {
 		for i := range in.Hops {
-			if in.Hops[i].ServerID != current.Hops[i].ServerID {
+			if in.Hops[i].EffectiveStrategy() != current.Hops[i].EffectiveStrategy() ||
+				len(in.Hops[i].EffectiveMembers()) != len(current.Hops[i].EffectiveMembers()) {
 				pathChanged = true
+				break
+			}
+			for j, member := range in.Hops[i].EffectiveMembers() {
+				if member.ServerID != current.Hops[i].EffectiveMembers()[j].ServerID {
+					pathChanged = true
+				}
 			}
 		}
 	}
@@ -1081,10 +1279,8 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 		if _, err = tx.ExecContext(ctx, `DELETE FROM tunnel_template_hops WHERE tunnel_id=?`, current.ID); err != nil {
 			return nil, err
 		}
-		for i, h := range in.Hops {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO tunnel_template_hops(tunnel_id,position,server_id,connect_host) VALUES(?,?,?,?)`, current.ID, i, h.ServerID, strings.TrimSpace(h.ConnectHost)); err != nil {
-				return nil, ErrForwardingInvalid
-			}
+		if err = insertTunnelHopRowsTx(ctx, tx, current.ID, in.Hops); err != nil {
+			return nil, ErrForwardingInvalid
 		}
 	}
 	if err := insertForwardAudit(ctx, tx, actor, "update", "tunnel_template", current.ID, "", ""); err != nil {
@@ -1625,7 +1821,7 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tunnel_template_hops WHERE tunnel_id=?`, t.ID).Scan(&expectedHops); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT h.id,h.position,h.server_id,COALESCE(h.connect_host,''),COALESCE(rs.name,''),COALESCE(NULLIF(rs.ip_address,''),NULLIF(rs.ip_address_v6,''),''),rs.status,COALESCE(rs.xray_running,0),EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=rs.id) FROM tunnel_template_hops h JOIN remote_servers rs ON rs.id=h.server_id AND rs.deleted_at IS NULL WHERE h.tunnel_id=? ORDER BY h.position`, t.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT h.id,h.position,h.server_id,COALESCE(h.connect_host,''),COALESCE(rs.name,''),COALESCE(NULLIF(rs.ip_address,''),NULLIF(rs.ip_address_v6,''),''),rs.status,COALESCE(rs.xray_running,0),EXISTS(SELECT 1 FROM federated_servers fs WHERE fs.server_id=rs.id),h.member_index,h.priority,h.weight,h.strategy FROM tunnel_template_hops h JOIN remote_servers rs ON rs.id=h.server_id AND rs.deleted_at IS NULL WHERE h.tunnel_id=? ORDER BY h.position,h.member_index`, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1637,11 +1833,15 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 		status               string
 		xrayRunning          int
 		federated            int
+		memberIndex          int
+		priority             int
+		weight               int
+		strategy             string
 	}
 	seeds := []hopSeed{}
 	for rows.Next() {
 		var s hopSeed
-		if err := rows.Scan(&s.id, &s.pos, &s.sid, &s.override, &s.name, &s.host, &s.status, &s.xrayRunning, &s.federated); err != nil {
+		if err := rows.Scan(&s.id, &s.pos, &s.sid, &s.override, &s.name, &s.host, &s.status, &s.xrayRunning, &s.federated, &s.memberIndex, &s.priority, &s.weight, &s.strategy); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1655,7 +1855,13 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 		seeds = append(seeds, s)
 	}
 	rows.Close()
-	if len(seeds) < 1 || len(seeds) > 8 || len(seeds) != expectedHops {
+	groupCount := 0
+	for i, seed := range seeds {
+		if i == 0 || seed.pos != seeds[i-1].pos {
+			groupCount++
+		}
+	}
+	if len(seeds) < 1 || groupCount > 8 || len(seeds) != expectedHops {
 		return nil, ErrForwardingInvalid
 	}
 	if err := normalizeForwardingBillingMode(g.BillingModeOverride); err != nil {
@@ -1672,24 +1878,47 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 		return nil, err
 	}
 	forwardID, _ := res.LastInsertId()
-	entryPort, err := findCommonForwardPortTx(ctx, tx, []int64{seeds[0].sid}, forwardNetwork, t.PortRangeStart, t.PortRangeEnd, in.RequestedEntryPort, nil)
+	// Group seeds by position; every member of a group listens on the same
+	// logical port, chosen free on all member servers (global server+port
+	// allocation check). The entry group port is the fixed entry port.
+	type seedGroup struct {
+		pos     int
+		members []int // indexes into seeds
+	}
+	groups := []seedGroup{}
+	for i, seed := range seeds {
+		if len(groups) == 0 || groups[len(groups)-1].pos != seed.pos {
+			groups = append(groups, seedGroup{pos: seed.pos})
+		}
+		groups[len(groups)-1].members = append(groups[len(groups)-1].members, i)
+	}
+	groupServerIDs := func(g seedGroup) []int64 {
+		ids := make([]int64, len(g.members))
+		for i, idx := range g.members {
+			ids[i] = seeds[idx].sid
+		}
+		return ids
+	}
+	entryPort, err := findCommonForwardPortTx(ctx, tx, groupServerIDs(groups[0]), forwardNetwork, t.PortRangeStart, t.PortRangeEnd, in.RequestedEntryPort, nil)
 	if err != nil {
 		return nil, err
 	}
 	hopPorts := make([]int, len(seeds))
-	hopPorts[0] = entryPort
-	for i := 1; i < len(seeds); i++ {
-		// Intermediate and egress hops (Hop 1..N-1) allocate internal transit ports.
-		// Exclude entryPort when possible so the transit server's entryPort remains available for reverse tunnels.
-		excluded := map[int]bool{entryPort: true}
-		transitPort, err := findCommonForwardPortTx(ctx, tx, []int64{seeds[i].sid}, forwardNetwork, t.PortRangeStart, t.PortRangeEnd, 0, excluded)
-		if err != nil && errors.Is(err, ErrForwardingLimit) {
-			transitPort, err = findCommonForwardPortTx(ctx, tx, []int64{seeds[i].sid}, forwardNetwork, t.PortRangeStart, t.PortRangeEnd, 0, nil)
+	for gi, g := range groups {
+		port := entryPort
+		if gi > 0 {
+			excluded := map[int]bool{entryPort: true}
+			port, err = findCommonForwardPortTx(ctx, tx, groupServerIDs(g), forwardNetwork, t.PortRangeStart, t.PortRangeEnd, 0, excluded)
+			if err != nil && errors.Is(err, ErrForwardingLimit) {
+				port, err = findCommonForwardPortTx(ctx, tx, groupServerIDs(g), forwardNetwork, t.PortRangeStart, t.PortRangeEnd, 0, nil)
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
-		if err != nil {
-			return nil, err
+		for _, idx := range g.members {
+			hopPorts[idx] = port
 		}
-		hopPorts[i] = transitPort
 	}
 	hopIDs := make([]int64, len(seeds))
 	resourceTags := make([]string, len(seeds))
@@ -1700,8 +1929,11 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 			return nil, err
 		}
 		resourceID := fmt.Sprintf("rd_%s_h%d", strings.TrimPrefix(publicID, "fwd_"), i)
+		if s.memberIndex > 0 {
+			resourceID = fmt.Sprintf("rd_%s_h%dm%d", strings.TrimPrefix(publicID, "fwd_"), s.pos, s.memberIndex)
+		}
 		resourceTags[i] = tunnelidentity.Tag(resourceID)
-		hopIDRes, err := tx.ExecContext(ctx, `INSERT INTO user_forward_hops(forward_id,template_hop_id,position,server_id,resource_id,resource_tag,listen_port,next_host,next_port) VALUES(?,?,?,?,?,?,?,?,?)`, forwardID, s.id, s.pos, s.sid, resourceID, resourceTags[i], port, "", 0)
+		hopIDRes, err := tx.ExecContext(ctx, `INSERT INTO user_forward_hops(forward_id,template_hop_id,position,server_id,resource_id,resource_tag,listen_port,next_host,next_port,member_index,priority,weight,strategy,connect_host) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, forwardID, s.id, s.pos, s.sid, resourceID, resourceTags[i], port, "", 0, s.memberIndex, s.priority, s.weight, s.strategy, s.override)
 		if err != nil {
 			return nil, err
 		}
@@ -1714,9 +1946,13 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 	}
 	for i := range seeds {
 		nextHost, nextPort := in.TargetHost, in.TargetPort
-		if i < len(seeds)-1 {
-			nextHost = seeds[i+1].host
-			nextPort = hopPorts[i+1]
+		// Next group = first seed with a greater position.
+		for j := i + 1; j < len(seeds); j++ {
+			if seeds[j].pos > seeds[i].pos {
+				nextHost = seeds[j].host
+				nextPort = hopPorts[j]
+				break
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE user_forward_hops SET next_host=?,next_port=? WHERE id=?`, nextHost, nextPort, hopIDs[i]); err != nil {
 			return nil, err
@@ -1995,29 +2231,49 @@ JOIN tunnel_templates t ON t.id=g.tunnel_id
 			return nil, err
 		}
 	}
+	type hopGroup struct {
+		pos     int
+		members []int
+	}
+	groups := []hopGroup{}
+	for i, hop := range forward.Hops {
+		if len(groups) == 0 || groups[len(groups)-1].pos != hop.Position {
+			groups = append(groups, hopGroup{pos: hop.Position})
+		}
+		groups[len(groups)-1].members = append(groups[len(groups)-1].members, i)
+	}
+	groupIDs := func(g hopGroup) []int64 {
+		ids := make([]int64, len(g.members))
+		for i, idx := range g.members {
+			ids[i] = forward.Hops[idx].ServerID
+		}
+		return ids
+	}
 	hop0Excluded := map[int]bool{forward.Hops[0].ListenPort: true}
-	entryPort, err := findCommonForwardPortTx(ctx, tx, []int64{forward.Hops[0].ServerID}, ForwardNetworkTCPUDP, portStart, portEnd, 0, hop0Excluded)
+	entryPort, err := findCommonForwardPortTx(ctx, tx, groupIDs(groups[0]), ForwardNetworkTCPUDP, portStart, portEnd, 0, hop0Excluded)
 	if err != nil {
 		return nil, err
 	}
 	hopPorts := make([]int, len(forward.Hops))
-	hopPorts[0] = entryPort
-	for i := 1; i < len(forward.Hops); i++ {
-		excluded := map[int]bool{
-			entryPort:                  true,
-			forward.Hops[i].ListenPort: true,
+	for gi, g := range groups {
+		port := entryPort
+		if gi > 0 {
+			oldPort := forward.Hops[g.members[0]].ListenPort
+			excluded := map[int]bool{entryPort: true, oldPort: true}
+			port, err = findCommonForwardPortTx(ctx, tx, groupIDs(g), ForwardNetworkTCPUDP, portStart, portEnd, 0, excluded)
+			if err != nil && errors.Is(err, ErrForwardingLimit) {
+				port, err = findCommonForwardPortTx(ctx, tx, groupIDs(g), ForwardNetworkTCPUDP, portStart, portEnd, 0, map[int]bool{oldPort: true})
+			}
+			if err != nil && errors.Is(err, ErrForwardingLimit) {
+				port, err = findCommonForwardPortTx(ctx, tx, groupIDs(g), ForwardNetworkTCPUDP, portStart, portEnd, 0, nil)
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
-		transitPort, err := findCommonForwardPortTx(ctx, tx, []int64{forward.Hops[i].ServerID}, ForwardNetworkTCPUDP, portStart, portEnd, 0, excluded)
-		if err != nil && errors.Is(err, ErrForwardingLimit) {
-			transitPort, err = findCommonForwardPortTx(ctx, tx, []int64{forward.Hops[i].ServerID}, ForwardNetworkTCPUDP, portStart, portEnd, 0, map[int]bool{forward.Hops[i].ListenPort: true})
+		for _, idx := range g.members {
+			hopPorts[idx] = port
 		}
-		if err != nil && errors.Is(err, ErrForwardingLimit) {
-			transitPort, err = findCommonForwardPortTx(ctx, tx, []int64{forward.Hops[i].ServerID}, ForwardNetworkTCPUDP, portStart, portEnd, 0, nil)
-		}
-		if err != nil {
-			return nil, err
-		}
-		hopPorts[i] = transitPort
 	}
 	resourceTags := make([]string, len(forward.Hops))
 	for i, hop := range forward.Hops {
@@ -2037,9 +2293,14 @@ JOIN tunnel_templates t ON t.id=g.tunnel_id
 			}
 		}
 	}
-	for i := 0; i < len(forward.Hops)-1; i++ {
-		if _, err := tx.ExecContext(ctx, `UPDATE user_forward_hops SET next_port=? WHERE id=?`, hopPorts[i+1], forward.Hops[i].ID); err != nil {
-			return nil, err
+	for i := range forward.Hops {
+		for j := i + 1; j < len(forward.Hops); j++ {
+			if forward.Hops[j].Position > forward.Hops[i].Position {
+				if _, err := tx.ExecContext(ctx, `UPDATE user_forward_hops SET next_port=? WHERE id=?`, hopPorts[j], forward.Hops[i].ID); err != nil {
+					return nil, err
+				}
+				break
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE user_forward_rules SET network=?,allocated_entry_port=?,observed_state='pending',generation=generation+1,applied_generation=0,last_error_code='',last_error_detail='',updated_at=CURRENT_TIMESTAMP WHERE id=?`, ForwardNetworkTCPUDP, entryPort, forward.ID); err != nil {
@@ -2076,14 +2337,14 @@ type forwardingRowsQueryer interface {
 }
 
 func loadForwardHopsFrom(ctx context.Context, queryer forwardingRowsQueryer, f *UserForwardRule) error {
-	rows, err := queryer.QueryContext(ctx, `SELECT h.id,h.forward_id,h.template_hop_id,h.position,h.server_id,COALESCE(rs.name,''),h.resource_id,h.resource_tag,h.listen_port,h.next_host,h.next_port,h.desired_state,h.observed_state,h.generation,h.applied_generation,h.retry_count,h.last_error,h.updated_at FROM user_forward_hops h LEFT JOIN remote_servers rs ON rs.id=h.server_id WHERE h.forward_id=? ORDER BY h.position`, f.ID)
+	rows, err := queryer.QueryContext(ctx, `SELECT h.id,h.forward_id,h.template_hop_id,h.position,h.server_id,COALESCE(rs.name,''),h.resource_id,h.resource_tag,h.listen_port,h.next_host,h.next_port,h.desired_state,h.observed_state,h.generation,h.applied_generation,h.retry_count,h.last_error,h.updated_at,h.member_index,h.priority,h.weight,h.strategy,h.connect_host FROM user_forward_hops h LEFT JOIN remote_servers rs ON rs.id=h.server_id WHERE h.forward_id=? ORDER BY h.position,h.member_index`, f.ID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var h UserForwardHop
-		if err := rows.Scan(&h.ID, &h.ForwardID, &h.TemplateHopID, &h.Position, &h.ServerID, &h.ServerName, &h.ResourceID, &h.ResourceTag, &h.ListenPort, &h.NextHost, &h.NextPort, &h.DesiredState, &h.ObservedState, &h.Generation, &h.AppliedGeneration, &h.RetryCount, &h.LastError, &h.UpdatedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.ForwardID, &h.TemplateHopID, &h.Position, &h.ServerID, &h.ServerName, &h.ResourceID, &h.ResourceTag, &h.ListenPort, &h.NextHost, &h.NextPort, &h.DesiredState, &h.ObservedState, &h.Generation, &h.AppliedGeneration, &h.RetryCount, &h.LastError, &h.UpdatedAt, &h.MemberIndex, &h.Priority, &h.Weight, &h.Strategy, &h.ConnectHost); err != nil {
 			return err
 		}
 		f.Hops = append(f.Hops, h)

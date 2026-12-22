@@ -417,8 +417,8 @@ func TestForwardingPortConflictReallocatesIdentityAndRetries(t *testing.T) {
 
 func TestForwardNeedsPortConvergence(t *testing.T) {
 	base := []storage.UserForwardHop{
-		{ListenPort: 2033, NextPort: 2033},
-		{ListenPort: 2033, NextPort: 443},
+		{Position: 0, ListenPort: 2033, NextPort: 2033},
+		{Position: 1, ListenPort: 2033, NextPort: 443},
 	}
 	tests := []struct {
 		name string
@@ -426,8 +426,8 @@ func TestForwardNeedsPortConvergence(t *testing.T) {
 		want bool
 	}{
 		{name: "common route", hops: base, want: false},
-		{name: "decoupled connected route", hops: []storage.UserForwardHop{{ListenPort: 2033, NextPort: 2034}, {ListenPort: 2034, NextPort: 443}}, want: false},
-		{name: "different intermediate next port", hops: []storage.UserForwardHop{{ListenPort: 2033, NextPort: 2040}, {ListenPort: 2033, NextPort: 443}}, want: true},
+		{name: "decoupled connected route", hops: []storage.UserForwardHop{{Position: 0, ListenPort: 2033, NextPort: 2034}, {Position: 1, ListenPort: 2034, NextPort: 443}}, want: false},
+		{name: "different intermediate next port", hops: []storage.UserForwardHop{{Position: 0, ListenPort: 2033, NextPort: 2040}, {Position: 1, ListenPort: 2033, NextPort: 443}}, want: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

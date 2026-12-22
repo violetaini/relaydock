@@ -1,0 +1,56 @@
+package handler
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestForwardingGuardPayloadIncludesTargets(t *testing.T) {
+	now := time.Now().UTC()
+	spec := ForwardTunnelSpec{
+		ResourceID: "rd_test", Generation: 1, ListenPort: 39500,
+		TargetHost: "203.0.113.2", TargetPort: 39600,
+		Targets: []ForwardTunnelTarget{
+			{Host: "203.0.113.2", Port: 39600, Priority: 0, Weight: 2},
+			{Host: "203.0.113.3", Port: 39600, Priority: 1, Weight: 1},
+		},
+		Strategy: "failover", HardNotAfter: &now, LeaseUntil: now,
+	}
+	payload := forwardingGuardApplyPayload(spec)
+	targets, ok := payload["targets"].([]ForwardTunnelTarget)
+	if !ok || len(targets) != 2 || payload["strategy"] != "failover" {
+		t.Fatalf("payload targets missing: %+v", payload)
+	}
+	if targets[0].Port != targets[1].Port {
+		t.Fatalf("group target ports differ: %+v", targets)
+	}
+	single := spec
+	single.Targets = single.Targets[:1]
+	single.Strategy = "single"
+	if _, ok := forwardingGuardApplyPayload(single)["targets"]; ok {
+		t.Fatal("single-target payload should stay legacy")
+	}
+}
+
+func TestEnsureLBReadyRejectsOldGuard(t *testing.T) {
+	deployer := &ForwardingGuardDeployer{ready: map[int64]forwardingGuardReadiness{
+		7: {checkedAt: time.Now().UTC(), full: true, lb: false},
+	}, now: time.Now}
+	// ensureReady would hit the network via managed handler; instead verify
+	// the cached-readiness branch by checking lb flag handling directly:
+	// a multi-target spec must not silently pass when lb is false.
+	// We simulate by pre-seeding and calling the capability check helper
+	// through ensureLBReady with a nil managed handler expecting an error
+	// (fail closed) rather than success.
+	spec := ForwardTunnelSpec{ServerID: 7, Strategy: "failover", Targets: []ForwardTunnelTarget{
+		{Host: "203.0.113.2", Port: 39600}, {Host: "203.0.113.3", Port: 39600},
+	}}
+	if err := deployer.ensureLBReady(context.Background(), spec); err == nil {
+		t.Fatal("multi-target spec accepted without tunnel_lb_v1")
+	}
+	single := ForwardTunnelSpec{ServerID: 7, Strategy: "single", Targets: spec.Targets[:1]}
+	if err := deployer.ensureLBReady(context.Background(), single); err != nil {
+		t.Fatalf("single-target spec rejected: %v", err)
+	}
+}

@@ -23,6 +23,7 @@ type forwardingGuardReadiness struct {
 	checkedAt time.Time
 	tokenHash [sha256.Size]byte
 	full      bool
+	lb        bool
 }
 
 // ForwardingGuardDeployer sends tunnel mutations only through the signed,
@@ -44,6 +45,7 @@ func NewForwardingGuardDeployer(managed *ManagedNodesHandler) *ForwardingGuardDe
 }
 
 type forwardingGuardCapabilities struct {
+	TunnelLBV1      bool     `json:"tunnel_lb_v1"`
 	ManagedTunnelV1 bool     `json:"managed_tunnel_v1"`
 	InboundExpiryV1 bool     `json:"inbound_expiry_v1"`
 	InboundACLV1    bool     `json:"inbound_acl_v1"`
@@ -103,7 +105,7 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 	}
 	full := forwardingGuardHasRequiredCapabilities(capabilities)
 	d.mu.Lock()
-	d.ready[serverID] = forwardingGuardReadiness{checkedAt: now, tokenHash: tokenHash, full: full}
+	d.ready[serverID] = forwardingGuardReadiness{checkedAt: now, tokenHash: tokenHash, full: full, lb: capabilities.TunnelLBV1}
 	d.mu.Unlock()
 	if requireFullCapabilities && !full {
 		return errors.New("managed tunnel guard lacks required TCP+UDP, expiry, or ACL capability")
@@ -162,7 +164,7 @@ func validateForwardingGuardACK(body []byte, resourceID, tag string, generation 
 }
 
 func forwardingGuardApplyPayload(spec ForwardTunnelSpec) map[string]any {
-	return map[string]any{
+	payload := map[string]any{
 		"resource_id":    spec.ResourceID,
 		"generation":     spec.Generation,
 		"listen_ip":      "0.0.0.0",
@@ -174,9 +176,35 @@ func forwardingGuardApplyPayload(spec ForwardTunnelSpec) map[string]any {
 		"hard_not_after": spec.HardNotAfter.UTC(),
 		"lease_until":    spec.LeaseUntil.UTC(),
 	}
+	if len(spec.Targets) > 1 || (spec.Strategy != "" && spec.Strategy != "single") {
+		payload["targets"] = spec.Targets
+		payload["strategy"] = spec.Strategy
+	}
+	return payload
+}
+
+// ensureLBReady fails closed when a multi-target spec would be sent to a
+// Guard without tunnel_lb_v1 (old Guards would silently use one target).
+func (d *ForwardingGuardDeployer) ensureLBReady(ctx context.Context, spec ForwardTunnelSpec) error {
+	if len(spec.Targets) <= 1 && (spec.Strategy == "" || spec.Strategy == "single") {
+		return nil
+	}
+	if err := d.ensureReady(ctx, spec.ServerID, true); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	ready := d.ready[spec.ServerID]
+	d.mu.Unlock()
+	if !ready.lb {
+		return fmt.Errorf("%w: server %d guard lacks tunnel_lb_v1 for hop group", ErrForwardTunnelCapability, spec.ServerID)
+	}
+	return nil
 }
 
 func (d *ForwardingGuardDeployer) Apply(ctx context.Context, spec ForwardTunnelSpec) error {
+	if err := d.ensureLBReady(ctx, spec); err != nil {
+		return err
+	}
 	if err := d.ensureReady(ctx, spec.ServerID, true); err != nil {
 		return err
 	}
@@ -222,4 +250,26 @@ func (d *ForwardingGuardDeployer) Suspend(ctx context.Context, serverID int64, r
 
 func (d *ForwardingGuardDeployer) Remove(ctx context.Context, serverID int64, resourceID string, generation int64) error {
 	return d.mutate(ctx, serverID, resourceID, generation, http.MethodDelete, "/v1/tunnels/remove")
+}
+
+// TargetHealth reads Guard tunnel status and returns target_health.
+func (d *ForwardingGuardDeployer) TargetHealth(ctx context.Context, serverID int64, resourceID string) ([]ForwardTargetHealth, error) {
+	body, err := d.managed.callManagedExpiryGuard(ctx, serverID, http.MethodPost, "/v1/tunnels/status", map[string]any{"resource_id": resourceID})
+	if err != nil {
+		return nil, err
+	}
+	var envelope struct {
+		Success bool `json:"success"`
+		Status  struct {
+			TargetHealth []ForwardTargetHealth `json:"target_health"`
+		} `json:"resource"`
+		TargetHealth []ForwardTargetHealth `json:"target_health"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, err
+	}
+	if len(envelope.Status.TargetHealth) > 0 {
+		return envelope.Status.TargetHealth, nil
+	}
+	return envelope.TargetHealth, nil
 }
