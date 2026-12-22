@@ -48,6 +48,12 @@
         0%, 100% { stroke-dasharray: 24 126; stroke-dashoffset: 0; }
         50% { stroke-dasharray: 88 126; stroke-dashoffset: -12; }
       }
+      html[data-theme="dark"] .login-pending-screen {
+        background: radial-gradient(ellipse at 15% 20%, #14261f, transparent 65%),
+          radial-gradient(ellipse at 85% 85%, #241a33, transparent 65%), #0d1117;
+        color: #e6e1ee;
+      }
+      html[data-theme="dark"] .login-pending-arc { color: #6ea8ff; }
       @media (prefers-reduced-motion: reduce) {
         .login-pending-arc, .login-pending-arc circle { animation: none; }
       }
