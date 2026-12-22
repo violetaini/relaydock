@@ -173,3 +173,22 @@ type TunnelHopMember struct {
   TG 通知二期可选。
 - 移动端：跳组卡片成员行纵向堆叠，动态图横向滚动（现有 track 已支持），
   分段开关全宽。
+
+## 故障转移灵敏度（2026-12-22 真机验证后修正）
+
+要求：成员一断，新连接尽快切到备成员（目标 ≤2 秒）。
+
+真机验证结论（Xray 26.11.9）：
+- `leastPing` 按延迟选路，不保证主备优先级（备成员延迟低时会先走备）；
+- `leastLoad` + costs 能保优先级，但成员死亡后不摘除（持续报错）；
+- `roundRobin` + observatory 能摘除死亡成员，但语义是负载不是主备。
+
+修正方案：**Guard 本地高频健康检查 + balancer 目标覆盖**：
+- Guard 对每成员每 500ms 做 TCP 探活（拨号超时 800ms），连续 2 次失败
+  （约 1 秒）判定故障，连续 2 次成功判定恢复（回切带 5 秒冷却防抖）；
+- 判定变化时经 Xray RoutingService `OverrideBalancerTarget` 把 balancer
+  目标切到当前最高优先级健康成员，立即生效、不重启、不动端口；
+- burstObservatory（interval 1s）作为第二信号源与负载策略的健康集来源；
+- 负载模式（roundRobin）同样吃 Guard 健康集：故障成员从 selector 摘除，
+  恢复后加回；
+- 存量连接不断（只影响新连接选路）；客户端重连即走新成员。
