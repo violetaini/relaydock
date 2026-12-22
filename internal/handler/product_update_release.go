@@ -264,10 +264,19 @@ func reconcileInstalledExternalWebState(installed productrelease.InstalledState,
 		delete(installed.Components, productrelease.ComponentWeb)
 		return installed, root, ""
 	}
-	current, recorded := installed.Components[productrelease.ComponentWeb]
-	if !recorded || current.Version != metadata.ReleaseID || current.APIContract != metadata.APIContract {
-		delete(installed.Components, productrelease.ComponentWeb)
-		return installed, root, ""
+	// The live web directory is the ground truth: an operator may have
+	// installed a release manually without updating the recorded state.
+	// Adopt the actual metadata instead of dropping the component, which
+	// would make the updater reinstall (and restart) the same release.
+	if installed.Components == nil {
+		installed.Components = map[string]productrelease.InstalledComponent{}
+	}
+	installed.Components[productrelease.ComponentWeb] = productrelease.InstalledComponent{Version: metadata.ReleaseID, APIContract: metadata.APIContract}
+	if control, recorded := installed.Components[productrelease.ComponentControlPlane]; !recorded || strings.TrimPrefix(control.Version, "v") != version.Version {
+		installed.Components[productrelease.ComponentControlPlane] = productrelease.InstalledComponent{Version: version.Version, APIContract: version.APIContract}
+	}
+	if installed.ReleaseID != metadata.ReleaseID && strings.TrimPrefix(metadata.ReleaseID, "v") == version.Version {
+		installed.ReleaseID = metadata.ReleaseID
 	}
 	return installed, root, ""
 }
