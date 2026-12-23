@@ -670,3 +670,76 @@ func TestProbePublicHostInfoSanitizationFallbackAndShowCPUGate(t *testing.T) {
 		t.Fatalf("expected os_name preserved when show_cpu=0: %#v", probeHiddenCPU)
 	}
 }
+
+func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
+	repo, server := newProbePublicRepository(t)
+	enableProbeForServer(t, repo, server.ID)
+	ctx := context.Background()
+
+	if err := repo.CreateUser(ctx, "founder", "", "", "unused", storage.RoleAdmin, ""); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	installed, err := repo.InstallPlugin(ctx, "founder", storage.InstalledPlugin{
+		ID: storage.StreamingPluginID, Version: "1.0.0", Name: "Streaming",
+		Publisher: "RelayDock", Description: "Unlock check", Capability: "streaming.v1",
+	}, []byte("streaming-bundle"))
+	if err != nil || !installed {
+		t.Fatalf("InstallPlugin installed=%v err=%v", installed, err)
+	}
+
+	at := time.Now().Unix()
+	if err := repo.InsertStreamingResults(ctx, []storage.StreamingResult{
+		// IPv4 unsupported, IPv6 usable: primary must fall back to IPv6.
+		{ServerID: server.ID, Service: "netflix", Stack: "ipv4", Status: "unsupported", Detail: "not offered", At: at},
+		{ServerID: server.ID, Service: "netflix", Stack: "ipv6", Status: "unlocked", Region: "HK", At: at},
+		// IPv4 usable, IPv6 unsupported: primary stays IPv4.
+		{ServerID: server.ID, Service: "disney", Stack: "ipv4", Status: "unlocked", Region: "US", At: at},
+		{ServerID: server.ID, Service: "disney", Stack: "ipv6", Status: "unsupported", At: at},
+		// Neither stack usable: primary falls back to IPv4 as before.
+		{ServerID: server.ID, Service: "youtube", Stack: "ipv4", Status: "unsupported", At: at},
+		{ServerID: server.ID, Service: "youtube", Stack: "ipv6", Status: "error", At: at},
+	}); err != nil {
+		t.Fatalf("InsertStreamingResults: %v", err)
+	}
+
+	handler := NewProbePublicHandler(repo, nil, NewProbeMetricsStore())
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil))
+	payload := decodeProbePayload(t, response)
+	servers, ok := payload["servers"].([]any)
+	if !ok || len(servers) != 1 {
+		t.Fatalf("servers=%#v, want one selected server", payload["servers"])
+	}
+	probe, ok := servers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("server payload=%T, want object", servers[0])
+	}
+	entries, ok := probe["streaming"].([]any)
+	if !ok || len(entries) != 3 {
+		t.Fatalf("streaming=%#v, want three services", probe["streaming"])
+	}
+	byService := map[string]map[string]any{}
+	for _, raw := range entries {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("streaming entry=%T, want object", raw)
+		}
+		byService[entry["service"].(string)] = entry
+	}
+
+	netflix := byService["netflix"]
+	if netflix["status"] != "unlocked" || netflix["region"] != "HK" {
+		t.Fatalf("netflix primary=%#v, want IPv6 unlocked/HK fallback", netflix)
+	}
+	if ipv4, ok := netflix["ipv4"].(map[string]any); !ok || ipv4["status"] != "unsupported" {
+		t.Fatalf("netflix ipv4 stack=%#v, want unsupported preserved", netflix["ipv4"])
+	}
+	disney := byService["disney"]
+	if disney["status"] != "unlocked" || disney["region"] != "US" {
+		t.Fatalf("disney primary=%#v, want IPv4 unlocked/US", disney)
+	}
+	youtube := byService["youtube"]
+	if youtube["status"] != "unsupported" {
+		t.Fatalf("youtube primary=%#v, want IPv4 unsupported when neither stack is usable", youtube)
+	}
+}

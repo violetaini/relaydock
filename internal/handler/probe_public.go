@@ -244,9 +244,9 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 					case "ipv6":
 						primary = entry.IPv6
 					default:
-						if entry.IPv4 != nil && entry.IPv4.Status != "error" {
+						if entry.IPv4 != nil && entry.IPv4.Status != "error" && entry.IPv4.Status != "unsupported" {
 							primary = entry.IPv4
-						} else if entry.IPv6 != nil && entry.IPv6.Status != "error" {
+						} else if entry.IPv6 != nil && entry.IPv6.Status != "error" && entry.IPv6.Status != "unsupported" {
 							primary = entry.IPv6
 						} else if entry.IPv4 != nil {
 							primary = entry.IPv4

@@ -218,7 +218,7 @@ func (r *TrafficRepository) InsertStreamingResults(ctx context.Context, results 
 		if !ValidStreamingService(res.Service) || (res.Stack != "ipv4" && res.Stack != "ipv6") {
 			continue
 		}
-		if res.Status != "unlocked" && res.Status != "originals" && res.Status != "blocked" && res.Status != "error" {
+		if res.Status != "unlocked" && res.Status != "originals" && res.Status != "blocked" && res.Status != "error" && res.Status != "unsupported" {
 			continue
 		}
 		if len(res.Region) > 16 {
