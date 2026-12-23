@@ -339,33 +339,36 @@ func (h *ForwardingHandler) checkForwardPortAcrossHops(
 			Reason:    fmt.Sprintf("端口 %d 可用", port),
 		}, nil
 	}
-	entryHop := tunnel.Hops[0]
+	// Every entry-group member listens on the same entry port, so the port
+	// must be free on each entry server.
 	rm := h.resolveRemoteManager()
-	if rm != nil {
-		res, err := rm.checkServerPortAvailability(ctx, entryHop.ServerID, port, "dokodemo-door", "tcp,udp", "")
-		if err != nil {
-			return PortCheckResult{}, err
-		}
-		if !res.Available {
-			label := res.ServerName
-			if label == "" {
-				label = fmt.Sprintf("入口节点 #%d", entryHop.ServerID)
+	for _, member := range tunnel.Hops[0].EffectiveMembers() {
+		if rm != nil {
+			res, err := rm.checkServerPortAvailability(ctx, member.ServerID, port, "dokodemo-door", "tcp,udp", "")
+			if err != nil {
+				return PortCheckResult{}, err
 			}
-			res.Reason = fmt.Sprintf("入口节点 %s：%s", label, res.Reason)
-			return res, nil
+			if !res.Available {
+				label := res.ServerName
+				if label == "" {
+					label = fmt.Sprintf("入口节点 #%d", member.ServerID)
+				}
+				res.Reason = fmt.Sprintf("入口节点 %s：%s", label, res.Reason)
+				return res, nil
+			}
+		} else if ownerType, allocNet, found, err := h.repo.FindOccupiedForwardPortAllocation(ctx, member.ServerID, []string{"tcp", "udp"}, port); err != nil {
+			return PortCheckResult{}, err
+		} else if found {
+			return PortCheckResult{
+				Success:    true,
+				Port:       port,
+				Available:  false,
+				OccupiedBy: "forward_allocation",
+				Network:    allocNet,
+				ServerID:   member.ServerID,
+				Reason:     fmt.Sprintf("入口节点 #%d 端口 %d 已被转发规则端口池占用 (%s)", member.ServerID, port, ownerType),
+			}, nil
 		}
-	} else if ownerType, allocNet, found, err := h.repo.FindOccupiedForwardPortAllocation(ctx, entryHop.ServerID, []string{"tcp", "udp"}, port); err != nil {
-		return PortCheckResult{}, err
-	} else if found {
-		return PortCheckResult{
-			Success:    true,
-			Port:       port,
-			Available:  false,
-			OccupiedBy: "forward_allocation",
-			Network:    allocNet,
-			ServerID:   entryHop.ServerID,
-			Reason:     fmt.Sprintf("入口节点 #%d 端口 %d 已被转发规则端口池占用 (%s)", entryHop.ServerID, port, ownerType),
-		}, nil
 	}
 	return PortCheckResult{
 		Success:   true,

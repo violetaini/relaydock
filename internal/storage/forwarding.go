@@ -1964,13 +1964,19 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 	if _, err = tx.ExecContext(ctx, `INSERT INTO user_forward_usage(forward_id,cycle_started_at) VALUES(?,?)`, forwardID, time.Now().UTC()); err != nil {
 		return nil, err
 	}
-	// Seed the collector baseline before Guard enables the entry inbound. The
+	// Seed the collector baseline before Guard enables the entry inbounds. The
 	// generic collector intentionally treats an unseen tag's first sample as a
 	// baseline, which would otherwise discard the tunnel's initial traffic.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO node_traffic(server_id,tag,type,uplink,downlink,total_uplink,total_downlink,last_uplink,last_downlink)
+	// Every entry-group member is billed, so seed each member's tag.
+	for i, s := range seeds {
+		if s.pos != groups[0].pos {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO node_traffic(server_id,tag,type,uplink,downlink,total_uplink,total_downlink,last_uplink,last_downlink)
 VALUES(?,?,'inbound',0,0,0,0,0,0)
-ON CONFLICT(server_id,tag,type) DO NOTHING`, seeds[0].sid, resourceTags[0]); err != nil {
-		return nil, err
+ON CONFLICT(server_id,tag,type) DO NOTHING`, s.sid, resourceTags[i]); err != nil {
+			return nil, err
+		}
 	}
 	if err := insertForwardAudit(ctx, tx, in.Actor, "create", "user_forward", forwardID, in.Username, ""); err != nil {
 		return nil, err
@@ -2309,10 +2315,18 @@ JOIN tunnel_templates t ON t.id=g.tunnel_id
 	if _, err := tx.ExecContext(ctx, `UPDATE user_forward_usage SET last_raw_uplink=0,last_raw_downlink=0,updated_at=CURRENT_TIMESTAMP WHERE forward_id=?`, forward.ID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO node_traffic(server_id,tag,type,uplink,downlink,total_uplink,total_downlink,last_uplink,last_downlink)
+	// Reallocation mints fresh tags for every hop; seed the collector
+	// baseline for each entry-group member so no member's first sample is
+	// discarded as a baseline (see CreateUserForward).
+	for i, hop := range forward.Hops {
+		if hop.Position != groups[0].pos {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO node_traffic(server_id,tag,type,uplink,downlink,total_uplink,total_downlink,last_uplink,last_downlink)
 VALUES(?,?,'inbound',0,0,0,0,0,0)
-ON CONFLICT(server_id,tag,type) DO NOTHING`, forward.Hops[0].ServerID, resourceTags[0]); err != nil {
-		return nil, err
+ON CONFLICT(server_id,tag,type) DO NOTHING`, hop.ServerID, resourceTags[i]); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -2466,14 +2480,17 @@ func (r *TrafficRepository) ListForwardReconcileCandidates(ctx context.Context) 
 
 // SyncUserForwardUsage snapshots the entry-hop node_traffic counters into the
 // forwarding ledger. Only position 0 is billed, so a multi-hop route is never
-// charged once per server.
+// charged once per server. When the entry hop is a group, every member's
+// counter is summed exactly once: traffic through any entry is billed, and
+// no byte is counted twice (downstream hops are never billed).
 func (r *TrafficRepository) SyncUserForwardUsage(ctx context.Context) error {
 	r.managedNodeMu.Lock()
 	defer r.managedNodeMu.Unlock()
-	rows, err := r.db.QueryContext(ctx, `SELECT f.id, COALESCE(nt.uplink,0), COALESCE(nt.downlink,0)
+	rows, err := r.db.QueryContext(ctx, `SELECT f.id, COALESCE(SUM(nt.uplink),0), COALESCE(SUM(nt.downlink),0)
 FROM user_forward_rules f
 JOIN user_forward_hops h ON h.forward_id=f.id AND h.position=0
 LEFT JOIN node_traffic nt ON nt.server_id=h.server_id AND nt.tag=h.resource_tag AND nt.type='inbound'
+GROUP BY f.id
 `)
 	if err != nil {
 		return err
@@ -2825,20 +2842,33 @@ func (r *TrafficRepository) UpdateUserForward(ctx context.Context, publicID, use
 		if len(f.Hops) == 0 {
 			return nil, ErrForwardingConflict
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM server_port_allocations WHERE owner_type='forward_hop' AND owner_id=?`, f.Hops[0].ID); err != nil {
-			return nil, err
+		// Every entry-group member listens on the same entry port, so a port
+		// change moves all of them; the reservation must be free on each
+		// entry server or the whole update rolls back.
+		entryHops := make([]UserForwardHop, 0, len(f.Hops))
+		for _, hop := range f.Hops {
+			if hop.Position == f.Hops[0].Position {
+				entryHops = append(entryHops, hop)
+			}
 		}
-		allocIDs, err := reserveForwardPortTx(ctx, tx, f.Hops[0].ServerID, f.Network, in.RequestedEntryPort)
-		if err != nil {
-			return nil, err
-		}
-		for _, aid := range allocIDs {
-			if _, err = tx.ExecContext(ctx, `UPDATE server_port_allocations SET owner_id=? WHERE id=?`, f.Hops[0].ID, aid); err != nil {
+		for _, hop := range entryHops {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM server_port_allocations WHERE owner_type='forward_hop' AND owner_id=?`, hop.ID); err != nil {
 				return nil, err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE user_forward_hops SET listen_port=?, generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`, in.RequestedEntryPort, f.Hops[0].ID); err != nil {
-			return nil, err
+		for _, hop := range entryHops {
+			allocIDs, err := reserveForwardPortTx(ctx, tx, hop.ServerID, f.Network, in.RequestedEntryPort)
+			if err != nil {
+				return nil, err
+			}
+			for _, aid := range allocIDs {
+				if _, err = tx.ExecContext(ctx, `UPDATE server_port_allocations SET owner_id=? WHERE id=?`, hop.ID, aid); err != nil {
+					return nil, err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE user_forward_hops SET listen_port=?, generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`, in.RequestedEntryPort, hop.ID); err != nil {
+				return nil, err
+			}
 		}
 		allocatedEntryPort = in.RequestedEntryPort
 		requestedEntryPort = in.RequestedEntryPort

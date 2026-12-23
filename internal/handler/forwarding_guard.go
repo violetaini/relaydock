@@ -117,6 +117,22 @@ func (d *ForwardingGuardDeployer) Probe(ctx context.Context, serverID int64) err
 	return d.ensureReady(ctx, serverID, true)
 }
 
+// ProbeLB verifies the Guard advertises tunnel_lb_v1, required on any node
+// that sends multi-target hop-group specs. Fails closed with an explicit
+// capability error instead of silently degrading to a single target.
+func (d *ForwardingGuardDeployer) ProbeLB(ctx context.Context, serverID int64) error {
+	if err := d.ensureReady(ctx, serverID, true); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	ready := d.ready[serverID]
+	d.mu.Unlock()
+	if !ready.lb {
+		return fmt.Errorf("%w: server %d guard lacks tunnel_lb_v1 for hop group", ErrForwardTunnelCapability, serverID)
+	}
+	return nil
+}
+
 func forwardingGuardErrorCode(body []byte) string {
 	var envelope struct {
 		Code string `json:"code"`

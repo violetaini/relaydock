@@ -1709,8 +1709,11 @@ func (p *LimiterConfigPusher) collectServerIDsForUser(ctx context.Context, usern
 	}
 	if forwards, err := p.repo.ListUserForwards(ctx, username); err == nil {
 		for _, forward := range forwards {
-			if len(forward.Hops) > 0 && forward.Hops[0].ServerID > 0 {
-				serverIDs[forward.Hops[0].ServerID] = true
+			// Limiter snapshots live on every entry-group member server.
+			for _, hop := range forward.Hops {
+				if hop.Position == 0 && hop.ServerID > 0 {
+					serverIDs[hop.ServerID] = true
+				}
 			}
 		}
 	} else if strict {

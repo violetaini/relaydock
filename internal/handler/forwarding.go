@@ -90,6 +90,35 @@ type ForwardTunnelReadiness interface {
 	Probe(context.Context, int64) error
 }
 
+// forwardTunnelLBReadiness is implemented by deployers that can verify the
+// Guard tunnel_lb_v1 capability. A hop whose next group is multi-member (or
+// carries a non-single strategy) sends multi-target specs, so every member
+// of the sending hop — entry-group members included — must support it;
+// without it the Guard would silently use one target.
+type forwardTunnelLBReadiness interface {
+	ProbeLB(context.Context, int64) error
+}
+
+// tunnelLBRequiredServerIDs returns the servers that will send multi-target
+// specs for this route: members of hop i when hop i+1 is a group.
+func tunnelLBRequiredServerIDs(hops []storage.TunnelTemplateHop) []int64 {
+	seen := map[int64]bool{}
+	out := []int64{}
+	for i := 0; i+1 < len(hops); i++ {
+		next := hops[i+1]
+		if len(next.EffectiveMembers()) <= 1 && next.EffectiveStrategy() == storage.TunnelStrategySingle {
+			continue
+		}
+		for _, member := range hops[i].EffectiveMembers() {
+			if !seen[member.ServerID] {
+				seen[member.ServerID] = true
+				out = append(out, member.ServerID)
+			}
+		}
+	}
+	return out
+}
+
 type ForwardTargetHealth struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
@@ -252,7 +281,7 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplates(w http.ResponseWriter, r 
 			return
 		}
 		defer release()
-		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs()); err != nil {
+		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs(), req.model("").Hops); err != nil {
 			writeForwardingError(w, err)
 			return
 		}
@@ -293,7 +322,7 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplate(w http.ResponseWriter, r *
 			return
 		}
 		defer release()
-		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs()); err != nil {
+		if err := h.probeTunnelServerCapabilities(ctx, req.allServerIDs(), req.model("").Hops); err != nil {
 			writeAdminForwardingError(w, r, err)
 			return
 		}
@@ -346,7 +375,14 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplateDirection(w http.ResponseWr
 	}
 	defer release()
 	if req.Direction == storage.TunnelDirectionBidirectional {
-		if err := h.probeTunnelServerCapabilities(ctx, serverIDs); err != nil {
+		// The mirrored route reverses hop groups, so LB senders differ per
+		// direction (e.g. a forward entry group becomes the reverse exit
+		// group); verify tunnel_lb_v1 for both directions up front.
+		mirrored := make([]storage.TunnelTemplateHop, len(primary.Hops))
+		for i, hop := range primary.Hops {
+			mirrored[len(primary.Hops)-1-i] = hop
+		}
+		if err := h.probeTunnelServerCapabilities(ctx, serverIDs, primary.Hops, mirrored); err != nil {
 			writeAdminForwardingError(w, r, err)
 			return
 		}
@@ -431,14 +467,18 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplatePreflight(w http.ResponseWr
 		}
 		servers = append(servers, map[string]any{"id": server.ID, "name": server.Name, "status": server.Status, "ready": true})
 	}
-	if err := h.probeTunnelServerCapabilities(r.Context(), req.allServerIDs()); err != nil {
+	if err := h.probeTunnelServerCapabilities(r.Context(), req.allServerIDs(), req.model("").Hops); err != nil {
 		writeForwardingError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "network": storage.ForwardNetworkTCPUDP, "servers": servers})
 }
 
-func (h *ForwardingHandler) probeTunnelServerCapabilities(ctx context.Context, serverIDs []int64) error {
+// probeTunnelServerCapabilities verifies ordinary Guard deployment
+// capability on every route server, plus tunnel_lb_v1 on the servers that
+// will send multi-target specs for any of the given routes (pass both the
+// forward and mirrored routes when enabling bidirectional mode).
+func (h *ForwardingHandler) probeTunnelServerCapabilities(ctx context.Context, serverIDs []int64, routes ...[]storage.TunnelTemplateHop) error {
 	readiness, ok := h.deployer.(ForwardTunnelReadiness)
 	if !ok || readiness == nil {
 		return ErrForwardTunnelCapability
@@ -454,6 +494,29 @@ func (h *ForwardingHandler) probeTunnelServerCapabilities(ctx context.Context, s
 		}
 		if err := readiness.Probe(ctx, serverID); err != nil {
 			return fmt.Errorf("%w: server %d: %v", ErrForwardTunnelCapability, serverID, err)
+		}
+	}
+	lbRequired := map[int64]bool{}
+	for _, route := range routes {
+		for _, serverID := range tunnelLBRequiredServerIDs(route) {
+			lbRequired[serverID] = true
+		}
+	}
+	if len(lbRequired) == 0 {
+		return nil
+	}
+	lbReadiness, ok := h.deployer.(forwardTunnelLBReadiness)
+	if !ok || lbReadiness == nil {
+		return fmt.Errorf("%w: hop groups require a Guard with tunnel_lb_v1", ErrForwardTunnelCapability)
+	}
+	ordered := make([]int64, 0, len(lbRequired))
+	for serverID := range lbRequired {
+		ordered = append(ordered, serverID)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+	for _, serverID := range ordered {
+		if err := lbReadiness.ProbeLB(ctx, serverID); err != nil {
+			return fmt.Errorf("%w: server %d guard lacks tunnel_lb_v1 required by hop group: %v", ErrForwardTunnelCapability, serverID, err)
 		}
 	}
 	return nil
@@ -849,6 +912,7 @@ type userForwardResponse struct {
 	Network            string                   `json:"network"`
 	EntryHost          string                   `json:"entry_host,omitempty"`
 	EntryPort          int                      `json:"entry_port"`
+	Entries            []forwardEntryResponse   `json:"entries,omitempty"`
 	AllocatedEntryPort int                      `json:"allocated_entry_port,omitempty"`
 	RequestedEntryPort int                      `json:"requested_entry_port"`
 	DesiredState       string                   `json:"desired_state"`
@@ -867,6 +931,17 @@ type userForwardResponse struct {
 	TrafficUsedBytes   int64                    `json:"traffic_used_bytes,omitempty"`
 	CreatedAt          time.Time                `json:"created_at"`
 	Hops               []storage.UserForwardHop `json:"hops,omitempty"`
+}
+
+// forwardEntryResponse is one entry-group member's public address. All
+// members share EntryPort; entry_host/entry_port on the forward mirror the
+// first member for compatibility.
+type forwardEntryResponse struct {
+	ServerID    int64  `json:"server_id"`
+	ServerName  string `json:"server_name,omitempty"`
+	MemberIndex int    `json:"member_index"`
+	EntryHost   string `json:"entry_host,omitempty"`
+	EntryPort   int    `json:"entry_port"`
 }
 
 type forwardDTOLookupCache struct {
@@ -964,27 +1039,43 @@ func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f stora
 		}
 		out.BilledBytes = out.BilledBytes * int64(f.TrafficMultiplierMilliSnapshot) / 1000
 	}
-	if len(f.Hops) > 0 {
-		serverID := f.Hops[0].ServerID
+	for _, hop := range entryGroupHops(f.Hops) {
+		entry := forwardEntryResponse{
+			ServerID: hop.ServerID, ServerName: hop.ServerName,
+			MemberIndex: hop.MemberIndex, EntryPort: hop.ListenPort,
+		}
+		if entry.EntryPort <= 0 {
+			entry.EntryPort = f.AllocatedEntryPort
+		}
 		var server *storage.RemoteServer
 		if cache != nil {
-			if cached, ok := cache.servers[serverID]; ok {
+			if cached, ok := cache.servers[hop.ServerID]; ok {
 				server = cached
-			} else if s, err := h.repo.GetRemoteServer(ctx, serverID); err == nil && s != nil {
-				cache.servers[serverID] = s
+			} else if s, err := h.repo.GetRemoteServer(ctx, hop.ServerID); err == nil && s != nil {
+				cache.servers[hop.ServerID] = s
 				server = s
 			} else {
-				cache.servers[serverID] = nil
+				cache.servers[hop.ServerID] = nil
 			}
-		} else if s, err := h.repo.GetRemoteServer(ctx, serverID); err == nil && s != nil {
+		} else if s, err := h.repo.GetRemoteServer(ctx, hop.ServerID); err == nil && s != nil {
 			server = s
 		}
 		if server != nil {
-			out.EntryHost = serverEntryHost(server)
+			entry.EntryHost = serverEntryHost(server)
+			if entry.ServerName == "" {
+				entry.ServerName = server.Name
+			}
 		}
+		out.Entries = append(out.Entries, entry)
+	}
+	if len(out.Entries) > 0 {
+		out.EntryHost = out.Entries[0].EntryHost
 	}
 	if f.ObservedState != storage.ForwardObservedActive {
 		out.EntryHost = ""
+		for i := range out.Entries {
+			out.Entries[i].EntryHost = ""
+		}
 	}
 	return out
 }
@@ -1749,6 +1840,7 @@ func (h *ForwardingHandler) writeForwardClientConfig(w http.ResponseWriter, r *h
 				"type":        "custom",
 				"entry_host":  entry.EntryHost,
 				"entry_port":  entry.EntryPort,
+				"entries":     entry.Entries,
 				"target_host": f.TargetHost,
 				"target_port": f.TargetPort,
 			},
@@ -1769,12 +1861,48 @@ func (h *ForwardingHandler) writeForwardClientConfig(w http.ResponseWriter, r *h
 		writeForwardingError(w, storage.ErrForwardingForbidden)
 		return
 	}
-	cfg := setClashConfigServerPort(node.ClashConfig, entry.EntryHost, entry.EntryPort)
-	var out any
-	if json.Unmarshal([]byte(cfg), &out) != nil {
-		out = cfg
+	// One client config per entry-group member (same port, different host);
+	// "config" stays the first entry for compatibility. With multiple
+	// entries the node name is suffixed with the entry server name so the
+	// configs stay distinguishable in a client.
+	configs := make([]any, 0, len(entry.Entries))
+	for _, e := range entry.Entries {
+		if e.EntryHost == "" {
+			continue
+		}
+		cfg := setClashConfigServerPort(node.ClashConfig, e.EntryHost, e.EntryPort)
+		if len(entry.Entries) > 1 && e.ServerName != "" {
+			cfg = suffixClashConfigName(cfg, e.ServerName)
+		}
+		var parsed any
+		if json.Unmarshal([]byte(cfg), &parsed) != nil {
+			parsed = cfg
+		}
+		configs = append(configs, parsed)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": out})
+	if len(configs) == 0 {
+		writeForwardingError(w, storage.ErrForwardingForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true, "config": configs[0], "configs": configs, "entries": entry.Entries,
+	})
+}
+
+// suffixClashConfigName appends " · <suffix>" to a clash config's name.
+func suffixClashConfigName(cfgJSON, suffix string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(cfgJSON), &m) != nil {
+		return cfgJSON
+	}
+	if name, ok := m["name"].(string); ok && strings.TrimSpace(name) != "" {
+		m["name"] = name + " · " + suffix
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return cfgJSON
+	}
+	return string(b)
 }
 
 type ForwardProbeSegment struct {
@@ -1790,17 +1918,18 @@ type ForwardProbeSegment struct {
 }
 
 type ForwardProbeResponse struct {
-	Success         bool                  `json:"success"`
-	LatencyMs       float64               `json:"latency_ms"`
-	TunnelLatencyMs float64               `json:"tunnel_latency_ms,omitempty"`
-	TargetLatencyMs float64               `json:"target_latency_ms,omitempty"`
-	Status          string                `json:"status"` // "healthy", "degraded", "error"
-	Message         string                `json:"message,omitempty"`
-	EntryHost       string                `json:"entry_host,omitempty"`
-	EntryPort       int                   `json:"entry_port,omitempty"`
-	ProbeType       string                `json:"probe_type"`
-	Segments        []ForwardProbeSegment `json:"segments,omitempty"`
-	CheckedAt       int64                 `json:"checked_at"`
+	Success         bool                   `json:"success"`
+	LatencyMs       float64                `json:"latency_ms"`
+	TunnelLatencyMs float64                `json:"tunnel_latency_ms,omitempty"`
+	TargetLatencyMs float64                `json:"target_latency_ms,omitempty"`
+	Status          string                 `json:"status"` // "healthy", "degraded", "error"
+	Message         string                 `json:"message,omitempty"`
+	EntryHost       string                 `json:"entry_host,omitempty"`
+	EntryPort       int                    `json:"entry_port,omitempty"`
+	Entries         []forwardEntryResponse `json:"entries,omitempty"`
+	ProbeType       string                 `json:"probe_type"`
+	Segments        []ForwardProbeSegment  `json:"segments,omitempty"`
+	CheckedAt       int64                  `json:"checked_at"`
 }
 
 func (h *ForwardingHandler) probeAgentLatency(ctx context.Context, serverID int64, host string, port int, timeoutMs int) (float64, error) {
@@ -1889,19 +2018,31 @@ func (h *ForwardingHandler) handleForwardProbe(w http.ResponseWriter, r *http.Re
 	ctx := r.Context()
 	var entryHost string
 	var entryPort int
+	var entries []forwardEntryResponse
 
 	if len(f.Hops) == 0 {
 		_ = h.repo.LoadForwardHops(ctx, f)
 	}
 
-	if len(f.Hops) > 0 {
-		if s, err := h.repo.GetRemoteServer(ctx, f.Hops[0].ServerID); err == nil && s != nil {
-			entryHost = serverEntryHost(s)
+	for _, hop := range entryGroupHops(f.Hops) {
+		entry := forwardEntryResponse{
+			ServerID: hop.ServerID, ServerName: hop.ServerName,
+			MemberIndex: hop.MemberIndex, EntryPort: hop.ListenPort,
 		}
-		entryPort = f.Hops[0].ListenPort
+		if s, err := h.repo.GetRemoteServer(ctx, hop.ServerID); err == nil && s != nil {
+			entry.EntryHost = serverEntryHost(s)
+			if entry.ServerName == "" {
+				entry.ServerName = s.Name
+			}
+		}
+		if entry.EntryPort <= 0 {
+			entry.EntryPort = f.AllocatedEntryPort
+		}
+		entries = append(entries, entry)
 	}
-	if entryPort <= 0 {
-		entryPort = f.AllocatedEntryPort
+	if len(entries) > 0 {
+		entryHost = entries[0].EntryHost
+		entryPort = entries[0].EntryPort
 	}
 
 	if strings.TrimSpace(entryHost) == "" || entryPort <= 0 {
@@ -1922,46 +2063,61 @@ func (h *ForwardingHandler) handleForwardProbe(w http.ResponseWriter, r *http.Re
 	hasError := false
 	var firstErrMsg string
 
-	// 1. 入口连通性检测（客户端/控制台 -> 入口监听端口）
-	entryAddr := net.JoinHostPort(entryHost, strconv.Itoa(entryPort))
-	entryStart := time.Now()
-	entryConn, entryErr := net.DialTimeout("tcp", entryAddr, 3*time.Second)
-	entryLatency := float64(time.Since(entryStart).Milliseconds())
-	entryTargetName := "入口节点"
-	if len(f.Hops) > 0 && f.Hops[0].ServerName != "" {
-		entryTargetName = f.Hops[0].ServerName + " (入口)"
-	}
-	entrySeg := ForwardProbeSegment{
-		Type:       "entry",
-		SourceName: "客户端/控制台",
-		TargetName: entryTargetName,
-		TargetHost: entryHost,
-		TargetPort: entryPort,
-		LatencyMs:  entryLatency,
-	}
-	if entryErr != nil {
-		entrySeg.Success = false
-		entrySeg.Status = "error"
-		entrySeg.Error = fmt.Sprintf("入口连接失败: %v", entryErr)
-		hasError = true
-		firstErrMsg = entrySeg.Error
-	} else {
-		_ = entryConn.Close()
-		entrySeg.Success = true
-		if entryLatency > 300 {
-			entrySeg.Status = "degraded"
+	// 1. 入口连通性检测（客户端/控制台 -> 每个入口成员的监听端口）
+	var entryLatency float64
+	for i, entry := range entries {
+		entryStart := time.Now()
+		entryConn, entryErr := net.DialTimeout("tcp", net.JoinHostPort(entry.EntryHost, strconv.Itoa(entry.EntryPort)), 3*time.Second)
+		latency := float64(time.Since(entryStart).Milliseconds())
+		if i == 0 {
+			entryLatency = latency
+		}
+		entryTargetName := "入口节点"
+		if entry.ServerName != "" {
+			entryTargetName = entry.ServerName + " (入口)"
+		}
+		entrySeg := ForwardProbeSegment{
+			Type:       "entry",
+			SourceName: "客户端/控制台",
+			TargetName: entryTargetName,
+			TargetHost: entry.EntryHost,
+			TargetPort: entry.EntryPort,
+			LatencyMs:  latency,
+		}
+		if entryErr != nil {
+			entrySeg.Success = false
+			entrySeg.Status = "error"
+			entrySeg.Error = fmt.Sprintf("入口连接失败: %v", entryErr)
+			if !hasError {
+				hasError = true
+				firstErrMsg = entrySeg.Error
+			}
 		} else {
-			entrySeg.Status = "healthy"
+			_ = entryConn.Close()
+			entrySeg.Success = true
+			if latency > 300 {
+				entrySeg.Status = "degraded"
+			} else {
+				entrySeg.Status = "healthy"
+			}
+		}
+		segments = append(segments, entrySeg)
+	}
+
+	// 2. 隧道多跳逐跳检测（由上游节点 Agent 发起对下一跳节点的隧道探测）。
+	// Hop groups are probed via their first member; members of one group are
+	// parallel, not a chain.
+	representatives := []storage.UserForwardHop{}
+	for _, hop := range f.Hops {
+		if len(representatives) == 0 || representatives[len(representatives)-1].Position != hop.Position {
+			representatives = append(representatives, hop)
 		}
 	}
-	segments = append(segments, entrySeg)
-
-	// 2. 隧道多跳逐跳检测（由上游节点 Agent 发起对下一跳节点的隧道探测）
 	nHops := len(f.Hops)
-	if nHops >= 2 {
-		for i := 0; i < nHops-1; i++ {
-			hopSrc := f.Hops[i]
-			hopDst := f.Hops[i+1]
+	if len(representatives) >= 2 {
+		for i := 0; i < len(representatives)-1; i++ {
+			hopSrc := representatives[i]
+			hopDst := representatives[i+1]
 			nextHost := strings.TrimSpace(hopSrc.NextHost)
 			nextPort := hopSrc.NextPort
 			if nextPort <= 0 {
@@ -2107,6 +2263,7 @@ func (h *ForwardingHandler) handleForwardProbe(w http.ResponseWriter, r *http.Re
 		Message:         msg,
 		EntryHost:       entryHost,
 		EntryPort:       entryPort,
+		Entries:         entries,
 		ProbeType:       "hop_by_hop_agent_probe",
 		Segments:        segments,
 		CheckedAt:       time.Now().Unix(),
@@ -2488,8 +2645,13 @@ func forwardNeedsPortConvergence(f *storage.UserForwardRule) bool {
 	if f == nil || len(f.Hops) == 0 {
 		return false
 	}
-	if f.AllocatedEntryPort <= 0 || f.Hops[0].ListenPort != f.AllocatedEntryPort {
+	if f.AllocatedEntryPort <= 0 {
 		return true
+	}
+	for _, entry := range entryGroupHops(f.Hops) {
+		if entry.ListenPort != f.AllocatedEntryPort {
+			return true
+		}
 	}
 	for i := 0; i < len(f.Hops); i++ {
 		if f.Hops[i].ListenPort <= 0 {
@@ -2731,17 +2893,21 @@ func (h *ForwardingHandler) deleteForwardLocked(ctx context.Context, f *storage.
 		_ = h.repo.MarkUserForwardHop(ctx, updated.Hops[i].ID, storage.ForwardObservedSuspended, true, "")
 	}
 	if h.limiterPusher != nil && len(updated.Hops) > 0 {
-		if force {
-			srv, srvErr := h.repo.GetRemoteServer(leased, updated.Hops[0].ServerID)
-			if srvErr == nil && srv != nil && srv.Status == storage.RemoteServerStatusConnected {
-				limiterCtx, cancelLimiter := context.WithTimeout(leased, 10*time.Second)
-				if pushErr := h.limiterPusher.pushToServerCheckedLeased(limiterCtx, updated.Hops[0].ServerID); pushErr != nil {
-					log.Printf("[Forwarding] force-cleanup skipped entry limiter sync server=%d: %v", updated.Hops[0].ServerID, pushErr)
+		// Every entry-group member carries a limiter snapshot for this
+		// forward; clear it on each entry server, not just the first.
+		for _, hop := range entryGroupHops(updated.Hops) {
+			if force {
+				srv, srvErr := h.repo.GetRemoteServer(leased, hop.ServerID)
+				if srvErr == nil && srv != nil && srv.Status == storage.RemoteServerStatusConnected {
+					limiterCtx, cancelLimiter := context.WithTimeout(leased, 10*time.Second)
+					if pushErr := h.limiterPusher.pushToServerCheckedLeased(limiterCtx, hop.ServerID); pushErr != nil {
+						log.Printf("[Forwarding] force-cleanup skipped entry limiter sync server=%d: %v", hop.ServerID, pushErr)
+					}
+					cancelLimiter()
 				}
-				cancelLimiter()
+			} else if err = h.limiterPusher.pushToServerCheckedLeased(leased, hop.ServerID); err != nil {
+				return fmt.Errorf("clear forwarding speed limiter: %w", err)
 			}
-		} else if err = h.limiterPusher.pushToServerCheckedLeased(leased, updated.Hops[0].ServerID); err != nil {
-			return fmt.Errorf("clear forwarding speed limiter: %w", err)
 		}
 	}
 	return h.repo.FinalizeUserForwardDelete(ctx, updated.ID)
