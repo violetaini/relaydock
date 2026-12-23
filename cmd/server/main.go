@@ -726,6 +726,7 @@ func main() {
 	mux.Handle("/api/admin/tunnel-templates", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplates)))
 	mux.Handle("/api/admin/tunnel-templates/preflight", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplatePreflight)))
 	mux.Handle("/api/admin/tunnel-templates/{id}", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplate)))
+	mux.Handle("/api/admin/tunnel-templates/{id}/delete-impact", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplateDeleteImpact)))
 	mux.Handle("/api/admin/tunnel-templates/{id}/direction", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplateDirection)))
 	mux.Handle("/api/admin/tunnel-templates/{id}/state", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplateState)))
 	mux.Handle("/api/admin/tunnel-templates/{id}/probe", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(forwardingHandler.HandleAdminTunnelTemplateProbe)))

@@ -333,14 +333,59 @@ func (h *ForwardingHandler) HandleAdminTunnelTemplate(w http.ResponseWriter, r *
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "tunnel": item})
 	case http.MethodDelete:
-		if err := h.repo.DeleteTunnelTemplate(r.Context(), id, managedActor(r)); err != nil {
-			writeForwardingError(w, err)
+		impact, err := h.cascadeDeleteTunnelTemplate(r.Context(), id, managedActor(r))
+		if err != nil {
+			writeAdminForwardingError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "impact": impact})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// HandleAdminTunnelTemplateDeleteImpact handles
+// GET /api/admin/tunnel-templates/{id}/delete-impact: what a cascade delete
+// of this template (and its bidirectional partner) would remove.
+func (h *ForwardingHandler) HandleAdminTunnelTemplateDeleteImpact(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	impact, err := h.repo.GetTunnelTemplateDeleteImpact(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		writeForwardingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "impact": impact})
+}
+
+// cascadeDeleteTunnelTemplate deletes every forward riding on the template
+// (and its bidirectional partner) with full node cleanup first, then removes
+// grants, package references and the templates in one storage transaction.
+// If a forward cannot be cleaned up on its nodes, the cascade aborts and
+// the template stays; forwards already deleted remain deleted.
+func (h *ForwardingHandler) cascadeDeleteTunnelTemplate(ctx context.Context, id, actor string) (*storage.TunnelTemplateDeleteImpact, error) {
+	impact, err := h.repo.GetTunnelTemplateDeleteImpact(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range impact.Forwards {
+		rule, err := h.repo.GetUserForward(ctx, ref.PublicID, ref.Username)
+		if errors.Is(err, storage.ErrUserForwardNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := h.deleteForward(ctx, rule, actor); err != nil {
+			return nil, fmt.Errorf("清理转发「%s」失败，已中止删除隧道模板: %w", ref.Name, err)
+		}
+	}
+	if _, err := h.repo.DeleteTunnelTemplateCascade(ctx, id, actor); err != nil {
+		return nil, err
+	}
+	return impact, nil
 }
 
 // HandleAdminTunnelTemplateDirection handles PUT /api/admin/tunnel-templates/{id}/direction.
