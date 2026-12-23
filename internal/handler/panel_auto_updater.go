@@ -2,10 +2,13 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/violetaini/relaydock/internal/logger"
+	"github.com/violetaini/relaydock/internal/productrelease"
 	"github.com/violetaini/relaydock/internal/storage"
+	"github.com/violetaini/relaydock/internal/version"
 )
 
 const (
@@ -94,6 +97,51 @@ func StartPanelAutoUpdater(ctx context.Context, repo *storage.TrafficRepository)
 	}
 }
 
+// updateTargetIsNewer reports whether target is strictly newer than the
+// running control plane. A manually installed release can be ahead of the
+// latest published release (or of a previously scheduled transaction), and
+// the updater must never downgrade or reinstall the same version.
+func updateTargetIsNewer(target string) bool {
+	return compareVersions(version.Version, target)
+}
+
+// clearStaleScheduledProductUpdate terminally clears a pristine scheduled
+// transaction whose target is not newer than the running version, so it is
+// neither executed nor resumed after a manual install moved past it.
+func clearStaleScheduledProductUpdate() {
+	stateDir, err := productUpdateStateDir()
+	if err != nil {
+		return
+	}
+	job, err := loadProductUpdateJob(stateDir)
+	if err != nil {
+		if !productrelease.IsNotExist(err) {
+			logger.Warn("[Panel Auto-Update] 读取已排定更新事务失败", "error", err)
+		}
+		return
+	}
+	if productTransactionTerminal(job.Phase) || job.RollbackReady || job.FilesActivated || job.Activation != nil || job.StateRecorded {
+		return
+	}
+	switch job.Phase {
+	case "scheduled", "staging_web", "downloading":
+	default:
+		return
+	}
+	if updateTargetIsNewer(job.ReleaseID) {
+		return
+	}
+	if err := failProductUpdateJob(&job, errStaleScheduledUpdate(job.ReleaseID)); err != nil {
+		logger.Warn("[Panel Auto-Update] 清除过期排定更新失败", "target", job.ReleaseID, "error", err)
+		return
+	}
+	logger.Info("[Panel Auto-Update] 已清除不高于当前版本的排定更新", "target", job.ReleaseID, "current", version.Version)
+}
+
+func errStaleScheduledUpdate(target string) error {
+	return fmt.Errorf("排定更新目标 %s 不高于当前运行版本 %s，已取消以避免降级", target, version.Version)
+}
+
 func runPanelAutoUpdateOnce(ctx context.Context, repo *storage.TrafficRepository, state *panelAutoUpdaterState) bool {
 	if ctx == nil || ctx.Err() != nil || repo == nil {
 		return false
@@ -106,6 +154,7 @@ func runPanelAutoUpdateOnce(ctx context.Context, repo *storage.TrafficRepository
 	if !environment.CanApply || updateInProgress.Load() {
 		return false
 	}
+	clearStaleScheduledProductUpdate()
 	if _, _, _, txState, _, _ := panelAutoUpdateTxStatusLookup(environment); productTransactionActive(txState) {
 		return false
 	}
@@ -123,6 +172,12 @@ func runPanelAutoUpdateOnce(ctx context.Context, repo *storage.TrafficRepository
 	targetKey := info.TargetRelease
 	if targetKey == "" {
 		targetKey = info.LatestVersion
+	}
+	if !updateTargetIsNewer(targetKey) {
+		logger.Info("[Panel Auto-Update] 跳过不高于当前版本的更新目标", "target", targetKey, "current", version.Version)
+		state.reset()
+		clearStaleScheduledProductUpdate()
+		return false
 	}
 	now := time.Now()
 	if state.isCoolingDown(targetKey, now) {

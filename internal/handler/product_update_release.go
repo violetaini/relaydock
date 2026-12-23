@@ -82,7 +82,10 @@ func populateProductReleaseInfo(info *UpdateInfo, release GitHubRelease) error {
 	info.TargetRelease = manifest.ReleaseID
 	info.APIContract = manifest.Components[productrelease.ComponentWeb].APIContract
 	info.ManagedExternalWeb = strings.TrimSpace(envcompat.Get("WEB_ROOT")) != "" && managedRoot != ""
-	info.HasUpdate = productReleaseNeedsApply(installed, manifest, info)
+	// Component drift against a release older than the running binary (for
+	// example after a manual install ahead of the latest published release)
+	// is not an update: applying it would downgrade the panel.
+	info.HasUpdate = productReleaseNeedsApply(installed, manifest, info) && !compareVersions(manifest.ReleaseID, version.Version)
 	info.productInternalComponents = productInternalComponentStatuses(installed, manifest, info)
 	info.Components = visibleProductComponentStatuses(info.productInternalComponents)
 	if stateWarning != "" {

@@ -225,3 +225,115 @@ func TestStartPanelAutoUpdaterWakesImmediatelyOnTrigger(t *testing.T) {
 		t.Fatal("context cancelled before wake check")
 	}
 }
+
+func TestRunPanelAutoUpdateOnceSkipsStaleTargetAndClearsSchedule(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ARCWAY_INSTALL_LOCK_FILE", filepath.Join(root, "arcway-install.lock"))
+	stateDir := filepath.Join(root, "update")
+	t.Setenv(productUpdateStateDirEnv, stateDir)
+	repo, err := storage.NewTrafficRepository(filepath.Join(root, "panel-auto-update-stale.db"))
+	if err != nil {
+		t.Fatalf("NewTrafficRepository: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	// A previously scheduled transaction for the version already running
+	// (manual install moved past it) must be cleared, not executed.
+	staleRelease := "v" + version.Version
+	manifest := productTestManifest(staleRelease, true, false)
+	job := productUpdateJob{
+		Schema:         productUpdateJobSchema,
+		ID:             strings.Repeat("e", 24),
+		ReleaseID:      staleRelease,
+		Manifest:       manifest,
+		InstalledState: productTestInstalledState(staleRelease, manifest),
+		StateDir:       stateDir,
+		DataDirectory:  filepath.Join(root, "data"),
+		ServiceUnit:    "arcway-test",
+		HealthURL:      "http://127.0.0.1:1/health",
+		HealthToken:    strings.Repeat("f", 64),
+		TargetVersion:  version.Version,
+		Phase:          "scheduled",
+	}
+	if err := writeProductUpdateJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	origEnv := panelAutoUpdateEnvironment
+	origCheck := panelAutoUpdateCheckLatest
+	origProduct := panelAutoUpdateApplyProduct
+	origTx := panelAutoUpdateTxStatusLookup
+	t.Cleanup(func() {
+		panelAutoUpdateEnvironment = origEnv
+		panelAutoUpdateCheckLatest = origCheck
+		panelAutoUpdateApplyProduct = origProduct
+		panelAutoUpdateTxStatusLookup = origTx
+	})
+	panelAutoUpdateEnvironment = func() updateEnvironment {
+		return updateEnvironment{DeploymentMode: updateDeploymentStandalone, UpdateScope: updateScopeFull, CanApply: true}
+	}
+	panelAutoUpdateTxStatusLookup = func(updateEnvironment) (string, string, bool, string, []ProductComponentStatus, string) {
+		return "", "", false, "idle", nil, ""
+	}
+	applies := 0
+	panelAutoUpdateApplyProduct = func(info *UpdateInfo, _ func(string, int, string)) (productUpdateJob, bool, error) {
+		applies++
+		return productUpdateJob{Phase: "scheduled"}, true, nil
+	}
+	// Latest published release is older than / equal to the running binary
+	// but component drift still reports HasUpdate.
+	for _, target := range []string{"0.0.1", version.Version} {
+		panelAutoUpdateCheckLatest = func() (*UpdateInfo, error) {
+			return &UpdateInfo{
+				CurrentVersion: version.Version,
+				LatestVersion:  target,
+				HasUpdate:      true,
+				TargetRelease:  "v" + target,
+				productManifest: &productrelease.Manifest{
+					Schema:    1,
+					ReleaseID: "v" + target,
+					Components: map[string]productrelease.Component{
+						productrelease.ComponentControlPlane: {Version: target, APIContract: version.APIContract, Changed: true},
+						productrelease.ComponentWeb:          {Version: target, APIContract: version.APIContract, Changed: false},
+					},
+				},
+			}, nil
+		}
+		var state panelAutoUpdaterState
+		if applied := runPanelAutoUpdateOnce(context.Background(), repo, &state); applied {
+			t.Fatalf("target %s: expected skip, got applied", target)
+		}
+	}
+	if applies != 0 {
+		t.Fatalf("stale target must never be applied, applies=%d", applies)
+	}
+	cleared, err := loadProductUpdateJob(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Phase != "failed" {
+		t.Fatalf("stale scheduled job phase = %q, want failed (cleared)", cleared.Phase)
+	}
+}
+
+func TestValidateUpdateForApplyRejectsDowngrade(t *testing.T) {
+	legacy := &UpdateInfo{CanApply: true, LatestVersion: "0.0.1", DownloadURL: "https://example.invalid/arcway", expectedSHA256: strings.Repeat("a", 64)}
+	if err := validateUpdateForApply(legacy); err == nil {
+		t.Fatal("legacy downgrade must be rejected")
+	}
+	product := &UpdateInfo{
+		CanApply:      true,
+		TargetRelease: "v0.0.1",
+		productManifest: &productrelease.Manifest{
+			Schema:    1,
+			ReleaseID: "v0.0.1",
+			Components: map[string]productrelease.Component{
+				productrelease.ComponentControlPlane: {Version: "0.0.1", APIContract: version.APIContract, Changed: true},
+				productrelease.ComponentWeb:          {Version: "v0.0.1", APIContract: version.APIContract, Changed: true},
+			},
+		},
+	}
+	if err := validateUpdateForApply(product); err == nil {
+		t.Fatal("product downgrade must be rejected")
+	}
+}

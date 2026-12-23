@@ -184,6 +184,9 @@ func validateProductUpdateForApply(info *UpdateInfo) error {
 	if err := validateProductReleaseCompatibility(*info.productManifest); err != nil {
 		return err
 	}
+	if compareVersions(info.productManifest.ReleaseID, version.Version) {
+		return fmt.Errorf("目标版本 %s 低于当前运行版本 %s，拒绝降级更新", info.productManifest.ReleaseID, version.Version)
+	}
 	return nil
 }
 

@@ -477,6 +477,12 @@ func ResumeProductUpdateOnStartup() (wait bool, resultErr error) {
 	if productTransactionTerminal(job.Phase) {
 		return false, nil
 	}
+	if !job.RollbackReady && !job.FilesActivated && job.Activation == nil && !job.StateRecorded && !updateTargetIsNewer(job.ReleaseID) {
+		// A manual install already moved past this scheduled target; do not
+		// resume it and downgrade the panel.
+		_ = failProductUpdateJob(&job, errStaleScheduledUpdate(job.ReleaseID))
+		return false, nil
+	}
 	if len(job.Files) == 0 {
 		if job.Web == nil {
 			return false, markProductRecoveryRequired(&job, errors.New("frontend-only transaction has no frontend preparation"))
@@ -564,6 +570,12 @@ func RunProductUpdateHelper(jobPath string) (resultErr error) {
 		return errors.New("product update job path does not match its state directory")
 	}
 	if productTransactionTerminal(job.Phase) || strings.EqualFold(strings.TrimSpace(job.Phase), "recovery_required") {
+		return nil
+	}
+	if job.Phase == "scheduled" && !updateTargetIsNewer(job.ReleaseID) {
+		// The running binary is already at or past this target (manual
+		// install); executing the stale schedule would downgrade it.
+		_ = failProductUpdateJob(&job, errStaleScheduledUpdate(job.ReleaseID))
 		return nil
 	}
 	// The HTTP handler only owns the lock while it stages verified inputs. The

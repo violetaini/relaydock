@@ -292,6 +292,9 @@ func validateUpdateForApply(info *UpdateInfo) error {
 	if info.productManifest != nil {
 		return validateProductUpdateForApply(info)
 	}
+	if compareVersions(info.LatestVersion, version.Version) {
+		return fmt.Errorf("目标版本 %s 低于当前运行版本 %s，拒绝降级更新", info.LatestVersion, version.Version)
+	}
 	if info.DownloadURL == "" {
 		return errors.New("未找到适合当前系统的下载链接")
 	}
