@@ -33,6 +33,7 @@ const (
 	monitoringArchiveV140 = "ddf37557909432645ad091ab4afb8886b43c15bd870bfeb3d5cad327a3f3f87a"
 	monitoringArchiveV141 = "d5cbda8d9eb6a03f175edb54cdf0d6992eb3d4654829aa5aaf1567f291fb527c"
 	monitoringArchiveV142 = "388dc00cd5ebb04764553d961bd450fa0feb66089b37d645279899dfa0c1bfe8"
+	monitoringArchiveV143 = "50511ec1aab93a1ec01c48f9e7aeb9bb86442607c4a2539d6e097a32012b5d13"
 	streamingArchiveV100  = "cd67a12df4f427bfea51f6ce3a8708f491a9c98f14b2975703c9e3145faa7efe"
 	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
@@ -125,6 +126,8 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return monitoringArchiveV141
 			case "1.4.2":
 				return monitoringArchiveV142
+			case "1.4.3":
+				return monitoringArchiveV143
 			}
 		}
 		if id == storage.StreamingPluginID && version == "1.0.0" {
