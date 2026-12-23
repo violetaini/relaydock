@@ -88,10 +88,17 @@ func (r *TrafficRepository) UpdateRemoteServer(ctx context.Context, id int64, na
 	return nil
 }
 
-// UpdateRemoteServerTrafficDisplayLimit updates the server's displayed allowance.
 // Package quotas and server grants are stored independently.
-func (r *TrafficRepository) UpdateRemoteServerTrafficDisplayLimit(ctx context.Context, id, limit int64) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, limit, id)
+// UpdateRemoteServerTrafficDisplayLimit updates the display allowance and,
+// when statsMode is non-empty, the traffic billing mode
+// (both=upload+download, upload=outbound only, download=inbound only,
+// max=larger direction) in the same statement.
+func (r *TrafficRepository) UpdateRemoteServerTrafficDisplayLimit(ctx context.Context, id, limit int64, statsMode string) error {
+	statsMode = strings.TrimSpace(statsMode)
+	if statsMode != "" && statsMode != "both" && statsMode != "upload" && statsMode != "download" && statsMode != "max" {
+		return fmt.Errorf("invalid traffic stats mode %q", statsMode)
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE remote_servers SET traffic_limit = ?, traffic_stats_mode = COALESCE(NULLIF(?, ''), traffic_stats_mode), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, limit, statsMode, id)
 	if err != nil {
 		return fmt.Errorf("update server traffic display limit: %w", err)
 	}

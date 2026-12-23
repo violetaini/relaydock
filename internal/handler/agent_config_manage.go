@@ -2292,12 +2292,16 @@ func (h *XrayServerHandler) ReorderRemoteServers(w stdhttp.ResponseWriter, r *st
 
 func (h *XrayServerHandler) updateRemoteServerTrafficDisplay(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	var req struct {
-		ID           int64  `json:"id"`
-		TrafficLimit *int64 `json:"traffic_limit"`
+		ID               int64  `json:"id"`
+		TrafficLimit     *int64 `json:"traffic_limit"`
+		TrafficStatsMode string `json:"traffic_stats_mode,omitempty"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || req.ID <= 0 || req.TrafficLimit == nil || *req.TrafficLimit < 0 {
+	decodeErr := decoder.Decode(&req)
+	req.TrafficStatsMode = strings.TrimSpace(req.TrafficStatsMode)
+	if decodeErr != nil || req.ID <= 0 || req.TrafficLimit == nil || *req.TrafficLimit < 0 ||
+		(req.TrafficStatsMode != "" && req.TrafficStatsMode != "both" && req.TrafficStatsMode != "upload" && req.TrafficStatsMode != "download" && req.TrafficStatsMode != "max") {
 		childWriteError(w, stdhttp.StatusBadRequest, "请提供服务器 ID 和大于或等于 0 的流量展示额度")
 		return
 	}
@@ -2322,7 +2326,7 @@ func (h *XrayServerHandler) updateRemoteServerTrafficDisplay(w stdhttp.ResponseW
 		return
 	}
 
-	if err := h.repo.UpdateRemoteServerTrafficDisplayLimit(ctx, req.ID, *req.TrafficLimit); err != nil {
+	if err := h.repo.UpdateRemoteServerTrafficDisplayLimit(ctx, req.ID, *req.TrafficLimit, req.TrafficStatsMode); err != nil {
 		if errors.Is(err, storage.ErrRemoteServerNotFound) {
 			childWriteError(w, stdhttp.StatusNotFound, "服务器不存在")
 		} else {

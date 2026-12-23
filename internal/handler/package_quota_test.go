@@ -117,14 +117,21 @@ func TestEvaluatePackageQuotaStateThreeTiersAndPartialTiers(t *testing.T) {
 	}
 
 	updateDisplay := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPatch, "/api/admin/remote-servers/update", strings.NewReader(fmt.Sprintf(`{"id":%d,"traffic_limit":1}`, server.ID)))
+	request := httptest.NewRequest(http.MethodPatch, "/api/admin/remote-servers/update", strings.NewReader(fmt.Sprintf(`{"id":%d,"traffic_limit":1,"traffic_stats_mode":"max"}`, server.ID)))
 	NewXrayServerHandler(repo, nil, nil).UpdateRemoteServer(updateDisplay, request)
 	if updateDisplay.Code != http.StatusOK {
 		t.Fatalf("update server display allowance: status %d, body %s", updateDisplay.Code, updateDisplay.Body)
 	}
 	storedServer, err := repo.GetRemoteServer(ctx, server.ID)
-	if err != nil || storedServer.TrafficLimit != 1 || storedServer.TrafficResetDay != 7 || storedServer.TrafficUsedOffset != 42 {
+	if err != nil || storedServer.TrafficLimit != 1 || storedServer.TrafficStatsMode != "max" || storedServer.TrafficResetDay != 7 || storedServer.TrafficUsedOffset != 42 {
 		t.Fatalf("only display allowance should change: server=%+v err=%v", storedServer, err)
+	}
+
+	badMode := httptest.NewRecorder()
+	badRequest := httptest.NewRequest(http.MethodPatch, "/api/admin/remote-servers/update", strings.NewReader(fmt.Sprintf(`{"id":%d,"traffic_limit":1,"traffic_stats_mode":"bogus"}`, server.ID)))
+	NewXrayServerHandler(repo, nil, nil).UpdateRemoteServer(badMode, badRequest)
+	if badMode.Code != http.StatusBadRequest {
+		t.Fatalf("invalid traffic stats mode: status %d, body %s", badMode.Code, badMode.Body)
 	}
 
 	serverGrants, err := repo.ListUserServerGrants(ctx, "alice")
