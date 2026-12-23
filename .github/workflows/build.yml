@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_SOURCE_SHA: 5ba13c287d77605617ec08ee79202e5852592750 # relaydock-agent v0.4.47
+  AGENT_SOURCE_SHA: e1bb1b4d50be9843b25bdb23e3a7dd5478a5845d # Agent v0.4.48
 
 jobs:
   verify:
