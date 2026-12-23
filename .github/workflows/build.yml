@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_SOURCE_SHA: 37dc22bb760ce1ba1635d0d0e40b00088f243b3f
+  AGENT_SOURCE_SHA: 5ba13c287d77605617ec08ee79202e5852592750 # relaydock-agent v0.4.47
 
 jobs:
   verify:
@@ -256,6 +256,18 @@ jobs:
         run: |
           git -C agent-src checkout --detach "$AGENT_SOURCE_SHA"
           test "$(git -C agent-src rev-parse HEAD)" = "$AGENT_SOURCE_SHA"
+
+      - name: Verify pinned Agent is latest release
+        if: matrix.goarch == 'amd64'
+        run: |
+          latest_tag=$(git -C agent-src tag --list 'v*' --sort=-v:refname | head -n 1)
+          test -n "$latest_tag"
+          latest_sha=$(git -C agent-src rev-list -n 1 "$latest_tag")
+          if [ "$AGENT_SOURCE_SHA" != "$latest_sha" ]; then
+            echo "::error::AGENT_SOURCE_SHA ($AGENT_SOURCE_SHA) is not the latest relaydock-agent release $latest_tag ($latest_sha); update the pin in .github/workflows/build.yml before releasing"
+            exit 1
+          fi
+          echo "Pinned Agent matches latest release $latest_tag"
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7

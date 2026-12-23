@@ -74,3 +74,25 @@ func TestRemoteServerAutoUpdateAgentDefaultAndToggle(t *testing.T) {
 		t.Fatalf("expected reloadedDefault.AutoUpdateAgent to be false after toggle")
 	}
 }
+
+func TestNotifyAgentFirstConnectedCoalesces(t *testing.T) {
+	// 清掉可能残留的唤醒,保证测试独立。
+	select {
+	case <-agentAutoUpdateWake:
+	default:
+	}
+
+	NotifyAgentFirstConnected()
+	NotifyAgentFirstConnected() // 重复通知应合并,不阻塞
+
+	select {
+	case <-agentAutoUpdateWake:
+	default:
+		t.Fatal("expected a pending auto-update wake")
+	}
+	select {
+	case <-agentAutoUpdateWake:
+		t.Fatal("duplicate notifications should coalesce into one wake")
+	default:
+	}
+}

@@ -1318,6 +1318,12 @@ func (h *RemoteWSHandler) handleAuth(conn *websocket.Conn, preAuthConn *RemoteWS
 		h.scheduleFirstConnectAutoDeploy(server, 5*time.Second)
 	}
 
+	// 新节点首次连接(pending → connected):立即唤醒 Agent 自动更新检查,
+	// 新装包若落后最新版不用等下一轮周期检查。重连不触发,避免升级失败时反复重试。
+	if server.Status == storage.RemoteServerStatusPending {
+		NotifyAgentFirstConnected()
+	}
+
 	return wsConn, true
 }
 

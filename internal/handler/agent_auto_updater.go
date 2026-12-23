@@ -13,6 +13,20 @@ import (
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
+// agentAutoUpdateWake 唤醒自动更新检查(带缓冲、合并重复通知)。
+// 新节点首次连接时由 WS auth 路径触发,避免新装的旧版 Agent 要等
+// 下一轮 15 分钟周期检查才升级。
+var agentAutoUpdateWake = make(chan struct{}, 1)
+
+// NotifyAgentFirstConnected 请求尽快执行一轮 Agent 自动更新检查。
+// 非阻塞:已有待处理唤醒时直接合并。
+func NotifyAgentFirstConnected() {
+	select {
+	case agentAutoUpdateWake <- struct{}{}:
+	default:
+	}
+}
+
 // StartAgentAutoUpdater 启动 Agent 后台自动平滑升级检查任务。
 // 对标记了 auto_update_agent=true 的已连接服务器，周期性检查 GitHub Release，
 // 当检测到新版本时在后台自动执行升级。
@@ -74,6 +88,8 @@ func StartAgentAutoUpdater(ctx context.Context, vh *AgentVersionHandler, rm *Rem
 		return
 	case <-initialTimer.C:
 		runCheck()
+	case <-agentAutoUpdateWake:
+		runCheck()
 	}
 
 	ticker := time.NewTicker(15 * time.Minute)
@@ -84,6 +100,8 @@ func StartAgentAutoUpdater(ctx context.Context, vh *AgentVersionHandler, rm *Rem
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			runCheck()
+		case <-agentAutoUpdateWake:
 			runCheck()
 		}
 	}
