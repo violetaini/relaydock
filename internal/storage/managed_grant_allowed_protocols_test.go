@@ -109,12 +109,12 @@ func TestManagedActivationProtocolWhitelistIsTransactional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restrict grant to trojan: %v", err)
 	}
-	catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", now)
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", now)
 	if err != nil {
-		t.Fatalf("list restricted catalog: %v", err)
+		t.Fatalf("list restricted access entries: %v", err)
 	}
-	if len(catalog) != 1 || catalog[0].CanCreate || catalog[0].DenyReason != "protocol_not_allowed" {
-		t.Fatalf("restricted catalog=%+v", catalog)
+	if len(entries) != 0 {
+		t.Fatalf("unselected restricted offer leaked as access entry: %+v", entries)
 	}
 	if _, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now); !errors.Is(err, ErrManagedProtocolNotAllowed) {
 		t.Fatalf("ActivateUserNodeSelection error = %v, want %v", err, ErrManagedProtocolNotAllowed)
@@ -334,22 +334,22 @@ func TestManagedCredentialProtocolSnapshotRejectsAllowedProtocolDrift(t *testing
 	}
 }
 
-func TestManagedCatalogRejectsShadowsocksCipherThatDriftedUnsafe(t *testing.T) {
+func TestManagedActivationRejectsShadowsocksCipherThatDriftedUnsafe(t *testing.T) {
 	repo, _ := newManagedNodesTestRepository(t)
-	ctx, server, node, _ := seedManagedNodesTest(t, repo)
+	ctx, server, node, offer := seedManagedNodesTest(t, repo)
 	now := time.Date(2026, 7, 26, 8, 30, 0, 0, time.UTC)
 	createManagedGrantForTest(t, repo, ctx, server.ID, now)
 	node.Protocol = "shadowsocks"
 	node.ClashConfig = `{"name":"unsupported-ss","type":"ss","cipher":"chacha20-ietf-poly1305"}`
 	if _, err := repo.UpdateNode(ctx, node); err != nil {
-		t.Fatalf("drift catalog node to classic Shadowsocks: %v", err)
+		t.Fatalf("drift node to classic Shadowsocks: %v", err)
 	}
-	catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", now)
-	if err != nil {
-		t.Fatalf("list drifted managed catalog: %v", err)
+	if _, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now); err == nil {
+		t.Fatal("unsafe drifted Shadowsocks protocol remained activatable")
 	}
-	if len(catalog) != 1 || catalog[0].CanCreate || catalog[0].DenyReason != "protocol_not_allowed" {
-		t.Fatalf("unsafe protocol remained creatable in catalog=%+v", catalog)
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", now)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("rejected activation left access entries=%+v err=%v", entries, err)
 	}
 }
 

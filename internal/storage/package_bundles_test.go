@@ -173,12 +173,9 @@ func TestPackageServerGrantProtocolPolicyMaterializesAndRejectsSelection(t *test
 		!reflect.DeepEqual(grant.AllowedProtocolProfiles, []string{"vless-wss"}) {
 		t.Fatalf("materialized protocol policy lost: %+v", grant)
 	}
-	catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", start.Add(time.Minute))
-	if err != nil || len(catalog) != 1 {
-		t.Fatalf("catalog=%+v err=%v", catalog, err)
-	}
-	if catalog[0].CanCreate || catalog[0].DenyReason != "protocol_not_allowed" || catalog[0].ProtocolProfile != "vless-ws" {
-		t.Fatalf("disallowed profile escaped package policy: %+v", catalog[0])
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", start.Add(time.Minute))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unselected offer leaked as access entry: %+v err=%v", entries, err)
 	}
 	if _, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", start.Add(time.Minute)); !errors.Is(err, ErrManagedProtocolNotAllowed) {
 		t.Fatalf("activation error=%v, want %v", err, ErrManagedProtocolNotAllowed)

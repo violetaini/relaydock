@@ -45,23 +45,11 @@ func NewManagedNodesHandler(repo *storage.TrafficRepository, remoteManage *Remot
 	}
 }
 
-type managedOfferResponse struct {
-	storage.SelfServiceNodeOffer
-	NodeName        string `json:"node_name"`
-	Protocol        string `json:"protocol"`
-	ProtocolProfile string `json:"protocol_profile"`
-	ServerName      string `json:"server_name"`
-	ServerStatus    string `json:"server_status"`
-	AgentReady      bool   `json:"agent_ready"`
-	AgentError      string `json:"agent_error,omitempty"`
-}
-
 type managedGrantResponse struct {
 	storage.UserServerGrant
 	ServerName        string `json:"server_name"`
 	ServerStatus      string `json:"server_status"`
 	State             string `json:"state"`
-	OfferCount        int    `json:"offer_count"`
 	ActiveNodeCount   int    `json:"active_node_count"`
 	UsedUplinkBytes   int64  `json:"used_uplink_bytes"`
 	UsedDownlinkBytes int64  `json:"used_downlink_bytes"`
@@ -87,28 +75,6 @@ type managedSelectionResponse struct {
 	ConnectionLimitOverride  *int     `json:"connection_limit_override,omitempty"`
 	BillingModeOverride      *string  `json:"billing_mode_override,omitempty"`
 	LastError                string   `json:"last_error,omitempty"`
-}
-
-type managedCatalogResponse struct {
-	OfferID           int64      `json:"offer_id"`
-	NodeID            int64      `json:"node_id"`
-	NodeName          string     `json:"node_name"`
-	ServerID          int64      `json:"server_id"`
-	ServerName        string     `json:"server_name"`
-	ServerStatus      string     `json:"server_status"`
-	Protocol          string     `json:"protocol"`
-	ProtocolProfile   string     `json:"protocol_profile"`
-	GrantID           int64      `json:"grant_id"`
-	GrantState        string     `json:"grant_state"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	CanCreate         bool       `json:"can_create"`
-	DisabledReason    string     `json:"disabled_reason,omitempty"`
-	Selected          bool       `json:"selected"`
-	SelectionID       int64      `json:"selection_id,omitempty"`
-	SpeedLimitMbps    float64    `json:"speed_limit_mbps"`
-	ConnectionLimit   int        `json:"connection_limit"`
-	TrafficLimitBytes int64      `json:"traffic_limit_bytes"`
-	BillingMode       string     `json:"billing_mode"`
 }
 
 func managedGrantState(grant storage.UserServerGrant, userActive bool, billedBytes int64, now time.Time) string {
@@ -249,30 +215,17 @@ func writeManagedError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, map[string]interface{}{"success": false, "error": message})
 }
 
-func (h *ManagedNodesHandler) findServerForNode(ctx context.Context, node storage.Node) (*storage.RemoteServer, error) {
-	servers, err := h.repo.ListRemoteServers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range servers {
-		if servers[i].Name == node.OriginalServer {
-			return &servers[i], nil
-		}
-	}
-	return nil, storage.ErrManagedServerMismatch
-}
-
 func validateSelfServiceNodeProtocol(node storage.Node) error {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(node.InboundTag)), "anydoor-") {
-		return fmt.Errorf("%w: Tunnel 任意门节点不能发布到用户自助目录", storage.ErrManagedInvalidArgument)
+		return fmt.Errorf("%w: Tunnel 任意门节点不支持托管用户凭据", storage.ErrManagedInvalidArgument)
 	}
 	if storage.SelfServiceNodeProtocolEligible(node.Protocol, node.ClashConfig) {
 		return nil
 	}
 	if canonicalManagedProtocol(node.Protocol) == "shadowsocks" {
-		return fmt.Errorf("%w: Shadowsocks 自助发布仅支持多用户 AES-128/256-GCM 或 2022 BLAKE3 AES-128/256-GCM", storage.ErrManagedInvalidArgument)
+		return fmt.Errorf("%w: Shadowsocks 托管节点仅支持多用户 AES-128/256-GCM 或 2022 BLAKE3 AES-128/256-GCM", storage.ErrManagedInvalidArgument)
 	}
-	return fmt.Errorf("%w: 协议不支持独立的用户凭据，不能发布到用户自助目录", storage.ErrManagedInvalidArgument)
+	return fmt.Errorf("%w: 协议不支持独立的用户凭据", storage.ErrManagedInvalidArgument)
 }
 
 type managedSelectionOfferPolicy struct {
@@ -1060,196 +1013,6 @@ func decodeManagedJSON(r *http.Request, target interface{}) error {
 	return nil
 }
 
-type managedOfferLookupCache struct {
-	nodes       map[int64]*storage.Node
-	servers     map[int64]*storage.RemoteServer
-	capChecked  map[int64]error
-}
-
-func (h *ManagedNodesHandler) offerResponseWithCache(ctx context.Context, offer storage.SelfServiceNodeOffer, cache *managedOfferLookupCache) managedOfferResponse {
-	response := managedOfferResponse{SelfServiceNodeOffer: offer}
-	var node *storage.Node
-	if cache != nil {
-		if cached, ok := cache.nodes[offer.NodeID]; ok {
-			node = cached
-		} else if loaded, err := h.repo.GetNodeByID(ctx, offer.NodeID); err == nil {
-			n := loaded
-			cache.nodes[offer.NodeID] = &n
-			node = &n
-		} else {
-			cache.nodes[offer.NodeID] = nil
-		}
-	} else if loaded, err := h.repo.GetNodeByID(ctx, offer.NodeID); err == nil {
-		n := loaded
-		node = &n
-	}
-	if node != nil {
-		response.NodeName = node.NodeName
-		response.Protocol = node.Protocol
-		response.ProtocolProfile, _ = storage.SelfServiceNodeProtocolProfile(node.Protocol, node.ClashConfig)
-	}
-	var server *storage.RemoteServer
-	if cache != nil {
-		if cached, ok := cache.servers[offer.ServerID]; ok {
-			server = cached
-		} else if loaded, err := h.repo.GetRemoteServer(ctx, offer.ServerID); err == nil && loaded != nil {
-			cache.servers[offer.ServerID] = loaded
-			server = loaded
-		} else {
-			cache.servers[offer.ServerID] = nil
-		}
-	} else if loaded, err := h.repo.GetRemoteServer(ctx, offer.ServerID); err == nil && loaded != nil {
-		server = loaded
-	}
-	if server != nil {
-		response.ServerName = server.Name
-		response.ServerStatus = server.Status
-	}
-	var capErr error
-	if cache != nil {
-		if cachedErr, ok := cache.capChecked[offer.ServerID]; ok {
-			capErr = cachedErr
-		} else {
-			capErr = h.requireManagedAgentCapabilities(ctx, offer.ServerID)
-			cache.capChecked[offer.ServerID] = capErr
-		}
-	} else {
-		capErr = h.requireManagedAgentCapabilities(ctx, offer.ServerID)
-	}
-	if capErr != nil {
-		response.AgentError = capErr.Error()
-	} else {
-		response.AgentReady = true
-	}
-	return response
-}
-
-func (h *ManagedNodesHandler) offerResponse(ctx context.Context, offer storage.SelfServiceNodeOffer) managedOfferResponse {
-	return h.offerResponseWithCache(ctx, offer, nil)
-}
-
-func (h *ManagedNodesHandler) HandleOffers(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		offers, err := h.repo.ListSelfServiceNodeOffers(r.Context(), true)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		cache := &managedOfferLookupCache{
-			nodes:      make(map[int64]*storage.Node, len(offers)),
-			servers:    make(map[int64]*storage.RemoteServer),
-			capChecked: make(map[int64]error),
-		}
-		items := make([]managedOfferResponse, 0, len(offers))
-		for _, offer := range offers {
-			items = append(items, h.offerResponseWithCache(r.Context(), offer, cache))
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "offers": items})
-	case http.MethodPost:
-		var request struct {
-			NodeID    int64 `json:"node_id"`
-			Enabled   *bool `json:"enabled"`
-			SortOrder int   `json:"sort_order"`
-		}
-		if err := decodeManagedJSON(r, &request); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		node, err := h.repo.GetNodeByID(r.Context(), request.NodeID)
-		if err != nil {
-			writeManagedError(w, storage.ErrManagedInvalidArgument)
-			return
-		}
-		if err := validateSelfServiceNodeProtocol(node); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		server, err := h.findServerForNode(r.Context(), node)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		if err := h.requireManagedAgentCapabilities(r.Context(), server.ID); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		offer, err := h.repo.CreateSelfServiceNodeOffer(r.Context(), request.NodeID, server.ID, managedActor(r))
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		enabled := true
-		if request.Enabled != nil {
-			enabled = *request.Enabled
-		}
-		if !enabled || request.SortOrder != 0 {
-			offer, err = h.repo.UpdateSelfServiceNodeOffer(r.Context(), offer.ID, enabled, request.SortOrder)
-			if err != nil {
-				writeManagedError(w, err)
-				return
-			}
-		}
-		writeJSON(w, http.StatusCreated, map[string]interface{}{"success": true, "offer": h.offerResponse(r.Context(), *offer)})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
-	}
-}
-
-func (h *ManagedNodesHandler) HandleOffer(w http.ResponseWriter, r *http.Request) {
-	id, err := managedRequestID(r, "id")
-	if err != nil {
-		writeManagedError(w, err)
-		return
-	}
-	switch r.Method {
-	case http.MethodPut:
-		var request struct {
-			Enabled   bool `json:"enabled"`
-			SortOrder int  `json:"sort_order"`
-		}
-		if err := decodeManagedJSON(r, &request); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		if request.Enabled {
-			existing, getErr := h.repo.GetSelfServiceNodeOffer(r.Context(), id)
-			if getErr != nil {
-				writeManagedError(w, getErr)
-				return
-			}
-			node, nodeErr := h.repo.GetNodeByID(r.Context(), existing.NodeID)
-			if nodeErr != nil {
-				writeManagedError(w, nodeErr)
-				return
-			}
-			if protocolErr := validateSelfServiceNodeProtocol(node); protocolErr != nil {
-				writeManagedError(w, protocolErr)
-				return
-			}
-			if capabilityErr := h.requireManagedAgentCapabilities(r.Context(), existing.ServerID); capabilityErr != nil {
-				writeManagedError(w, capabilityErr)
-				return
-			}
-		}
-		offer, err := h.repo.UpdateSelfServiceNodeOffer(r.Context(), id, request.Enabled, request.SortOrder)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		go h.reconcileAll(context.Background())
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "offer": h.offerResponse(r.Context(), *offer)})
-	case http.MethodDelete:
-		if err := h.repo.DeleteSelfServiceNodeOffer(r.Context(), id); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
-	}
-}
-
 type managedGrantRequest struct {
 	ServerID                int64      `json:"server_id"`
 	Enabled                 bool       `json:"enabled"`
@@ -1325,17 +1088,10 @@ func (h *ManagedNodesHandler) grantResponses(ctx context.Context, username strin
 	if err != nil {
 		return nil, err
 	}
-	offers, _ := h.repo.ListSelfServiceNodeOffers(ctx, true)
 	selections, _ := h.repo.ListUserNodeSelections(ctx, username, false)
 	sources, _ := h.repo.ListUserInboundAccessSources(ctx, username, 0)
 	servers, _ := h.repo.ListRemoteServers(ctx)
 
-	offerCounts := make(map[int64]int)
-	for _, offer := range offers {
-		if offer.Enabled {
-			offerCounts[offer.ServerID]++
-		}
-	}
 	activeCounts := make(map[int64]int)
 	for _, selection := range selections {
 		if selection.DesiredEnabled {
@@ -1370,7 +1126,6 @@ func (h *ManagedNodesHandler) grantResponses(ctx context.Context, username strin
 			ServerName:        server.Name,
 			ServerStatus:      server.Status,
 			State:             managedGrantState(grant, user.IsActive, billed, now),
-			OfferCount:        offerCounts[grant.ServerID],
 			ActiveNodeCount:   activeCounts[grant.ID],
 			UsedUplinkBytes:   uplink,
 			UsedDownlinkBytes: downlink,
@@ -1767,60 +1522,6 @@ func (h *ManagedNodesHandler) HandleAdminManagedNodeRetry(w http.ResponseWriter,
 	writeJSON(w, status, map[string]interface{}{"success": true, "pending": status == http.StatusAccepted})
 }
 
-func (h *ManagedNodesHandler) catalogResponses(ctx context.Context, username string) ([]managedCatalogResponse, error) {
-	entries, err := h.repo.ListManagedNodeCatalog(ctx, username, time.Now().UTC())
-	if err != nil {
-		return nil, err
-	}
-	recycledIDs, _, _ := h.repo.ListRecycledRemoteServerSets(ctx)
-	responses := make([]managedCatalogResponse, 0, len(entries))
-	for _, entry := range entries {
-		if recycledIDs[entry.Offer.ServerID] {
-			continue
-		}
-		server, _ := h.repo.GetRemoteServer(ctx, entry.Offer.ServerID)
-		selected := entry.Selection != nil && entry.Selection.DesiredEnabled
-		selectionID := int64(0)
-		if entry.Selection != nil {
-			selectionID = entry.Selection.ID
-		}
-		response := managedCatalogResponse{
-			OfferID:           entry.Offer.ID,
-			NodeID:            entry.Offer.NodeID,
-			NodeName:          entry.NodeName,
-			ServerID:          entry.Offer.ServerID,
-			ServerName:        entry.ServerName,
-			Protocol:          entry.Protocol,
-			ProtocolProfile:   entry.ProtocolProfile,
-			GrantID:           entry.Grant.ID,
-			GrantState:        entry.GrantStatus,
-			ExpiresAt:         entry.Grant.ExpiresAt,
-			CanCreate:         entry.CanCreate,
-			DisabledReason:    entry.DenyReason,
-			Selected:          selected,
-			SelectionID:       selectionID,
-			SpeedLimitMbps:    entry.Grant.SpeedLimitMbps,
-			ConnectionLimit:   entry.Grant.ConnectionLimit,
-			TrafficLimitBytes: entry.Grant.TrafficLimitBytes,
-			BillingMode:       entry.Grant.BillingMode,
-		}
-		if server != nil {
-			response.ServerStatus = server.Status
-			if response.ServerName == "" {
-				response.ServerName = server.Name
-			}
-		}
-		if node, nodeErr := h.repo.GetNodeByID(ctx, entry.Offer.NodeID); nodeErr == nil {
-			if protocolErr := validateSelfServiceNodeProtocol(node); protocolErr != nil {
-				response.CanCreate = false
-				response.DisabledReason = protocolErr.Error()
-			}
-		}
-		responses = append(responses, response)
-	}
-	return responses, nil
-}
-
 func (h *ManagedNodesHandler) requireActiveManagedUser(w http.ResponseWriter, r *http.Request) (string, bool) {
 	username := strings.TrimSpace(auth.UsernameFromContext(r.Context()))
 	if username == "" {
@@ -1844,69 +1545,23 @@ func (h *ManagedNodesHandler) HandleUserManagedNodes(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		catalog, err := h.catalogResponses(r.Context(), username)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		selected, err := h.selectionResponses(r.Context(), username)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		grants, err := h.grantResponses(r.Context(), username)
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"success": true, "grants": grants, "selected": selected, "catalog": catalog,
-		})
-	case http.MethodPost:
-		var request struct {
-			OfferID int64 `json:"offer_id"`
-		}
-		if err := decodeManagedJSON(r, &request); err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		offer, offerErr := h.repo.GetSelfServiceNodeOffer(r.Context(), request.OfferID)
-		if offerErr != nil {
-			writeManagedError(w, offerErr)
-			return
-		}
-		node, nodeErr := h.repo.GetNodeByID(r.Context(), offer.NodeID)
-		if nodeErr != nil {
-			writeManagedError(w, nodeErr)
-			return
-		}
-		if protocolErr := validateSelfServiceNodeProtocol(node); protocolErr != nil {
-			writeManagedError(w, protocolErr)
-			return
-		}
-		result, err := h.repo.ActivateUserNodeSelection(r.Context(), username, request.OfferID, username, time.Now().UTC())
-		if err != nil {
-			writeManagedError(w, err)
-			return
-		}
-		status := http.StatusCreated
-		pending := false
-		pendingError := ""
-		if err := h.reconcileSource(r.Context(), result.Source); err != nil {
-			log.Printf("[ManagedNodes] user provision selection=%d failed: %v", result.Selection.ID, err)
-			status = http.StatusAccepted
-			pending = true
-			pendingError = err.Error()
-		}
-		writeJSON(w, status, map[string]interface{}{
-			"success": true, "selection": result.Selection, "created": result.Created,
-			"pending": pending, "pending_error": pendingError,
-		})
-	default:
+	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
 	}
+	selected, err := h.selectionResponses(r.Context(), username)
+	if err != nil {
+		writeManagedError(w, err)
+		return
+	}
+	grants, err := h.grantResponses(r.Context(), username)
+	if err != nil {
+		writeManagedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success": true, "grants": grants, "selected": selected,
+	})
 }
 
 func (h *ManagedNodesHandler) HandleUserManagedNode(w http.ResponseWriter, r *http.Request) {

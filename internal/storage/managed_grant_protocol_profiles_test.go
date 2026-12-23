@@ -142,12 +142,9 @@ func TestManagedGrantProtocolProfileActivationAndNarrowing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restrict to WSS: %v", err)
 	}
-	catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", now)
-	if err != nil || len(catalog) != 1 {
-		t.Fatalf("catalog = %+v, err=%v", catalog, err)
-	}
-	if catalog[0].ProtocolProfile != "vless-ws" || catalog[0].CanCreate || catalog[0].DenyReason != "protocol_not_allowed" {
-		t.Fatalf("WS node escaped WSS-only grant: %+v", catalog[0])
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", now)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unselected WS offer leaked as access entry: %+v, err=%v", entries, err)
 	}
 	if _, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now); !errors.Is(err, ErrManagedProtocolNotAllowed) {
 		t.Fatalf("denied activation error = %v, want %v", err, ErrManagedProtocolNotAllowed)
@@ -161,6 +158,10 @@ func TestManagedGrantProtocolProfileActivationAndNarrowing(t *testing.T) {
 	activation, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now)
 	if err != nil {
 		t.Fatalf("activate allowed WS: %v", err)
+	}
+	entries, err = repo.ListManagedNodeAccessEntries(ctx, "alice", now)
+	if err != nil || len(entries) != 1 || entries[0].ProtocolProfile != "vless-ws" {
+		t.Fatalf("selected WS access entry=%+v err=%v", entries, err)
 	}
 
 	grant.AllowedProtocolProfiles = []string{"vless-wss"}

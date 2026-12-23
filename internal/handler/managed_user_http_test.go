@@ -103,7 +103,6 @@ func TestManagedUserHTTPRejectsInactiveUser(t *testing.T) {
 		body   string
 	}{
 		{name: "list", method: http.MethodGet},
-		{name: "create", method: http.MethodPost, body: fmt.Sprintf(`{"offer_id":%d}`, fixture.offer.ID)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -212,15 +211,14 @@ func TestManagedUserHTTPProvisioningSelectionIsNotEffective(t *testing.T) {
 	}
 }
 
-func TestManagedUserHTTPPackageGrantListsCatalogBeforeSelection(t *testing.T) {
+func TestManagedUserHTTPPackageGrantListsGrantsWithoutCatalog(t *testing.T) {
 	fixture := newEffectiveAuthorizationFixture(t)
 	ctx := context.Background()
-	offer, err := fixture.repo.CreateSelfServiceNodeOffer(ctx, fixture.node.ID, fixture.server.ID, "admin")
-	if err != nil {
+	if _, err := fixture.repo.CreateSelfServiceNodeOffer(ctx, fixture.node.ID, fixture.server.ID, "admin"); err != nil {
 		t.Fatalf("CreateSelfServiceNodeOffer: %v", err)
 	}
 	packageID, err := fixture.repo.CreatePackage(ctx, storage.Package{
-		Name: "managed-catalog-package", TrafficLimitBytes: 1024, CycleDays: 30,
+		Name: "managed-package", TrafficLimitBytes: 1024, CycleDays: 30,
 		ServerGrants: []storage.PackageServerGrant{{
 			ServerID: fixture.server.ID, MaxActiveNodes: 2,
 			BillingMode: storage.ManagedBillingDownload, ResetPolicy: storage.ManagedResetNone, ResetDay: 1,
@@ -246,27 +244,16 @@ func TestManagedUserHTTPPackageGrantListsCatalogBeforeSelection(t *testing.T) {
 		Success  bool                      `json:"success"`
 		Grants   []storage.UserServerGrant `json:"grants"`
 		Selected []json.RawMessage         `json:"selected"`
-		Catalog  []struct {
-			OfferID   int64 `json:"offer_id"`
-			NodeID    int64 `json:"node_id"`
-			GrantID   int64 `json:"grant_id"`
-			CanCreate bool  `json:"can_create"`
-			Selected  bool  `json:"selected"`
-		} `json:"catalog"`
+		Catalog  json.RawMessage           `json:"catalog"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v body=%s", err, response.Body.String())
 	}
-	if !payload.Success || len(payload.Grants) != 1 || len(payload.Selected) != 0 || len(payload.Catalog) != 1 {
-		t.Fatalf("unexpected package catalog response: %s", response.Body.String())
-	}
-	entry := payload.Catalog[0]
-	if entry.OfferID != offer.ID || entry.NodeID != fixture.node.ID ||
-		entry.GrantID != payload.Grants[0].ID || !entry.CanCreate || entry.Selected {
-		t.Fatalf("package offer is not creatable before selection: response=%s", response.Body.String())
+	if !payload.Success || len(payload.Grants) != 1 || len(payload.Selected) != 0 || payload.Catalog != nil {
+		t.Fatalf("unexpected package managed-nodes response: %s", response.Body.String())
 	}
 	if payload.Grants[0].SourceType != storage.GrantSourcePackage ||
 		payload.Grants[0].SourcePackageID == nil || *payload.Grants[0].SourcePackageID != packageID {
-		t.Fatalf("catalog grant lost package provenance: %+v", payload.Grants[0])
+		t.Fatalf("grant lost package provenance: %+v", payload.Grants[0])
 	}
 }

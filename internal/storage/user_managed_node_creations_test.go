@@ -97,12 +97,12 @@ func TestPrivateUserManagedOfferAndPromotionAreOwnerScoped(t *testing.T) {
 	if offer.OwnerUsername != "alice" || offer.GrantID == nil || *offer.GrantID != grant.ID {
 		t.Fatalf("private offer lost owner/grant: %+v", offer)
 	}
-	bobCatalog, err := repo.ListManagedNodeCatalog(ctx, "bob", now)
+	bobEntries, err := repo.ListManagedNodeAccessEntries(ctx, "bob", now)
 	if err != nil {
-		t.Fatalf("ListManagedNodeCatalog(bob): %v", err)
+		t.Fatalf("ListManagedNodeAccessEntries(bob): %v", err)
 	}
-	if len(bobCatalog) != 0 {
-		t.Fatalf("private offer leaked into bob catalog: %+v", bobCatalog)
+	if len(bobEntries) != 0 {
+		t.Fatalf("private offer leaked into bob access entries: %+v", bobEntries)
 	}
 	if _, err := repo.ActivateUserNodeSelection(ctx, "bob", offer.ID, "bob", now); !errors.Is(err, ErrSelfServiceNodeOfferNotFound) {
 		t.Fatalf("bob activation error=%v want private not-found", err)

@@ -187,7 +187,7 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		//   - 无 client → 只放 master(空 inbound,后续 user override 时再拼)
 		// 订阅生成时 appendUserCredentialOverride 会兜底剥掉冒号后段重拼当前用户密码,所以多用户场景不会三段叠加。
 		// 经典 AES 多用户的 method/password 都在选中的 client 上，直接下发该 client 密码。
-		// 老式顶层共享密码格式仍可转换供管理员使用，但不会通过自助发布资格检查。
+		// 老式顶层共享密码格式仍可转换供管理员使用，但不会通过托管节点资格检查。
 		nodePass, _ := settings["password"].(string)
 		if strings.HasPrefix(method, "2022-") && !isShadowsocks2022ChaCha(protocol, settings) {
 			if clientPass, ok := client["password"].(string); ok && clientPass != "" {

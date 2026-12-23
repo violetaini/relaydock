@@ -124,7 +124,7 @@ func TestManagedGrantProtocolPolicyAPIRejectsMismatchedProfileFamilies(t *testin
 	}
 }
 
-func TestManagedGrantProtocolPolicyBlocksUserActivationAndRetry(t *testing.T) {
+func TestManagedGrantProtocolPolicyBlocksRetryAndCatalogActivationIsGone(t *testing.T) {
 	fixture := newManagedUserHTTPFixture(t, "alice")
 	ctx := context.Background()
 	if _, err := fixture.repo.MarkUserInboundAccessSourceApplied(ctx, fixture.activation.Source.ID,
@@ -163,8 +163,8 @@ func TestManagedGrantProtocolPolicyBlocksUserActivationAndRetry(t *testing.T) {
 		fmt.Sprintf(`{"offer_id":%d}`, fixture.offer.ID))
 	response := httptest.NewRecorder()
 	fixture.handler.HandleUserManagedNodes(response, request)
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "protocol") {
-		t.Fatalf("activation status=%d body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("catalog activation status=%d body=%s", response.Code, response.Body.String())
 	}
 
 	request = managedUserHTTPRequest(http.MethodPost,
@@ -181,13 +181,8 @@ func TestManagedGrantProtocolPolicyBlocksUserActivationAndRetry(t *testing.T) {
 	}
 }
 
-func TestManagedCatalogResponseIncludesProtocolProfile(t *testing.T) {
+func TestManagedUserNodesResponseOmitsCatalog(t *testing.T) {
 	fixture := newManagedUserHTTPFixture(t, "profile-catalog-user")
-	node := fixture.node
-	node.ClashConfig = `{"name":"managed-ws","type":"vless","network":"ws"}`
-	if _, err := fixture.repo.UpdateNode(context.Background(), node); err != nil {
-		t.Fatalf("set catalog profile: %v", err)
-	}
 	request := managedUserHTTPRequest(http.MethodGet, "/api/user/managed-nodes", "profile-catalog-user", "")
 	response := httptest.NewRecorder()
 	fixture.handler.HandleUserManagedNodes(response, request)
@@ -195,15 +190,14 @@ func TestManagedCatalogResponseIncludesProtocolProfile(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	var payload struct {
-		Catalog []struct {
-			ProtocolProfile string `json:"protocol_profile"`
-		} `json:"catalog"`
+		Selected []json.RawMessage `json:"selected"`
+		Catalog  json.RawMessage   `json:"catalog"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("decode catalog: %v", err)
+		t.Fatalf("decode managed nodes: %v", err)
 	}
-	if len(payload.Catalog) != 1 || payload.Catalog[0].ProtocolProfile != "vless-ws" {
-		t.Fatalf("catalog profiles=%#v", payload.Catalog)
+	if payload.Catalog != nil || len(payload.Selected) != 1 {
+		t.Fatalf("catalog must be omitted and the existing selection retained: %s", response.Body.String())
 	}
 }
 

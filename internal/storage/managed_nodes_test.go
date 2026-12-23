@@ -88,7 +88,7 @@ func TestWireGuardSelfServiceRequiresManagedEmbeddedStructure(t *testing.T) {
 	}
 }
 
-func TestWireGuardManagedGrantCatalogAndActivation(t *testing.T) {
+func TestWireGuardManagedGrantAccessEntriesAndActivation(t *testing.T) {
 	tests := []struct {
 		name             string
 		allowedProtocols []string
@@ -119,15 +119,12 @@ func TestWireGuardManagedGrantCatalogAndActivation(t *testing.T) {
 				}
 			}
 
-			catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", now)
+			entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", now)
 			if err != nil {
-				t.Fatalf("list WireGuard catalog: %v", err)
+				t.Fatalf("list WireGuard access entries: %v", err)
 			}
-			if len(catalog) != 1 || !catalog[0].CanCreate || catalog[0].DenyReason != "" {
-				t.Fatalf("WireGuard catalog=%+v, want creatable", catalog)
-			}
-			if catalog[0].ProtocolProfile != "" {
-				t.Fatalf("WireGuard profile=%q, want no profile restriction", catalog[0].ProtocolProfile)
+			if len(entries) != 0 {
+				t.Fatalf("unselected offer leaked as access entry: %+v", entries)
 			}
 
 			activation, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now)
@@ -136,6 +133,14 @@ func TestWireGuardManagedGrantCatalogAndActivation(t *testing.T) {
 			}
 			if !activation.Created || !activation.Selection.DesiredEnabled || activation.Source.DesiredState != ManagedDesiredActive {
 				t.Fatalf("unexpected WireGuard activation: %+v", activation)
+			}
+			entries, err = repo.ListManagedNodeAccessEntries(ctx, "alice", now)
+			if err != nil || len(entries) != 1 || entries[0].Selection == nil ||
+				entries[0].Selection.ID != activation.Selection.ID {
+				t.Fatalf("WireGuard access entries=%+v err=%v", entries, err)
+			}
+			if entries[0].ProtocolProfile != "" {
+				t.Fatalf("WireGuard profile=%q, want no profile restriction", entries[0].ProtocolProfile)
 			}
 		})
 	}
@@ -185,12 +190,12 @@ func TestManagedNodeLifecycleAndGenerationCAS(t *testing.T) {
 	now := time.Date(2026, 7, 19, 8, 0, 0, 0, time.UTC)
 	grant := createManagedGrantForTest(t, repo, ctx, server.ID, now)
 
-	catalog, err := repo.ListManagedNodeCatalog(ctx, "alice", now)
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, "alice", now)
 	if err != nil {
-		t.Fatalf("ListManagedNodeCatalog: %v", err)
+		t.Fatalf("ListManagedNodeAccessEntries: %v", err)
 	}
-	if len(catalog) != 1 || !catalog[0].CanCreate {
-		t.Fatalf("unexpected initial catalog: %+v", catalog)
+	if len(entries) != 0 {
+		t.Fatalf("unselected offer leaked as access entry: %+v", entries)
 	}
 
 	activation, err := repo.ActivateUserNodeSelection(ctx, "alice", offer.ID, "alice", now)
@@ -215,11 +220,11 @@ func TestManagedNodeLifecycleAndGenerationCAS(t *testing.T) {
 	if applied.AppliedGeneration != 1 || applied.ObservedState != ManagedObservedActive {
 		t.Fatalf("unexpected applied source: %+v", applied)
 	}
-	catalog, err = repo.ListManagedNodeCatalog(ctx, "alice", now.Add(2*time.Second))
-	if err != nil || len(catalog) != 1 || catalog[0].AccessSource == nil ||
-		catalog[0].AccessSource.ObservedState != ManagedObservedActive ||
-		catalog[0].AccessSource.Generation != catalog[0].AccessSource.AppliedGeneration {
-		t.Fatalf("catalog omitted applied access state: %+v, %v", catalog, err)
+	entries, err = repo.ListManagedNodeAccessEntries(ctx, "alice", now.Add(2*time.Second))
+	if err != nil || len(entries) != 1 || entries[0].AccessSource == nil ||
+		entries[0].AccessSource.ObservedState != ManagedObservedActive ||
+		entries[0].AccessSource.Generation != entries[0].AccessSource.AppliedGeneration {
+		t.Fatalf("access entries omitted applied access state: %+v, %v", entries, err)
 	}
 
 	deactivated, err := repo.DeactivateUserNodeSelection(ctx, "alice", activation.Selection.ID, "alice", ManagedSuspendUserDisabled, now.Add(3*time.Second))

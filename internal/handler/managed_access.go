@@ -37,7 +37,7 @@ func effectiveManagedNodeIDsAt(ctx context.Context, repo *storage.TrafficReposit
 		return []int64{}, nil
 	}
 
-	entries, err := repo.ListManagedNodeCatalog(ctx, username, now.UTC())
+	entries, err := repo.ListManagedNodeAccessEntries(ctx, username, now.UTC())
 	if err != nil {
 		return nil, err
 	}

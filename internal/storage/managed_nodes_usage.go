@@ -394,7 +394,11 @@ func (r *TrafficRepository) ListManagedAccessAudit(ctx context.Context, username
 	return items, rows.Err()
 }
 
-func (r *TrafficRepository) ListManagedNodeCatalog(ctx context.Context, username string, now time.Time) ([]ManagedNodeCatalogEntry, error) {
+// ListManagedNodeAccessEntries lists only offers the user has already
+// selected (legacy self-service or private user-created), joined with the
+// grant, selection and access source. It backs read-side effective-access
+// checks; unselected offers are never exposed as a catalog.
+func (r *TrafficRepository) ListManagedNodeAccessEntries(ctx context.Context, username string, now time.Time) ([]ManagedNodeAccessEntry, error) {
 	if err := managedInitialized(r); err != nil {
 		return nil, err
 	}
@@ -407,7 +411,7 @@ func (r *TrafficRepository) ListManagedNodeCatalog(ctx context.Context, username
 	if err := r.db.QueryRowContext(ctx, `SELECT is_active FROM users WHERE username = ?`, username).Scan(&userEnabled); errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUserNotFound
 	} else if err != nil {
-		return nil, fmt.Errorf("get catalog user: %w", err)
+		return nil, fmt.Errorf("get managed access user: %w", err)
 	}
 	grants, err := r.ListUserServerGrants(ctx, username)
 	if err != nil {
@@ -417,20 +421,16 @@ func (r *TrafficRepository) ListManagedNodeCatalog(ctx context.Context, username
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]ManagedNodeCatalogEntry, 0)
+	entries := make([]ManagedNodeAccessEntry, 0)
 	for _, grant := range grants {
 		offers, err := r.ListSelfServiceNodeOffersByServer(ctx, grant.ServerID, true)
 		if err != nil {
 			return nil, err
 		}
 		selectionByOffer := make(map[int64]UserNodeSelection)
-		activeCount := 0
 		for _, selection := range selections {
 			if selection.GrantID == grant.ID {
 				selectionByOffer[selection.OfferID] = selection
-				if selection.DesiredEnabled {
-					activeCount++
-				}
 			}
 		}
 		_, _, grantBilled, err := r.GetUserServerGrantUsage(ctx, grant.ID)
@@ -443,7 +443,7 @@ func (r *TrafficRepository) ListManagedNodeCatalog(ctx context.Context, username
 				continue
 			}
 			selection, selected := selectionByOffer[offer.ID]
-			if !offer.Enabled && !selected {
+			if !selected {
 				continue
 			}
 			var nodeName, protocol, clashConfig, serverName, serverStatus, originalServer, nodeType, inboundTag, xrayMode string
@@ -458,63 +458,28 @@ FROM nodes n JOIN remote_servers rs ON rs.id = ? WHERE n.id = ?`, offer.ServerID
 				if errors.Is(err, sql.ErrNoRows) {
 					continue
 				}
-				return nil, fmt.Errorf("resolve managed catalog offer: %w", err)
+				return nil, fmt.Errorf("resolve managed access offer: %w", err)
 			}
-			entry := ManagedNodeCatalogEntry{
+			entry := ManagedNodeAccessEntry{
 				Offer: offer, Grant: grant, NodeName: nodeName, Protocol: protocol,
 				ServerName: serverName, ServerStatus: serverStatus, GrantStatus: grantState,
 			}
 			entry.ProtocolProfile, _ = SelfServiceNodeProtocolProfile(protocol, clashConfig)
-			node := Node{
-				ID: offer.NodeID, Protocol: protocol, ClashConfig: clashConfig, Enabled: nodeEnabled != 0,
-				NodeType: nodeType, OriginalServer: originalServer, InboundTag: inboundTag,
-			}
-			server := RemoteServer{ID: offer.ServerID, Name: serverName, XrayMode: xrayMode}
-			structureValid := SelfServiceNodeOfferStructureValid(offer, node, server)
-			if structureValid && strings.EqualFold(strings.TrimSpace(protocol), "wireguard") {
-				structureValid, err = r.ManagedWireGuardNodeProvisionable(ctx, node.ID)
+			selectedCopy := selection
+			entry.Selection = &selectedCopy
+			if selection.AccessSourceID != nil {
+				source, err := r.GetUserInboundAccessSource(ctx, *selection.AccessSourceID)
 				if err != nil {
-					return nil, fmt.Errorf("verify managed WireGuard catalog provenance: %w", err)
+					return nil, fmt.Errorf("resolve managed access source: %w", err)
 				}
+				entry.AccessSource = source
 			}
-			protocolEligible := SelfServiceNodeOfferProtocolEligible(offer, node)
-			if selected {
-				copy := selection
-				entry.Selection = &copy
-				if selection.AccessSourceID != nil {
-					source, err := r.GetUserInboundAccessSource(ctx, *selection.AccessSourceID)
-					if err != nil {
-						return nil, fmt.Errorf("resolve managed catalog access source: %w", err)
-					}
-					entry.AccessSource = source
+			if usage, err := r.GetUserNodeSelectionUsage(ctx, selection.ID); err == nil {
+				mode := grant.BillingMode
+				if selection.BillingModeOverride != nil {
+					mode = *selection.BillingModeOverride
 				}
-				if usage, err := r.GetUserNodeSelectionUsage(ctx, selection.ID); err == nil {
-					mode := grant.BillingMode
-					if selection.BillingModeOverride != nil {
-						mode = *selection.BillingModeOverride
-					}
-					entry.UsageBytes = usage.BilledBytes(mode)
-				}
-			}
-			switch {
-			case selected && selection.DesiredEnabled:
-				entry.DenyReason = "already_selected"
-			case !offer.Enabled:
-				entry.DenyReason = "offer_disabled"
-			case nodeEnabled == 0:
-				entry.DenyReason = "node_disabled"
-			case !structureValid:
-				entry.DenyReason = "server_mismatch"
-			case !grant.AllowsNodeProtocol(protocol, clashConfig) || !protocolEligible:
-				entry.DenyReason = "protocol_not_allowed"
-			case grantState != ManagedGrantActive:
-				entry.DenyReason = grantState
-			case serverStatus != RemoteServerStatusConnected:
-				entry.DenyReason = "server_offline"
-			case grant.MaxActiveNodes > 0 && activeCount >= grant.MaxActiveNodes:
-				entry.DenyReason = "node_limit"
-			default:
-				entry.CanCreate = true
+				entry.UsageBytes = usage.BilledBytes(mode)
 			}
 			entries = append(entries, entry)
 		}

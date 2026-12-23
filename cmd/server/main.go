@@ -686,14 +686,12 @@ func main() {
 	xrayServerHandler.SetRemoteManager(remoteManageHandler)
 	xrayServerHandler.SetWSHandler(remoteWSHandler)
 
-	// Managed self-service nodes: admins publish eligible physical inbounds and
-	// grant per-server access; users only select an offer and never receive raw
-	// inbound configuration through the management API.
+	// Managed nodes: per-server grants, direct node grants and user-created
+	// nodes. Legacy self-service selections keep reconciling, but there is no
+	// publish/catalog entrance anymore.
 	managedNodesHandler := handler.NewManagedNodesHandler(repo, remoteManageHandler, limiterPusher)
 	managedReconcileCtx, stopManagedReconciler := context.WithCancel(context.Background())
 	managedNodesHandler.StartReconciler(managedReconcileCtx)
-	mux.Handle("/api/admin/managed-node-offers", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(managedNodesHandler.HandleOffers)))
-	mux.Handle("/api/admin/managed-node-offers/{id}", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(managedNodesHandler.HandleOffer)))
 	mux.Handle("/api/admin/users/{username}/server-grants", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(managedNodesHandler.HandleAdminGrants)))
 	mux.Handle("/api/admin/users/{username}/server-grants/{id}", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(managedNodesHandler.HandleAdminGrant)))
 	mux.Handle("/api/admin/users/{username}/server-grants/{id}/retry", auth.RequireAdmin(tokenStore, userRepo, http.HandlerFunc(managedNodesHandler.HandleAdminGrantRetry)))

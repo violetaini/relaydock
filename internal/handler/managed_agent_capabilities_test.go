@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/violetaini/relaydock/internal/auth"
-	"github.com/violetaini/relaydock/internal/storage"
 )
 
 func TestAgentCapabilitiesParseAndFailClosed(t *testing.T) {
@@ -41,51 +39,6 @@ func TestAgentCapabilitiesParseAndFailClosed(t *testing.T) {
 	}
 }
 
-func TestManagedOfferRejectsOldAgentCapabilities(t *testing.T) {
-	ctx := context.Background()
-	repo := newManagedSecurityTestRepo(t)
-	createManagedSecurityTestUser(t, repo, "owner", storage.RoleAdmin)
-	server := &storage.RemoteServer{
-		Name: "edge-old-agent", Token: "old-token", Status: storage.RemoteServerStatusConnected,
-		IPAddress: "203.0.113.61", XrayMode: "embedded",
-	}
-	if err := repo.CreateRemoteServer(ctx, server); err != nil {
-		t.Fatalf("create server: %v", err)
-	}
-	node, err := repo.CreateNode(ctx, storage.Node{
-		Username: "owner", NodeName: "old-agent-node", Protocol: "vless", Enabled: true,
-		OriginalServer: server.Name, InboundTag: "vless-in",
-		ClashConfig: `{"name":"old-agent-node","type":"vless","server":"203.0.113.61","port":443,"uuid":"owner-id"}`,
-	})
-	if err != nil {
-		t.Fatalf("create node: %v", err)
-	}
-
-	remote := managedRemoteWithCapabilities(repo, server.ID, AgentCapabilities{RPC: true, Stream: true})
-	handler := NewManagedNodesHandler(repo, remote, NewLimiterConfigPusher(repo, nil))
-	handler.guardHTTPClient.Timeout = 10 * time.Millisecond
-	request := httptest.NewRequest(http.MethodPost, "/api/admin/managed-node-offers",
-		strings.NewReader(fmt.Sprintf(`{"node_id":%d}`, node.ID)))
-	request = request.WithContext(auth.ContextWithUsername(request.Context(), "owner"))
-	response := httptest.NewRecorder()
-
-	handler.HandleOffers(response, request)
-
-	if response.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status=%d want=%d body=%s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
-	}
-	if !strings.Contains(response.Body.String(), "expiry guard") {
-		t.Fatalf("response does not explain missing expiry guard: %s", response.Body.String())
-	}
-	offers, err := repo.ListSelfServiceNodeOffers(ctx, true)
-	if err != nil {
-		t.Fatalf("list offers: %v", err)
-	}
-	if len(offers) != 0 {
-		t.Fatalf("offer was persisted for incompatible Agent: %#v", offers)
-	}
-}
-
 func TestManagedSelectionStaysPendingForOldAgent(t *testing.T) {
 	fixture := newManagedUserHTTPFixture(t, "alice")
 	servers, err := fixture.repo.ListRemoteServers(context.Background())
@@ -96,10 +49,11 @@ func TestManagedSelectionStaysPendingForOldAgent(t *testing.T) {
 	fixture.handler = NewManagedNodesHandler(fixture.repo, remote, NewLimiterConfigPusher(fixture.repo, nil))
 	fixture.handler.guardHTTPClient.Timeout = 10 * time.Millisecond
 
-	request := managedUserHTTPRequest(http.MethodPost, "/api/user/managed-nodes", "alice",
-		fmt.Sprintf(`{"offer_id":%d}`, fixture.offer.ID))
+	request := managedUserHTTPRequest(http.MethodPost,
+		fmt.Sprintf("/api/user/managed-nodes/%d/retry", fixture.activation.Selection.ID), "alice", "")
+	request.SetPathValue("id", fmt.Sprint(fixture.activation.Selection.ID))
 	response := httptest.NewRecorder()
-	fixture.handler.HandleUserManagedNodes(response, request)
+	fixture.handler.HandleUserManagedNodeRetry(response, request)
 
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("status=%d want=%d body=%s", response.Code, http.StatusAccepted, response.Body.String())

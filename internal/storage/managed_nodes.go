@@ -105,7 +105,7 @@ type SelfServiceNodeOffer struct {
 	NodeID     int64  `json:"node_id"`
 	ServerID   int64  `json:"server_id"`
 	InboundTag string `json:"inbound_tag"`
-	// OwnerUsername is empty for administrator-published catalog entries. A
+	// OwnerUsername is empty for legacy administrator-published offers. A
 	// non-empty owner marks a dedicated inbound created by that user; it must
 	// never be offered to another account that happens to share the server.
 	OwnerUsername string    `json:"owner_username,omitempty"`
@@ -213,7 +213,10 @@ type ManagedAccessAudit struct {
 	CreatedAt  time.Time      `json:"created_at"`
 }
 
-type ManagedNodeCatalogEntry struct {
+// ManagedNodeAccessEntry joins an existing user node selection (legacy
+// self-service or user-created) with its offer, grant and access source.
+// Unselected offers are not listed: there is no self-service catalog anymore.
+type ManagedNodeAccessEntry struct {
 	Offer           SelfServiceNodeOffer     `json:"offer"`
 	Grant           UserServerGrant          `json:"grant"`
 	Selection       *UserNodeSelection       `json:"selection,omitempty"`
@@ -225,8 +228,6 @@ type ManagedNodeCatalogEntry struct {
 	ServerStatus    string                   `json:"server_status"`
 	GrantStatus     string                   `json:"grant_status"`
 	UsageBytes      int64                    `json:"usage_bytes"`
-	CanCreate       bool                     `json:"can_create"`
-	DenyReason      string                   `json:"deny_reason,omitempty"`
 }
 
 type SelectionActivationResult struct {
@@ -884,6 +885,9 @@ const selectSelfServiceNodeOffer = `SELECT id, node_id, server_id, inbound_tag,
        sort_order, created_by, created_at, updated_at
 FROM self_service_node_offers`
 
+// CreateSelfServiceNodeOffer records a public offer row. No HTTP entrance
+// publishes offers anymore; the row type is retained so legacy selections
+// keep reconciling and private user-created offers share the same table.
 func (r *TrafficRepository) CreateSelfServiceNodeOffer(ctx context.Context, nodeID, serverID int64, createdBy string) (*SelfServiceNodeOffer, error) {
 	return r.createSelfServiceNodeOffer(ctx, nodeID, serverID, createdBy, "", nil)
 }
@@ -983,7 +987,7 @@ func (r *TrafficRepository) CreatePrivateSelfServiceNodeOffer(ctx context.Contex
 }
 
 // SelfServiceNodeProtocolEligible is the single protocol-safety policy used by
-// publishing, activation, read-side access checks, and remote reconciliation.
+// activation, read-side access checks, and remote reconciliation.
 func SelfServiceNodeProtocolEligible(protocolName, clashConfig string) bool {
 	protocolName = strings.ToLower(strings.TrimSpace(protocolName))
 	switch protocolName {
@@ -1127,6 +1131,9 @@ func (r *TrafficRepository) ListSelfServiceNodeOffersByServer(ctx context.Contex
 	return r.listSelfServiceNodeOffers(ctx, ` WHERE server_id = ? AND enabled = 1`, serverID)
 }
 
+// UpdateSelfServiceNodeOffer toggles a legacy offer's availability.
+// Disabling suspends its existing selections through the reconciler; there
+// is no HTTP entrance for it anymore.
 func (r *TrafficRepository) UpdateSelfServiceNodeOffer(ctx context.Context, id int64, enabled bool, sortOrder int) (*SelfServiceNodeOffer, error) {
 	if err := managedInitialized(r); err != nil {
 		return nil, err

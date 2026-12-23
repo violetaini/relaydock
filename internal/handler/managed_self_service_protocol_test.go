@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
@@ -29,7 +27,7 @@ func TestValidateSelfServiceNodeProtocol(t *testing.T) {
 			clashConfig: `{"type":"vless"}`,
 		},
 		{
-			name:        "Tunnel clone cannot be self-service published",
+			name:        "Tunnel clone cannot back a managed selection",
 			protocol:    "vless",
 			inboundTag:  "  AnYdOoR-edge-2033  ",
 			clashConfig: `{"type":"vless"}`,
@@ -103,69 +101,7 @@ func TestValidateSelfServiceNodeProtocol(t *testing.T) {
 	}
 }
 
-func TestManagedOfferPostRejectsClassicShadowsocksWithoutPersisting(t *testing.T) {
-	ctx := context.Background()
-	repo := newManagedSecurityTestRepo(t)
-	createManagedSecurityTestUser(t, repo, "owner", storage.RoleAdmin)
-	server := createSelfServiceProtocolTestServer(t, repo)
-	node := createSelfServiceProtocolTestNode(t, repo, *server, "classic-post", `{"cipher":"aes-256-gcm"}`)
-	handler := NewManagedNodesHandler(repo, nil, nil)
-
-	request := httptest.NewRequest(http.MethodPost, "/api/admin/managed-node-offers",
-		strings.NewReader(fmt.Sprintf(`{"node_id":%d}`, node.ID)))
-	request = request.WithContext(auth.ContextWithUsername(request.Context(), "owner"))
-	response := httptest.NewRecorder()
-
-	handler.HandleOffers(response, request)
-
-	assertClassicShadowsocksRejected(t, response)
-	offers, err := repo.ListSelfServiceNodeOffers(ctx, true)
-	if err != nil {
-		t.Fatalf("list offers: %v", err)
-	}
-	if len(offers) != 0 {
-		t.Fatalf("classic Shadowsocks offer was persisted: %#v", offers)
-	}
-}
-
-func TestManagedOfferPutCannotReenableClassicShadowsocks(t *testing.T) {
-	ctx := context.Background()
-	repo := newManagedSecurityTestRepo(t)
-	createManagedSecurityTestUser(t, repo, "owner", storage.RoleAdmin)
-	server := createSelfServiceProtocolTestServer(t, repo)
-	node := createSelfServiceProtocolTestNode(t, repo, *server, "classic-put", `{"cipher":"2022-blake3-aes-128-gcm"}`)
-	offer, err := repo.CreateSelfServiceNodeOffer(ctx, node.ID, server.ID, "owner")
-	if err != nil {
-		t.Fatalf("create SS2022 offer: %v", err)
-	}
-	if _, err := repo.UpdateSelfServiceNodeOffer(ctx, offer.ID, false, 17); err != nil {
-		t.Fatalf("disable SS2022 offer: %v", err)
-	}
-	node.ClashConfig = `{"cipher":"chacha20-ietf-poly1305"}`
-	if _, err := repo.UpdateNode(ctx, node); err != nil {
-		t.Fatalf("replace node with classic Shadowsocks config: %v", err)
-	}
-	handler := NewManagedNodesHandler(repo, nil, nil)
-
-	request := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/managed-node-offers/%d", offer.ID),
-		strings.NewReader(`{"enabled":true,"sort_order":99}`))
-	request.SetPathValue("id", fmt.Sprintf("%d", offer.ID))
-	request = request.WithContext(auth.ContextWithUsername(request.Context(), "owner"))
-	response := httptest.NewRecorder()
-
-	handler.HandleOffer(response, request)
-
-	assertClassicShadowsocksRejected(t, response)
-	stored, err := repo.GetSelfServiceNodeOffer(ctx, offer.ID)
-	if err != nil {
-		t.Fatalf("read offer after rejected update: %v", err)
-	}
-	if stored.Enabled || stored.SortOrder != 17 {
-		t.Fatalf("rejected update mutated offer: %#v", stored)
-	}
-}
-
-func TestManagedUserCannotActivateClassicShadowsocksOffer(t *testing.T) {
+func TestManagedUserCannotActivateOfferThroughCatalog(t *testing.T) {
 	ctx := context.Background()
 	repo := newManagedSecurityTestRepo(t)
 	createManagedSecurityTestUser(t, repo, "owner", storage.RoleAdmin)
@@ -198,7 +134,10 @@ func TestManagedUserCannotActivateClassicShadowsocksOffer(t *testing.T) {
 
 	handler.HandleUserManagedNodes(response, request)
 
-	assertClassicShadowsocksRejected(t, response)
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("catalog activation status = %d, want %d; body=%s",
+			response.Code, http.StatusMethodNotAllowed, response.Body.String())
+	}
 	selections, err := repo.ListUserNodeSelections(ctx, "alice", true)
 	if err != nil {
 		t.Fatalf("list selections: %v", err)
@@ -250,14 +189,4 @@ func createSelfServiceProtocolTestNode(t *testing.T, repo *storage.TrafficReposi
 		t.Fatalf("create Shadowsocks node: %v", err)
 	}
 	return node
-}
-
-func assertClassicShadowsocksRejected(t *testing.T, response *httptest.ResponseRecorder) {
-	t.Helper()
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusBadRequest, response.Body.String())
-	}
-	if !strings.Contains(response.Body.String(), "Shadowsocks 自助发布") {
-		t.Fatalf("response does not explain the safe protocol requirement: %s", response.Body.String())
-	}
 }
