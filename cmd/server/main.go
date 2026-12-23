@@ -1840,7 +1840,7 @@ func backfillSystemSnapshotsForSwitchedServers(ctx context.Context, repo *storag
 // 创建每日快照并清理旧数据
 // startWALCheckpointTask 每 5 分钟做一次 wal_checkpoint(TRUNCATE):把 WAL 已提交帧写回主库并截断 -wal 文件。
 // SQLite 默认 PASSIVE 自动 checkpoint 在持续并发读下常抽不干、且从不截断文件;配合 DSN 里的 journal_size_limit,
-// 这个巡检保证长跑容器里 arcway.db-wal 不会无界膨胀。TRUNCATE 会等 reader(有 5s busy_timeout),
+// 这个巡检保证长跑容器里 arcway.db-wal 不会无界膨胀。TRUNCATE 会等 reader(有 10s busy_timeout),
 // 偶发 SQLITE_BUSY 属正常,下一轮再来,非致命。
 func startWALCheckpointTask(ctx context.Context, repo *storage.TrafficRepository) {
 	ticker := time.NewTicker(5 * time.Minute)

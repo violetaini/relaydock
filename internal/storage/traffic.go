@@ -46,12 +46,17 @@ const (
 	// 把每条 _pragma 装进新连接的 init 钩子,新 conn 拿来时自动跑。原来 SetMaxOpenConns(1) +
 	// 单次 db.Exec(pragmaJournalMode) 够用,改成多连接(L3:防 token 复用引爆的 DB 写脉冲
 	// 饿死无关 server)后必须每 conn 都设 busy_timeout,否则锁竞争立刻报 SQLITE_BUSY。
-	//   - busy_timeout=5000  写锁忙时自动等 5s(刚好匹配业务层 5s context),避免立刻失败
+	//   - busy_timeout=10000 写锁忙时自动等 10s,避免大操作(建转发/方向切换/删模板)
+	//     与后台采集写脉冲撞锁时立刻失败。
+	//   - _txlock=immediate  所有事务 BEGIN IMMEDIATE 先占写锁再读。默认 deferred
+	//     事务先读后写时,若期间别的连接已提交,升级写锁会直接报
+	//     SQLITE_BUSY_SNAPSHOT(517)且 busy_timeout 不生效——线上间歇
+	//     "database is locked (517)" 即此因。immediate 让争用走 busy_timeout 排队。
 	//   - journal_mode=WAL   多 reader 并发 + 1 writer,跟现有 pragmaJournalMode 一致
 	//   - synchronous=NORMAL WAL 推荐组合(FULL 仅在断电时多一层保护,代价是显著变慢)
 	//   - journal_size_limit=64MB  checkpoint 后把 -wal 文件截回 ≤64MB(默认 -1=无限,-wal 只涨不缩)。
 	//     配合 main.go 里周期性 wal_checkpoint(TRUNCATE),避免长跑容器里 arcway.db-wal 无界膨胀。
-	sqliteDSNPragma = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(normal)&_pragma=journal_size_limit(67108864)&_pragma=secure_delete(ON)"
+	sqliteDSNPragma = "_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(normal)&_pragma=journal_size_limit(67108864)&_pragma=secure_delete(ON)"
 
 	// 多连接数:实测 1 个 SQLite 数据库文件并发写仍串行(文件锁),但多 conn 让"读 / 短写"
 	// 不会被"长写 / 等锁"完全堵死。8 ≈ 典型 server 数 + 后台采集/订阅生成的并发,留充裕度。
