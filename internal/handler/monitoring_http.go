@@ -357,12 +357,13 @@ func (m *PluginMarket) MonitoringRenderer(w http.ResponseWriter, r *http.Request
 	}
 	sum := sha256.Sum256([]byte(archive.Script))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+
 		"'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	const fontOverrideCSS = `@font-face{font-family:PanelLatin;src:local("Times New Roman"),local("TimesNewRomanPSMT"),local("Times");unicode-range:U+0000-024F}@font-face{font-family:PanelHan;src:local("STKaiti"),local("华文楷体"),local("KaiTi"),local("楷体"),local("Kaiti SC"),local("BiauKai"),local("DFKai-SB");unicode-range:U+2E80-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-3134F}:root[data-font=serif]{--font-stack:PanelLatin,PanelHan,"Times New Roman","STKaiti","华文楷体","KaiTi","楷体",serif}`
+	const mobileLayoutOverrideCSS = `@media(max-width:900px){.latency-targets-bar{flex-direction:row;align-items:center;gap:8px;padding:8px 10px}.latency-pills-row{width:auto;min-width:0;justify-content:center;gap:6px}.latency-target-pill{flex:0 1 auto;min-width:80px;padding:5px 8px}.latency-target-name{font-size:12px}.latency-target-meta{font-size:10.5px}.latency-controls{justify-content:space-between;align-items:center;gap:6px}.latency-toggles,.latency-actions{display:inline-flex;width:auto;flex-wrap:wrap;align-items:center;gap:6px}.latency-toggles{flex:1 1 auto;justify-content:flex-start}.latency-actions{margin-left:auto;justify-content:flex-end}.komari-switch{gap:5px;font-size:11.5px;white-space:nowrap}.komari-switch-track{width:28px;height:16px}.komari-switch-track:after{width:10px;height:10px}.komari-switch[aria-pressed=true] .komari-switch-track:after{transform:translate(12px)}.latency-toggles .komari-switch-wrap{min-height:26px;gap:4px}.latency-action-btn{height:26px;min-height:26px;padding:0 8px;gap:4px;font-size:11.5px}}@media(max-width:360px){.latency-controls{justify-content:center}.latency-toggles,.latency-actions{width:100%;justify-content:center;margin-left:0}}`
 	_, _ = io.WriteString(w, `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>监控图表</title><style>`+
-		archive.Style+fontOverrideCSS+`</style></head><body><main id="charts"></main><script>`+archive.Script+`</script></body></html>`)
+		archive.Style+fontOverrideCSS+mobileLayoutOverrideCSS+`</style></head><body><main id="charts"></main><script>`+archive.Script+`</script></body></html>`)
 }

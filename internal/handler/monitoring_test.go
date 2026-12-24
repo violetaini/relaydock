@@ -97,8 +97,12 @@ func TestMonitoringPluginLifecycleAndPublicScope(t *testing.T) {
 	call("GET", "/public", "", "", 200)
 	call("PUT", "/admin", admin, `{"enabled":false}`, 403)
 	renderer := call("GET", "/renderer", "", "", 200)
-	if !strings.Contains(renderer.Header().Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Fatal("missing renderer CSP")
+	csp := renderer.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {
+		t.Fatalf("unexpected renderer CSP: %s", csp)
+	}
+	if strings.Contains(csp, "sandbox") {
+		t.Fatalf("renderer CSP must not force opaque sandbox origin (breaks mobile DPR layout): %s", csp)
 	}
 
 	now := time.Now()
