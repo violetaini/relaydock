@@ -12,7 +12,17 @@ const StreamingPluginID = "streaming"
 // StreamingServices mirrors the agent's curated checker list.
 var StreamingServices = []string{
 	"netflix", "disney", "youtube", "chatgpt", "spotify",
-	"tiktok", "max", "primevideo", "appletv", "bilibili",
+	"tiktok", "max", "primevideo", "appletv", "bilibili", "meta",
+}
+
+// AdminOnlyStreamingServices are checked and shown in the admin panel only,
+// never exposed on the public probe page or public JSON API.
+var AdminOnlyStreamingServices = map[string]bool{
+	"meta": true,
+}
+
+func PublicStreamingService(service string) bool {
+	return !AdminOnlyStreamingServices[service]
 }
 
 func ValidStreamingService(service string) bool {

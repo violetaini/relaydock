@@ -698,6 +698,9 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 		// Neither stack usable: primary falls back to IPv4 as before.
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv4", Status: "unsupported", At: at},
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv6", Status: "error", At: at},
+		// Admin-only service: must stay in storage/admin but NEVER leak to public probe API.
+		{ServerID: server.ID, Service: "meta", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
+		{ServerID: server.ID, Service: "meta", Stack: "ipv6", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
 	}); err != nil {
 		t.Fatalf("InsertStreamingResults: %v", err)
 	}
@@ -741,5 +744,8 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 	youtube := byService["youtube"]
 	if youtube["status"] != "unsupported" {
 		t.Fatalf("youtube primary=%#v, want IPv4 unsupported when neither stack is usable", youtube)
+	}
+	if _, leaked := byService["meta"]; leaked {
+		t.Fatalf("meta must be admin-only and excluded from public probe API, got %#v", byService["meta"])
 	}
 }

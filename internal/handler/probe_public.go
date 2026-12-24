@@ -214,6 +214,9 @@ func (h *ProbePublicHandler) buildPayloadUncached(ctx context.Context) (map[stri
 			byKey := map[string]*publicStreaming{}
 			order := map[int64][]string{}
 			for _, res := range latest {
+				if !storage.PublicStreamingService(res.Service) {
+					continue
+				}
 				if streamingStackMode == "ipv4" && res.Stack != "ipv4" {
 					continue
 				}
