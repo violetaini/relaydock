@@ -698,7 +698,8 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 		// Neither stack usable: primary falls back to IPv4 as before.
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv4", Status: "unsupported", At: at},
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv6", Status: "error", At: at},
-		// Admin-only services: must stay in storage/admin but NEVER leak to public probe API.
+		// By default all enabled services (including meta and instagram) are public;
+		// admins can hide any subset via config.PublicServices.
 		{ServerID: server.ID, Service: "meta", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
 		{ServerID: server.ID, Service: "meta", Stack: "ipv6", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
 		{ServerID: server.ID, Service: "instagram", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "post", At: at},
@@ -720,8 +721,8 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 		t.Fatalf("server payload=%T, want object", servers[0])
 	}
 	entries, ok := probe["streaming"].([]any)
-	if !ok || len(entries) != 3 {
-		t.Fatalf("streaming=%#v, want three services", probe["streaming"])
+	if !ok || len(entries) != 5 {
+		t.Fatalf("streaming=%#v, want five services by default", probe["streaming"])
 	}
 	byService := map[string]map[string]any{}
 	for _, raw := range entries {
@@ -747,10 +748,32 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 	if youtube["status"] != "unsupported" {
 		t.Fatalf("youtube primary=%#v, want IPv4 unsupported when neither stack is usable", youtube)
 	}
-	if _, leaked := byService["meta"]; leaked {
-		t.Fatalf("meta must be admin-only and excluded from public probe API, got %#v", byService["meta"])
+	if _, shown := byService["meta"]; !shown {
+		t.Fatalf("meta should be visible on public probe API by default")
 	}
-	if _, leaked := byService["instagram"]; leaked {
-		t.Fatalf("instagram must be admin-only and excluded from public probe API, got %#v", byService["instagram"])
+	if _, shown := byService["instagram"]; !shown {
+		t.Fatalf("instagram should be visible on public probe API by default")
+	}
+
+	// Hide meta and instagram from public probe page via PublicServices config.
+	cfg := repo.StreamingConfig(ctx)
+	cfg.PublicServices = []string{"netflix", "disney", "youtube"}
+	if err := repo.SetStreamingConfig(ctx, cfg); err != nil {
+		t.Fatalf("SetStreamingConfig: %v", err)
+	}
+	filteredHandler := NewProbePublicHandler(repo, nil, NewProbeMetricsStore())
+	filteredResp := httptest.NewRecorder()
+	filteredHandler.ServeHTTP(filteredResp, httptest.NewRequest(http.MethodGet, "/api/public/probe-servers", nil))
+	filteredPayload := decodeProbePayload(t, filteredResp)
+	filteredServer := filteredPayload["servers"].([]any)[0].(map[string]any)
+	filteredEntries := filteredServer["streaming"].([]any)
+	if len(filteredEntries) != 3 {
+		t.Fatalf("filtered streaming=%#v, want 3 services after hiding meta/instagram", filteredEntries)
+	}
+	for _, raw := range filteredEntries {
+		svc := raw.(map[string]any)["service"].(string)
+		if svc == "meta" || svc == "instagram" {
+			t.Fatalf("expected %s to be hidden when excluded from public_services", svc)
+		}
 	}
 }

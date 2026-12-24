@@ -15,17 +15,6 @@ var StreamingServices = []string{
 	"tiktok", "max", "primevideo", "appletv", "bilibili", "meta", "instagram",
 }
 
-// AdminOnlyStreamingServices are checked and shown in the admin panel only,
-// never exposed on the public probe page or public JSON API.
-var AdminOnlyStreamingServices = map[string]bool{
-	"meta":      true,
-	"instagram": true,
-}
-
-func PublicStreamingService(service string) bool {
-	return !AdminOnlyStreamingServices[service]
-}
-
 func ValidStreamingService(service string) bool {
 	for _, known := range StreamingServices {
 		if service == known {
@@ -46,12 +35,26 @@ type StreamingResult struct {
 }
 
 type StreamingConfig struct {
-	Enabled     bool     `json:"enabled"`
-	IntervalSec int      `json:"interval_sec"`
-	StackMode   string   `json:"stack_mode"` // "dual" | "ipv4" | "ipv6"
-	Services    []string `json:"services"`
-	ServerIDs   []int64  `json:"server_ids"` // empty = all servers
-	Public      bool     `json:"public"`
+	Enabled        bool     `json:"enabled"`
+	IntervalSec    int      `json:"interval_sec"`
+	StackMode      string   `json:"stack_mode"` // "dual" | "ipv4" | "ipv6"
+	Services       []string `json:"services"`
+	PublicServices []string `json:"public_services"`
+	ServerIDs      []int64  `json:"server_ids"` // empty = all servers
+	Public         bool     `json:"public"`
+}
+
+// ShowsPublicService reports whether the service is allowed on the public probe page.
+func (c StreamingConfig) ShowsPublicService(service string) bool {
+	if !ValidStreamingService(service) {
+		return false
+	}
+	for _, s := range c.PublicServices {
+		if s == service {
+			return true
+		}
+	}
+	return false
 }
 
 func NormalizeStreamingStackMode(raw string) string {
@@ -81,7 +84,12 @@ func (r *TrafficRepository) migrateStreaming() error {
 }
 
 func (r *TrafficRepository) StreamingConfig(ctx context.Context) StreamingConfig {
-	cfg := StreamingConfig{IntervalSec: 3600, StackMode: "dual", Services: append([]string(nil), StreamingServices...)}
+	cfg := StreamingConfig{
+		IntervalSec:    3600,
+		StackMode:      "dual",
+		Services:       append([]string(nil), StreamingServices...),
+		PublicServices: append([]string(nil), StreamingServices...),
+	}
 	if pluginEnabled, pluginPublic, err := r.StreamingSettings(ctx); err == nil {
 		cfg.Enabled = pluginEnabled
 		cfg.Public = pluginPublic
@@ -111,6 +119,18 @@ func (r *TrafficRepository) StreamingConfig(ctx context.Context) StreamingConfig
 				}
 			}
 			cfg.Services = valid
+		}
+	}
+	if v, err := r.GetSystemSetting(ctx, "streaming_public_services"); err == nil && strings.TrimSpace(v) != "" {
+		var pubServices []string
+		if json.Unmarshal([]byte(v), &pubServices) == nil {
+			valid := make([]string, 0, len(pubServices))
+			for _, svc := range pubServices {
+				if ValidStreamingService(svc) {
+					valid = append(valid, svc)
+				}
+			}
+			cfg.PublicServices = valid
 		}
 	}
 	if v, err := r.GetSystemSetting(ctx, "streaming_server_ids"); err == nil && strings.TrimSpace(v) != "" {
@@ -143,14 +163,25 @@ func (r *TrafficRepository) SetStreamingConfig(ctx context.Context, cfg Streamin
 		}
 		return "0"
 	}
-	for key, value := range map[string]string{
+	settings := map[string]string{
 		"streaming_enabled":      boolStr(cfg.Enabled),
 		"streaming_interval_sec": strconv.Itoa(cfg.IntervalSec),
 		"streaming_stack_mode":   NormalizeStreamingStackMode(cfg.StackMode),
 		"streaming_services":     string(servicesJSON),
 		"streaming_server_ids":   string(idsJSON),
 		"streaming_public":       boolStr(cfg.Public),
-	} {
+	}
+	if cfg.PublicServices != nil {
+		pubServices := make([]string, 0, len(cfg.PublicServices))
+		for _, svc := range cfg.PublicServices {
+			if ValidStreamingService(svc) {
+				pubServices = append(pubServices, svc)
+			}
+		}
+		pubJSON, _ := json.Marshal(pubServices)
+		settings["streaming_public_services"] = string(pubJSON)
+	}
+	for key, value := range settings {
 		if err := r.SetSystemSetting(ctx, key, value); err != nil {
 			return err
 		}
