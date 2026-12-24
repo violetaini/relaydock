@@ -455,8 +455,12 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	market.fetch = prevFetch
 	market.nextRead = time.Time{}
 	render := call("GET", renderPath, "", "", "", 200, "console.log('komari v2')")
-	if csp := render.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts; default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {
+	csp := render.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'sha256-") {
 		t.Fatalf("renderer CSP = %q", csp)
+	}
+	if strings.Contains(csp, "sandbox") {
+		t.Fatalf("renderer CSP must not force opaque sandbox origin (breaks mobile DPR layout): %q", csp)
 	}
 	call("GET", nodePath, founder, "", "", 200, `"enabled":true`)
 	for _, token := range []string{admin, service, ""} {

@@ -816,7 +816,7 @@ func (m *PluginMarket) webSSHRenderer(ctx context.Context) (*verifiedRenderer, e
 	digest := sha256.Sum256([]byte(archive.Script))
 	m.renderer = &verifiedRenderer{
 		version: version,
-		csp: "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) +
+		csp: "default-src 'none'; script-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) +
 			"'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
 		html: "<!doctype html><html><head><meta charset=utf-8><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Agent WebSSH</title><style>" + archive.Style +
 			"</style></head><body><div id=terminal></div><script>" + archive.Script + "</script></body></html>",
