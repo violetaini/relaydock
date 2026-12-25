@@ -296,6 +296,8 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		proxy["udp"] = true
 		if qcc, ok := settings["quic_cc"].(string); ok && strings.TrimSpace(qcc) != "" {
 			proxy["quic-cc"] = strings.ToLower(strings.TrimSpace(qcc))
+		} else {
+			proxy["quic-cc"] = "bbr"
 		}
 		if fm, ok := settings["fec_mode"].(string); ok && strings.TrimSpace(fm) != "" {
 			proxy["fec-mode"] = strings.ToLower(strings.TrimSpace(fm))
