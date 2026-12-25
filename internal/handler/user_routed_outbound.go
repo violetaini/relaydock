@@ -670,6 +670,9 @@ func extractOutboundAddr(outbound map[string]interface{}) (string, int) {
 	if settings == nil {
 		return "", 0
 	}
+	if addr, port := strOf(settings["address"]), toInt(settings["port"]); addr != "" && port > 0 {
+		return addr, port
+	}
 	if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
 		if m, ok := vnext[0].(map[string]interface{}); ok {
 			return strOf(m["address"]), toInt(m["port"])

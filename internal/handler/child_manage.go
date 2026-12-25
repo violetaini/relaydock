@@ -424,8 +424,29 @@ func (h *ChildManageHandler) HandleXrayInstall(w http.ResponseWriter, r *http.Re
 
 	log.Printf("[Child Manage] Installing Xray...")
 
-	// 运行 xray 安装脚本
-	cmd := exec.Command("bash", "-c", "t=$(mktemp); curl -fsSL https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh -o $t && sed -i 's|XTLS/Xray-core|chitanda-project/chitanda|g' $t && bash $t install; rm -f $t")
+	// 运行 xray 安装脚本，并为外部 xray.service 补充 tmpfs 防重放 drop-in（避免 nobody 落盘 fsync 触发 10s 周期抖动）
+	cmd := exec.Command("bash", "-c", `set -euo pipefail
+t="$(mktemp)"
+trap 'rm -f "$t"' EXIT
+curl -fsSL https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh -o "$t"
+sed -i 's|XTLS/Xray-core|chitanda-project/chitanda|g' "$t"
+bash "$t" install
+if command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
+    if [ -f /etc/systemd/system/xray.service ] || [ -f /lib/systemd/system/xray.service ] || [ -f /usr/lib/systemd/system/xray.service ]; then
+        mkdir -p /etc/systemd/system/xray.service.d
+        cat > /etc/systemd/system/xray.service.d/20-chitanda-replay.conf << 'CHITANDA_EOF'
+[Service]
+RuntimeDirectory=chitanda-replay
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment="CHITANDA_STATE_DIR=/run/chitanda-replay"
+CHITANDA_EOF
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        if systemctl is-active --quiet xray >/dev/null 2>&1; then
+            systemctl restart xray >/dev/null 2>&1 || true
+        fi
+    fi
+fi`)
 	cmd.Env = os.Environ()
 
 	var stdout, stderr bytes.Buffer
@@ -3172,12 +3193,23 @@ func applyObservatory(config map[string]interface{}, key string, raw json.RawMes
 	}
 }
 
-func applyRoutingRulesHot(ctx context.Context, routingClient routercommand.RoutingServiceClient, routing map[string]interface{}) error {
+func (h *ChildManageHandler) targetLocalXrayVersion() string {
+	if status := h.getXrayStatus(); status != nil {
+		return strings.TrimSpace(status.Version)
+	}
+	return ""
+}
+
+func applyRoutingRulesHotForVersion(ctx context.Context, routingClient routercommand.RoutingServiceClient, routing map[string]interface{}, targetVersion string) error {
 	built, err := buildHotRoutingConfig(routing)
 	if err != nil {
 		return err
 	}
-	return applyBuiltRoutingConfigHot(ctx, routingClient, built, defaultXrayRoutingAddRuleMaxBytes)
+	return applyBuiltRoutingConfigHotForVersion(ctx, routingClient, built, defaultXrayRoutingAddRuleMaxBytes, targetVersion)
+}
+
+func applyRoutingRulesHot(ctx context.Context, routingClient routercommand.RoutingServiceClient, routing map[string]interface{}) error {
+	return applyRoutingRulesHotForVersion(ctx, routingClient, routing, "")
 }
 
 type routingHotUpdateError struct {
@@ -3366,6 +3398,7 @@ func (h *ChildManageHandler) manageRouting(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		defer clients.Connection.Close()
+		targetVersion := h.targetLocalXrayVersion()
 		err = performRoutingHotUpdate(
 			candidateRouting,
 			originalRouting,
@@ -3374,7 +3407,7 @@ func (h *ChildManageHandler) manageRouting(w http.ResponseWriter, r *http.Reques
 				// a timed-out candidate must not make the rollback context unusable.
 				applyCtx, cancelApply := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancelApply()
-				return applyRoutingRulesHot(applyCtx, clients.Routing, routing)
+				return applyRoutingRulesHotForVersion(applyCtx, clients.Routing, routing, targetVersion)
 			},
 			func() error { return writeJSONFileAtomic(configPath, config) },
 		)
@@ -3508,6 +3541,7 @@ func (h *ChildManageHandler) addInbound(ctx context.Context, handlerClient comma
 	if err != nil {
 		return fmt.Errorf("failed to build inbound config: %w", err)
 	}
+	rawConfig = adaptInboundConfigForTargetVersion(rawConfig, h.targetLocalXrayVersion())
 
 	// 先尝试删除同名的 tag，避免 "existing tag found" 错误
 	// 这种情况可能发生在：Xray 运行时存在该 tag，但配置文件中没有
@@ -3545,19 +3579,9 @@ func isInboundRuntimeAbsentError(err error) bool {
 }
 
 func (h *ChildManageHandler) addOutbound(ctx context.Context, handlerClient command.HandlerServiceClient, outbound map[string]interface{}) error {
-	outboundJSON, err := json.Marshal(outbound)
+	rawConfig, err := buildOutboundConfigForTargetVersion(outbound, h.targetLocalXrayVersion())
 	if err != nil {
-		return fmt.Errorf("failed to marshal outbound: %w", err)
-	}
-
-	outboundConfig := &conf.OutboundDetourConfig{}
-	if err := json.Unmarshal(outboundJSON, outboundConfig); err != nil {
-		return fmt.Errorf("failed to unmarshal outbound config: %w", err)
-	}
-
-	rawConfig, err := outboundConfig.Build()
-	if err != nil {
-		return fmt.Errorf("failed to build outbound config: %w", err)
+		return err
 	}
 
 	_, err = handlerClient.AddOutbound(ctx, &command.AddOutboundRequest{

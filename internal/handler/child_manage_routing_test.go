@@ -20,6 +20,7 @@ import (
 	xrpclient "github.com/violetaini/relaydock/internal/xrpc/client"
 	xrouter "github.com/xtls/xray-core/app/router"
 	routercommand "github.com/xtls/xray-core/app/router/command"
+	"github.com/xtls/xray-core/common/geodata"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -745,23 +746,34 @@ func postRemoteRoutingAction(t *testing.T, handler *RemoteManageHandler, serverI
 	return response.Body.Bytes()
 }
 
-func makeSyntheticDomainSlice(prefix string, count int) []*xrouter.Domain {
-	out := make([]*xrouter.Domain, 0, count)
+func makeSyntheticDomainSlice(prefix string, count int) []*geodata.DomainRule {
+	out := make([]*geodata.DomainRule, 0, count)
 	for i := 0; i < count; i++ {
-		out = append(out, &xrouter.Domain{
-			Type:  xrouter.Domain_Domain,
-			Value: fmt.Sprintf("%s-service-node-%06d.example.com", prefix, i),
+		out = append(out, &geodata.DomainRule{
+			Value: &geodata.DomainRule_Custom{
+				Custom: &geodata.Domain{
+					Type:  geodata.Domain_Domain,
+					Value: fmt.Sprintf("%s-service-node-%06d.example.com", prefix, i),
+				},
+			},
 		})
 	}
 	return out
 }
 
-func makeSyntheticCIDRSlice(count int) []*xrouter.CIDR {
-	out := make([]*xrouter.CIDR, 0, count)
+func makeSyntheticIPRuleSlice(count int, reverse bool) []*geodata.IPRule {
+	out := make([]*geodata.IPRule, 0, count)
 	for i := 0; i < count; i++ {
-		out = append(out, &xrouter.CIDR{
-			Ip:     []byte{10, byte(i >> 16), byte(i >> 8), byte(i)},
-			Prefix: 32,
+		out = append(out, &geodata.IPRule{
+			Value: &geodata.IPRule_Custom{
+				Custom: &geodata.CIDRRule{
+					Cidr: &geodata.CIDR{
+						Ip:     []byte{10, byte(i >> 16), byte(i >> 8), byte(i)},
+						Prefix: 32,
+					},
+					ReverseMatch: reverse,
+				},
+			},
 		})
 	}
 	return out
@@ -798,7 +810,7 @@ func TestApplyBuiltRoutingConfigHotChunksOverDefault4MiBServer(t *testing.T) {
 			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "direct"}, Domain: makeSyntheticDomainSlice("cn-a", 45000)},
 			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "direct"}, Domain: makeSyntheticDomainSlice("cn-b", 45000)},
 			{TargetTag: &xrouter.RoutingRule_BalancingTag{BalancingTag: "auto-balancer"}, InboundTag: []string{"vless-in"}, Domain: makeSyntheticDomainSlice("oversized", 110000)},
-			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "blocked"}, Geoip: []*xrouter.GeoIP{{CountryCode: "ADS", Cidr: makeSyntheticCIDRSlice(420000)}}},
+			{TargetTag: &xrouter.RoutingRule_Tag{Tag: "blocked"}, Ip: makeSyntheticIPRuleSlice(300000, false)},
 		},
 	}
 	fullSize := proto.Size(built)
@@ -837,9 +849,7 @@ func TestApplyBuiltRoutingConfigHotChunksOverDefault4MiBServer(t *testing.T) {
 		}
 		for _, r := range cfg.Rule {
 			totalDomains += len(r.Domain)
-			for _, g := range r.Geoip {
-				totalCIDRs += len(g.Cidr)
-			}
+			totalCIDRs += len(r.Ip)
 			if r.GetBalancingTag() == "auto-balancer" {
 				sawBalancerRule = true
 				if len(r.InboundTag) != 1 || r.InboundTag[0] != "vless-in" {
@@ -851,7 +861,7 @@ func TestApplyBuiltRoutingConfigHotChunksOverDefault4MiBServer(t *testing.T) {
 	if activeBalancers != 1 || !sawBalancerRule {
 		t.Fatalf("expected balancer registered and preserved: balancers=%d sawRule=%t", activeBalancers, sawBalancerRule)
 	}
-	if totalDomains != 200000 || totalCIDRs != 420000 {
+	if totalDomains != 200000 || totalCIDRs != 300000 {
 		t.Fatalf("mismatch in applied matchers: domains=%d cidrs=%d", totalDomains, totalCIDRs)
 	}
 }
@@ -874,7 +884,7 @@ func TestBuildRoutingHotRuleRequestsRejectsUnsafeSplits(t *testing.T) {
 		Rule: []*xrouter.RoutingRule{
 			{
 				TargetTag: &xrouter.RoutingRule_Tag{Tag: "proxy"},
-				Geoip:     []*xrouter.GeoIP{{CountryCode: "CN", ReverseMatch: true, Cidr: makeSyntheticCIDRSlice(420000)}},
+				Ip:        makeSyntheticIPRuleSlice(300000, true),
 			},
 		},
 	}

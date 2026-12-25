@@ -8,6 +8,7 @@ import (
 
 	xrouter "github.com/xtls/xray-core/app/router"
 	routercommand "github.com/xtls/xray-core/app/router/command"
+	"github.com/xtls/xray-core/common/geodata"
 	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/protobuf/proto"
@@ -43,13 +44,12 @@ func buildHotRoutingConfig(routing map[string]interface{}) (*xrouter.Config, err
 }
 
 func validateRoutingMatches(config *xrouter.Config) error {
-	// Match the fields used by Xray's BuildCondition without creating matchers or loading geodata again.
 	for index, rule := range config.Rule {
 		if rule == nil {
 			continue
 		}
 		if len(rule.InboundTag)+len(rule.Networks)+len(rule.Protocol)+len(rule.UserEmail)+len(rule.Attributes)+
-			len(rule.Geoip)+len(rule.SourceGeoip)+len(rule.LocalGeoip)+len(rule.Domain)+len(rule.Process) == 0 &&
+			len(rule.Ip)+len(rule.SourceIp)+len(rule.LocalIp)+len(rule.Domain)+len(rule.Process)+len(rule.LocalOs) == 0 &&
 			rule.PortList == nil && rule.SourcePortList == nil && rule.LocalPortList == nil && rule.VlessRouteList == nil {
 			return fmt.Errorf("routing rule #%d %w", index+1, errRoutingNoMatch)
 		}
@@ -58,7 +58,11 @@ func validateRoutingMatches(config *xrouter.Config) error {
 }
 
 func applyBuiltRoutingConfigHot(ctx context.Context, routingClient routercommand.RoutingServiceClient, built *xrouter.Config, maxRequestBytes int) error {
-	requests, err := buildRoutingHotRuleRequests(built, maxRequestBytes)
+	return applyBuiltRoutingConfigHotForVersion(ctx, routingClient, built, maxRequestBytes, "")
+}
+
+func applyBuiltRoutingConfigHotForVersion(ctx context.Context, routingClient routercommand.RoutingServiceClient, built *xrouter.Config, maxRequestBytes int, targetVersion string) error {
+	requests, err := buildRoutingHotRuleRequestsForVersion(built, maxRequestBytes, targetVersion)
 	if err != nil {
 		return err
 	}
@@ -71,6 +75,10 @@ func applyBuiltRoutingConfigHot(ctx context.Context, routingClient routercommand
 }
 
 func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]*routercommand.AddRuleRequest, error) {
+	return buildRoutingHotRuleRequestsForVersion(built, maxRequestBytes, "")
+}
+
+func buildRoutingHotRuleRequestsForVersion(built *xrouter.Config, maxRequestBytes int, targetVersion string) ([]*routercommand.AddRuleRequest, error) {
 	if built == nil {
 		return nil, errors.New("build routing config: nil router config")
 	}
@@ -78,7 +86,7 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 		maxRequestBytes = defaultXrayRoutingAddRuleMaxBytes
 	}
 
-	fullReq, fullSize, err := buildRoutingAddRuleRequest(built, false)
+	fullReq, fullSize, err := buildRoutingAddRuleRequestForVersion(built, false, targetVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +98,7 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 		DomainStrategy: built.DomainStrategy,
 		BalancingRule:  built.BalancingRule,
 	}
-	shellReq, shellSize, err := buildRoutingAddRuleRequest(shellCfg, false)
+	shellReq, shellSize, err := buildRoutingAddRuleRequestForVersion(shellCfg, false, targetVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +130,6 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 			balancers = built.BalancingRule
 		}
 
-		// Estimate packed config wire size in O(1) per rule, then verify exact envelope size.
 		end := cursor
 		configBudget := maxRequestBytes - routingEnvelopeMaxBytes
 		if isFirstBatch {
@@ -137,7 +144,6 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 
 		accumulated := 0
 		for end < len(expanded) {
-			// Repeated submessage field overhead in protobuf is tag (1 byte) + length varint (<= 5 bytes).
 			itemCost := proto.Size(expanded[end]) + 6
 			if end > cursor && accumulated+itemCost > configBudget {
 				break
@@ -156,7 +162,7 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 				BalancingRule:  balancers,
 				Rule:           expanded[cursor:end],
 			}
-			req, reqSize, err := buildRoutingAddRuleRequest(candidateCfg, !isFirstBatch)
+			req, reqSize, err := buildRoutingAddRuleRequestForVersion(candidateCfg, !isFirstBatch, targetVersion)
 			if err != nil {
 				return nil, err
 			}
@@ -169,7 +175,6 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 
 		if batchReq == nil {
 			if isFirstBatch && len(balancers) > 0 {
-				// Balancers plus rule #0 exceeded maxRequestBytes together; register balancers first cleanly.
 				requests = append(requests, shellReq)
 				continue
 			}
@@ -184,7 +189,14 @@ func buildRoutingHotRuleRequests(built *xrouter.Config, maxRequestBytes int) ([]
 }
 
 func buildRoutingAddRuleRequest(cfg *xrouter.Config, shouldAppend bool) (*routercommand.AddRuleRequest, int, error) {
-	message := xserial.ToTypedMessage(cfg)
+	return buildRoutingAddRuleRequestForVersion(cfg, shouldAppend, "")
+}
+
+func buildRoutingAddRuleRequestForVersion(cfg *xrouter.Config, shouldAppend bool, targetVersion string) (*routercommand.AddRuleRequest, int, error) {
+	message, err := encodeRouterConfigTypedMessageForVersion(cfg, targetVersion)
+	if err != nil {
+		return nil, 0, err
+	}
 	if message == nil {
 		return nil, 0, errors.New("build routing typed message")
 	}
@@ -203,20 +215,21 @@ func cloneRoutingRule(src *xrouter.RoutingRule) *xrouter.RoutingRule {
 		TargetTag:      src.TargetTag,
 		RuleTag:        src.RuleTag,
 		Domain:         src.Domain,
-		Geoip:          src.Geoip,
+		Ip:             src.Ip,
 		PortList:       src.PortList,
 		Networks:       src.Networks,
-		SourceGeoip:    src.SourceGeoip,
+		SourceIp:       src.SourceIp,
 		SourcePortList: src.SourcePortList,
 		UserEmail:      src.UserEmail,
 		InboundTag:     src.InboundTag,
 		Protocol:       src.Protocol,
 		Attributes:     src.Attributes,
-		LocalGeoip:     src.LocalGeoip,
+		LocalIp:        src.LocalIp,
 		LocalPortList:  src.LocalPortList,
 		VlessRouteList: src.VlessRouteList,
 		Process:        src.Process,
 		Webhook:        src.Webhook,
+		LocalOs:        src.LocalOs,
 	}
 }
 
@@ -228,8 +241,15 @@ func singleRuleFitsRequest(rule *xrouter.RoutingRule, strategy xrouter.Config_Do
 	if proto.Size(cfg)+routingEnvelopeMaxBytes <= maxRequestBytes {
 		return true
 	}
-	_, reqSize, err := buildRoutingAddRuleRequest(cfg, true)
-	return err == nil && reqSize <= maxRequestBytes
+	message := xserial.ToTypedMessage(cfg)
+	if message == nil {
+		return false
+	}
+	req := &routercommand.AddRuleRequest{
+		Config:       message,
+		ShouldAppend: true,
+	}
+	return proto.Size(req) <= maxRequestBytes
 }
 
 func expandRoutingRuleForMaxBytes(rule *xrouter.RoutingRule, strategy xrouter.Config_DomainStrategy, maxRequestBytes int, depth int) ([]*xrouter.RoutingRule, error) {
@@ -250,32 +270,32 @@ func expandRoutingRuleForMaxBytes(rule *xrouter.RoutingRule, strategy xrouter.Co
 		}
 	}
 
-	type geoipAccessor struct {
+	type ipAccessor struct {
 		name string
-		get  func(*xrouter.RoutingRule) []*xrouter.GeoIP
-		set  func(*xrouter.RoutingRule, []*xrouter.GeoIP)
+		get  func(*xrouter.RoutingRule) []*geodata.IPRule
+		set  func(*xrouter.RoutingRule, []*geodata.IPRule)
 	}
-	accessors := []geoipAccessor{
+	accessors := []ipAccessor{
 		{
 			name: "ip",
-			get:  func(r *xrouter.RoutingRule) []*xrouter.GeoIP { return r.Geoip },
-			set:  func(r *xrouter.RoutingRule, v []*xrouter.GeoIP) { r.Geoip = v },
+			get:  func(r *xrouter.RoutingRule) []*geodata.IPRule { return r.Ip },
+			set:  func(r *xrouter.RoutingRule, v []*geodata.IPRule) { r.Ip = v },
 		},
 		{
 			name: "sourceIP",
-			get:  func(r *xrouter.RoutingRule) []*xrouter.GeoIP { return r.SourceGeoip },
-			set:  func(r *xrouter.RoutingRule, v []*xrouter.GeoIP) { r.SourceGeoip = v },
+			get:  func(r *xrouter.RoutingRule) []*geodata.IPRule { return r.SourceIp },
+			set:  func(r *xrouter.RoutingRule, v []*geodata.IPRule) { r.SourceIp = v },
 		},
 		{
 			name: "localIP",
-			get:  func(r *xrouter.RoutingRule) []*xrouter.GeoIP { return r.LocalGeoip },
-			set:  func(r *xrouter.RoutingRule, v []*xrouter.GeoIP) { r.LocalGeoip = v },
+			get:  func(r *xrouter.RoutingRule) []*geodata.IPRule { return r.LocalIp },
+			set:  func(r *xrouter.RoutingRule, v []*geodata.IPRule) { r.LocalIp = v },
 		},
 	}
 	for _, accessor := range accessors {
 		entries := accessor.get(rule)
-		if canSplitGeoIPSlice(entries) {
-			chunks, err := splitRoutingGeoIPChunks(rule, entries, accessor.set, strategy, maxRequestBytes, depth)
+		if canSplitIPRuleSlice(entries) {
+			chunks, err := splitRoutingIPRuleChunks(rule, entries, accessor.set, strategy, maxRequestBytes, depth)
 			if err == nil {
 				return chunks, nil
 			}
@@ -286,8 +306,6 @@ func expandRoutingRuleForMaxBytes(rule *xrouter.RoutingRule, strategy xrouter.Co
 }
 
 func splitRoutingDomainChunks(rule *xrouter.RoutingRule, strategy xrouter.Config_DomainStrategy, maxRequestBytes int, depth int) ([]*xrouter.RoutingRule, error) {
-	// If non-domain fields themselves exceed budget (e.g. both Domain and Geoip are >3 MiB),
-	// first split the non-domain oversized dimension so each piece can then slice Domain cleanly.
 	baseOnly := cloneRoutingRule(rule)
 	baseOnly.Domain = rule.Domain[:1]
 	if !singleRuleFitsRequest(baseOnly, strategy, maxRequestBytes) {
@@ -329,49 +347,49 @@ func splitRoutingDomainChunks(rule *xrouter.RoutingRule, strategy xrouter.Config
 	return chunks, nil
 }
 
-func canSplitGeoIPSlice(entries []*xrouter.GeoIP) bool {
-	if len(entries) == 0 {
+func ipRuleIsReversed(entry *geodata.IPRule) bool {
+	if entry == nil {
 		return false
 	}
-	totalCIDRs := 0
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		if entry.GetReverseMatch() {
-			return false
-		}
-		totalCIDRs += len(entry.Cidr)
+	if custom := entry.GetCustom(); custom != nil && custom.GetReverseMatch() {
+		return true
 	}
-	return totalCIDRs > 1
+	if geo := entry.GetGeoip(); geo != nil && geo.GetReverseMatch() {
+		return true
+	}
+	return false
 }
 
-func splitRoutingGeoIPChunks(
+func canSplitIPRuleSlice(entries []*geodata.IPRule) bool {
+	if len(entries) <= 1 {
+		return false
+	}
+	for _, entry := range entries {
+		if ipRuleIsReversed(entry) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitRoutingIPRuleChunks(
 	rule *xrouter.RoutingRule,
-	entries []*xrouter.GeoIP,
-	setter func(*xrouter.RoutingRule, []*xrouter.GeoIP),
+	entries []*geodata.IPRule,
+	setter func(*xrouter.RoutingRule, []*geodata.IPRule),
 	strategy xrouter.Config_DomainStrategy,
 	maxRequestBytes int,
 	depth int,
 ) ([]*xrouter.RoutingRule, error) {
-	cidrs := make([]*xrouter.CIDR, 0)
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		cidrs = append(cidrs, entry.Cidr...)
-	}
-	if len(cidrs) <= 1 {
-		return nil, fmt.Errorf("geoip condition exceeds %d bytes", maxRequestBytes)
+	if len(entries) <= 1 {
+		return nil, fmt.Errorf("ip condition exceeds %d bytes", maxRequestBytes)
 	}
 
 	baseOnly := cloneRoutingRule(rule)
-	// Empty CountryCode ensures Xray BuildOptimizedGeoIPMatcher creates an exact IPSet for each chunk.
-	setter(baseOnly, []*xrouter.GeoIP{{Cidr: cidrs[:1]}})
+	setter(baseOnly, entries[:1])
 	if !singleRuleFitsRequest(baseOnly, strategy, maxRequestBytes) {
-		withoutThisGeoIP := cloneRoutingRule(rule)
-		setter(withoutThisGeoIP, nil)
-		expandedBases, err := expandRoutingRuleForMaxBytes(withoutThisGeoIP, strategy, maxRequestBytes, depth+1)
+		withoutThisIP := cloneRoutingRule(rule)
+		setter(withoutThisIP, nil)
+		expandedBases, err := expandRoutingRuleForMaxBytes(withoutThisIP, strategy, maxRequestBytes, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -379,7 +397,7 @@ func splitRoutingGeoIPChunks(
 		for _, base := range expandedBases {
 			combined := cloneRoutingRule(base)
 			setter(combined, entries)
-			subChunks, err := splitRoutingGeoIPChunks(combined, entries, setter, strategy, maxRequestBytes, depth+1)
+			subChunks, err := splitRoutingIPRuleChunks(combined, entries, setter, strategy, maxRequestBytes, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -389,25 +407,23 @@ func splitRoutingGeoIPChunks(
 	}
 
 	var chunks []*xrouter.RoutingRule
-	for start := 0; start < len(cidrs); {
-		end := maxFittingEndIndex(len(cidrs)-start, func(count int) bool {
+	for start := 0; start < len(entries); {
+		end := maxFittingEndIndex(len(entries)-start, func(count int) bool {
 			candidate := cloneRoutingRule(rule)
-			setter(candidate, []*xrouter.GeoIP{{Cidr: cidrs[start : start+count]}})
+			setter(candidate, entries[start:start+count])
 			return singleRuleFitsRequest(candidate, strategy, maxRequestBytes)
 		})
 		if end == 0 {
-			return nil, fmt.Errorf("single CIDR matcher exceeds %d bytes", maxRequestBytes)
+			return nil, fmt.Errorf("single IP matcher exceeds %d bytes", maxRequestBytes)
 		}
 		part := cloneRoutingRule(rule)
-		setter(part, []*xrouter.GeoIP{{Cidr: cidrs[start : start+end]}})
+		setter(part, entries[start:start+end])
 		chunks = append(chunks, part)
 		start += end
 	}
 	return chunks, nil
 }
 
-// maxFittingEndIndex returns the largest count in [0, total] for which fits(count) is true,
-// assuming fits(count) is monotonic non-increasing with respect to count.
 func maxFittingEndIndex(total int, fits func(count int) bool) int {
 	if total <= 0 || !fits(1) {
 		return 0
@@ -424,9 +440,6 @@ func maxFittingEndIndex(total int, fits func(count int) bool) int {
 	hi := lo + step
 	if hi > total {
 		hi = total + 1
-	} else {
-		// fits(lo+step) was false, so upper bound is lo+step (exclusive).
-		// Check loop condition guarantees hi fits strictly above valid range.
 	}
 	for lo+1 < hi {
 		mid := lo + (hi-lo)/2

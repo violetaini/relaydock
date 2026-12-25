@@ -33,11 +33,6 @@ func senderSettings() *serial.TypedMessage {
 		StreamSettings: &internet.StreamConfig{
 			ProtocolName: "tcp",
 		},
-		MultiplexSettings: &proxyman.MultiplexingConfig{
-			Enabled:         true,
-			Concurrency:     8,
-			XudpProxyUDP443: "reject",
-		},
 		TargetStrategy: internet.DomainStrategy_USE_IP,
 	})
 }

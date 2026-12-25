@@ -112,10 +112,11 @@ func fetchViaXrayUTLS(ctx context.Context, addr string, port int, cfg *tls.Confi
 	if tcp, ok := rawConn.(*net.TCPConn); ok {
 		_ = tcp.SetDeadline(time.Now().Add(timeout))
 	}
-	uConn := xtls.GeneraticUClient(rawConn, cfg)
-	if err := uConn.HandshakeContext(ctx); err != nil {
+	uConn, err := xtls.ChromeClient(ctx, rawConn, cfg)
+	if err != nil {
 		return "", err
 	}
+	defer uConn.Close()
 	certs := uConn.ConnectionState().PeerCertificates
 	if len(certs) == 0 {
 		return "", errors.New("no peer certificate received (xray-utls)")

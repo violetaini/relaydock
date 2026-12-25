@@ -75,7 +75,7 @@ func detectBlockAndOutboundTags(ctx context.Context, rm *RemoteManageHandler, se
 		if tag != "" {
 			existing[tag] = true
 		}
-		if protocol == "blackhole" {
+		if protocol == "blackhole" || isCatchAllFreedomBlockOutbound(ob) {
 			if tag == "blocked" || tag == "block" {
 				blockTag = tag
 			} else if blockTag == "" && tag != "" {

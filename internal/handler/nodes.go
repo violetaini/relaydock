@@ -1992,31 +1992,39 @@ func (h *nodesHandler) deleteRemoteRoutedOutbound(ctx context.Context, serverNam
 }
 
 // outboundTargetsAddr 判断一个 xray outbound 的目标地址是否落在 addrSet 且端口为 port。
-// 兼容 vless/vmess(settings.vnext[])与 trojan/ss/anytls/...(settings.servers[])两种结构。
+// 同时兼容 Xray v26.12+ 扁平 settings.address/port 与旧版 settings.vnext[] / settings.servers[]。
 func outboundTargetsAddr(ob map[string]any, addrSet map[string]bool, port int) bool {
 	settings, _ := ob["settings"].(map[string]any)
 	if settings == nil {
 		return false
 	}
+	matchMap := func(m map[string]any) bool {
+		if m == nil {
+			return false
+		}
+		addr, _ := m["address"].(string)
+		if !addrSet[addr] {
+			return false
+		}
+		p := 0
+		switch v := m["port"].(type) {
+		case float64:
+			p = int(v)
+		case int:
+			p = v
+		case int64:
+			p = int(v)
+		}
+		return p == port
+	}
+	if matchMap(settings) {
+		return true
+	}
 	check := func(arrKey string) bool {
 		arr, _ := settings[arrKey].([]interface{})
 		for _, e := range arr {
 			em, _ := e.(map[string]any)
-			if em == nil {
-				continue
-			}
-			addr, _ := em["address"].(string)
-			if !addrSet[addr] {
-				continue
-			}
-			p := 0
-			switch v := em["port"].(type) {
-			case float64:
-				p = int(v)
-			case int:
-				p = v
-			}
-			if p == port {
+			if matchMap(em) {
 				return true
 			}
 		}

@@ -149,6 +149,9 @@ func extractOutboundTarget(ob map[string]any) (string, int) {
 		}
 		return strings.TrimSpace(addr), port
 	}
+	if a, p := pickAddrPort(settings); a != "" && p > 0 {
+		return a, p
+	}
 	if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
 		if first, ok := vnext[0].(map[string]any); ok {
 			if a, p := pickAddrPort(first); a != "" && p > 0 {
