@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_SOURCE_SHA: 8b0247d68054b74e6ab21b795d7772d0e60a9633 # Agent v0.4.55
+  AGENT_SOURCE_SHA: 4f3dd88c351f1f9fcb971427debf936230e226eb # Agent v0.4.56
 
 jobs:
   verify:
@@ -477,7 +477,7 @@ jobs:
           subject-path: 'release/*'
 
       - name: Create release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@7328c0b6ca940af2e15c575577c40f7ed73f0d9c # v3
         with:
           draft: false
           prerelease: false
