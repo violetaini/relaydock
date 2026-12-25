@@ -54,6 +54,7 @@ var supportedProtocolLatencyProxyTypes = map[string]string{
 	"ssh":         "ssh",
 	"mieru":       "mieru",
 	"chitanda":    "chitanda",
+	"tsubasa":     "tsubasa",
 }
 
 // ProtocolLatencyTarget is one complete Mihomo proxy object serialized as JSON.

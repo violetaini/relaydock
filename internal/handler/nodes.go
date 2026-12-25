@@ -513,13 +513,13 @@ func hasTrustedManagedChitandaCapability(node storage.Node) bool {
 		nodeType = "physical"
 	}
 	return valid && marker &&
-		canonicalManagedProtocol(node.Protocol) == "chitanda" &&
+		(canonicalManagedProtocol(node.Protocol) == "chitanda" || canonicalManagedProtocol(node.Protocol) == "tsubasa") &&
 		nodeType == "physical" && isDatabaseManagedNode(&node)
 }
 
 // prepareManagedNodeConfigUpdate strips any client-supplied marker. A trusted
-// marker survives only when a server-bound physical classic-AES or Chitanda node keeps the
-// same multi-user capability.
+// marker survives only when a server-bound physical classic-AES, Chitanda, or
+// Tsubasa node keeps the same multi-user capability.
 func prepareManagedNodeConfigUpdate(existing storage.Node, incomingClash, incomingParsed string) (string, string) {
 	_, _, oldCipher, oldValid := sanitizeManagedShadowsocksConfig(existing.ClashConfig)
 	cleanClash, _, newCipher, newValid := sanitizeManagedShadowsocksConfig(incomingClash)
@@ -527,8 +527,9 @@ func prepareManagedNodeConfigUpdate(existing storage.Node, incomingClash, incomi
 
 	preserveSS := hasTrustedManagedShadowsocksCapability(existing) && oldValid && newValid &&
 		isClassicManagedShadowsocksCipher(oldCipher) && oldCipher == newCipher
+	existingProto := canonicalManagedProtocol(existing.Protocol)
 	preserveChitanda := hasTrustedManagedChitandaCapability(existing) && oldValid && newValid &&
-		canonicalManagedProtocol(existing.Protocol) == "chitanda"
+		(existingProto == "chitanda" || existingProto == "tsubasa")
 	if preserveSS || preserveChitanda {
 		cleanClash = setManagedShadowsocksMarker(cleanClash)
 		if parsedValid && (preserveChitanda || parsedCipher == oldCipher) {

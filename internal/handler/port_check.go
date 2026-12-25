@@ -64,7 +64,7 @@ func parsePortCheckNetworks(protocol, rawNetwork string) ([]string, error) {
 	}
 
 	switch canonicalManagedProtocol(protocol) {
-	case "wireguard", "hysteria":
+	case "wireguard", "hysteria", "tsubasa":
 		return []string{"udp"}, nil
 	case "dokodemo-door", "tunnel", "anydoor", "chitanda", "shadowsocks":
 		return []string{"tcp", "udp"}, nil

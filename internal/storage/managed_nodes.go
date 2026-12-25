@@ -515,6 +515,7 @@ var managedGrantProtocolAliases = map[string]string{
 	"anytls":        "anytls",
 	"snell":         "snell",
 	"chitanda":      "chitanda",
+	"tsubasa":       "tsubasa",
 	"dokodemo-door": "dokodemo-door",
 	"dokodemo":      "dokodemo-door",
 	"tunnel":        "tunnel",
@@ -524,7 +525,7 @@ var managedGrantProtocolProfileFamilies = map[string]string{
 	"vless-tcp-none": "vless", "vless-reality": "vless", "vless-tcp-tls": "vless", "vless-grpc-tls": "vless", "vless-wss": "vless", "vless-ws": "vless",
 	"vmess-tcp-none": "vmess", "vmess-tcp-tls": "vmess", "vmess-grpc-tls": "vmess", "vmess-wss": "vmess", "vmess-ws": "vmess",
 	"trojan-tcp-tls": "trojan", "trojan-reality": "trojan", "trojan-grpc-tls": "trojan", "trojan-wss": "trojan",
-	"shadowsocks-classic": "shadowsocks", "shadowsocks-2022": "shadowsocks", "hysteria2": "hysteria", "socks5": "socks", "http": "http", "anytls": "anytls", "snell": "snell", "chitanda": "chitanda", "chitanda-stream": "chitanda", "chitanda-h2": "chitanda", "chitanda-h3": "chitanda", "chitanda-auto": "chitanda", "chitanda-h1": "chitanda", "dokodemo-door": "dokodemo-door", "dokodemo": "dokodemo-door", "tunnel": "tunnel",
+	"shadowsocks-classic": "shadowsocks", "shadowsocks-2022": "shadowsocks", "hysteria2": "hysteria", "socks5": "socks", "http": "http", "anytls": "anytls", "snell": "snell", "chitanda": "chitanda", "chitanda-stream": "chitanda", "chitanda-h2": "chitanda", "chitanda-h3": "chitanda", "chitanda-auto": "chitanda", "chitanda-h1": "chitanda", "tsubasa": "tsubasa", "tsubasa-quic": "tsubasa", "dokodemo-door": "dokodemo-door", "dokodemo": "dokodemo-door", "tunnel": "tunnel",
 }
 
 func canonicalManagedGrantProtocol(protocol string) (string, bool) {
@@ -761,6 +762,15 @@ func SelfServiceNodeProtocolProfile(protocolName, clashConfig string) (string, b
 			}
 			return "chitanda-stream", true
 		}
+	case "tsubasa":
+		look := ""
+		if l, ok := config["look"].(string); ok {
+			look = strings.ToLower(strings.TrimSpace(l))
+		}
+		if look == "quic" {
+			return "tsubasa-quic", true
+		}
+		return "tsubasa", true
 	}
 	return "", false
 }
@@ -779,7 +789,9 @@ func (g UserServerGrant) AllowsNodeProtocol(protocol, clashConfig string) bool {
 		return false
 	}
 	for _, allowed := range g.AllowedProtocolProfiles {
-		if allowed == profile || (protocol == "chitanda" && (allowed == "chitanda" || allowed == "chitanda-h2" && profile == "chitanda-stream")) {
+		if allowed == profile ||
+			(protocol == "chitanda" && (allowed == "chitanda" || allowed == "chitanda-h2" && profile == "chitanda-stream")) ||
+			(protocol == "tsubasa" && allowed == "tsubasa") {
 			return true
 		}
 	}
@@ -993,12 +1005,12 @@ func SelfServiceNodeProtocolEligible(protocolName, clashConfig string) bool {
 	switch protocolName {
 	case "vless", "vmess", "trojan", "snell", "socks", "socks5", "http", "hysteria", "hysteria2", "hy2", "wireguard":
 		return true
-	case "ss", "shadowsocks", "chitanda":
+	case "ss", "shadowsocks", "chitanda", "tsubasa":
 		var config map[string]interface{}
 		if json.Unmarshal([]byte(clashConfig), &config) != nil {
 			return false
 		}
-		if protocolName == "chitanda" {
+		if protocolName == "chitanda" || protocolName == "tsubasa" {
 			multiUser, ok := ManagedMarkerValue(config)
 			return ok && multiUser
 		}

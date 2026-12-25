@@ -1785,7 +1785,7 @@ func inboundClientListKey(protocol string, settings map[string]interface{}) (str
 	switch protocol {
 	case "vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria", "hysteria2", "hy2":
 		preferred = "clients"
-	case "anytls", "snell", "chitanda":
+	case "anytls", "snell", "chitanda", "tsubasa":
 		preferred = "users"
 	case "socks", "http":
 		preferred = "accounts"
@@ -1812,7 +1812,7 @@ func inboundCredentialPrimaryKey(protocol string) string {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "vless", "vmess":
 		return "id"
-	case "trojan", "anytls", "shadowsocks", "ss":
+	case "trojan", "anytls", "shadowsocks", "ss", "tsubasa":
 		return "password"
 	case "snell", "chitanda":
 		return "psk"

@@ -294,6 +294,33 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		}
 		proxy["transport"] = transport
 		proxy["udp"] = true
+		if qcc, ok := settings["quic_cc"].(string); ok && strings.TrimSpace(qcc) != "" {
+			proxy["quic-cc"] = strings.ToLower(strings.TrimSpace(qcc))
+		}
+		if fm, ok := settings["fec_mode"].(string); ok && strings.TrimSpace(fm) != "" {
+			proxy["fec-mode"] = strings.ToLower(strings.TrimSpace(fm))
+		} else if fm, ok := settings["fec"].(string); ok && strings.TrimSpace(fm) != "" {
+			proxy["fec-mode"] = strings.ToLower(strings.TrimSpace(fm))
+		}
+		if harq, ok := settings["harq"].(bool); ok {
+			proxy["harq"] = harq
+		}
+		if cal, ok := settings["calibrate"].(bool); ok {
+			proxy["calibrate"] = cal
+		}
+		if ql, ok := settings["quic_look"].(bool); ok && ql {
+			proxy["quic-look"] = true
+			if lt, ok := settings["look_target"].(string); ok && strings.TrimSpace(lt) != "" {
+				if host, _, err := net.SplitHostPort(strings.TrimSpace(lt)); err == nil && host != "" {
+					proxy["look-name"] = host
+				} else {
+					proxy["look-name"] = strings.TrimSpace(lt)
+				}
+			}
+		}
+		if cip, ok := settings["cipher"].(string); ok && strings.TrimSpace(cip) != "" {
+			proxy["cipher"] = strings.ToLower(strings.TrimSpace(cip))
+		}
 
 		if transport == "stream" {
 			// RawStream: no path, no sni, no tls
@@ -329,6 +356,41 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 					proxy["sni"] = serverHost
 				}
 			}
+		}
+
+	case "tsubasa":
+		proxy["type"] = "tsubasa"
+		proxy["udp"] = true
+		if pw, ok := settings["password"].(string); ok && pw != "" {
+			proxy["password"] = pw
+		} else if client != nil {
+			if pw, ok := client["password"].(string); ok && pw != "" {
+				proxy["password"] = pw
+			}
+			storage.SetManagedMarker(proxy)
+		}
+		if look, ok := settings["look"].(string); ok && strings.TrimSpace(look) != "" {
+			proxy["look"] = strings.ToLower(strings.TrimSpace(look))
+		}
+		if lt, ok := settings["look_target"].(string); ok && strings.TrimSpace(lt) != "" {
+			if host, _, err := net.SplitHostPort(strings.TrimSpace(lt)); err == nil && host != "" {
+				proxy["sni"] = host
+			} else {
+				proxy["sni"] = strings.TrimSpace(lt)
+			}
+		}
+		if obfs, ok := settings["obfs"].(bool); ok && obfs {
+			prefix := "tls"
+			if p, ok := settings["obfs_prefix"].(string); ok && strings.TrimSpace(p) != "" {
+				prefix = strings.ToLower(strings.TrimSpace(p))
+			}
+			proxy["obfs"] = prefix
+		}
+		if fec, ok := settings["fec"].(bool); ok {
+			proxy["fec"] = fec
+		}
+		if harq, ok := settings["harq"].(bool); ok {
+			proxy["harq"] = harq
 		}
 
 	default:

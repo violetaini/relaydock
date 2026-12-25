@@ -274,6 +274,9 @@ func (h *RemoteManageHandler) rebuildDatabaseAuthorizedInboundClients(
 		if protocol == "chitanda" && len(clients) > 0 {
 			delete(settings, "psk")
 		}
+		if protocol == "tsubasa" && len(clients) > 0 {
+			delete(settings, "password")
+		}
 		if protocol == "wireguard" {
 			provisionable, provenanceErr := h.repo.ManagedWireGuardInboundAuthorityProvisionable(ctx, serverID, config.InboundTag)
 			if provenanceErr != nil {

@@ -41,6 +41,7 @@ const (
 	ProxyTypeSOCKS5       = "socks5"
 	ProxyTypeSnell        = "snell"
 	ProxyTypeChitanda     = "chitanda"
+	ProxyTypeTsubasa      = "tsubasa"
 )
 
 // Common network types

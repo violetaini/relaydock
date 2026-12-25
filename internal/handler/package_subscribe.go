@@ -804,6 +804,12 @@ func applyCredToProxy(proxy map[string]any, protocol string, cred map[string]any
 			proxy["password"] = password
 			return true
 		}
+	case "tsubasa":
+		storage.DeleteManagedMarker(proxy)
+		if password, ok := cred["password"].(string); ok && password != "" {
+			proxy["password"] = password
+			return true
+		}
 	case "snell", "chitanda":
 		storage.DeleteManagedMarker(proxy)
 		// Snell v4/v5 & Chitanda: 每用户 psk → clash 节点的 psk 字段(逐用户独立密钥)。

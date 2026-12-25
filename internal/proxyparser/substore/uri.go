@@ -319,6 +319,8 @@ func (p *URIProducer) Produce(proxies []Proxy, outputType string, opts *ProduceO
 			uri, err = p.encodeMieru(proxy)
 		case "chitanda":
 			uri, err = p.encodeChitanda(proxy)
+		case "tsubasa":
+			uri, err = p.encodeTsubasa(proxy)
 		default:
 			// Skip unsupported proxy types instead of returning error
 			continue
@@ -1513,6 +1515,27 @@ func (p *URIProducer) encodeChitanda(proxy Proxy) (string, error) {
 	if GetBool(proxy, "skip-cert-verify") {
 		params.Set("skip-cert-verify", "true")
 	}
+	if qcc := strings.ToLower(strings.TrimSpace(GetString(proxy, "quic-cc"))); qcc != "" {
+		params.Set("quic-cc", qcc)
+	}
+	if fm := strings.ToLower(strings.TrimSpace(GetString(proxy, "fec-mode"))); fm != "" {
+		params.Set("fec-mode", fm)
+	}
+	if GetBool(proxy, "harq") {
+		params.Set("harq", "true")
+	}
+	if GetBool(proxy, "calibrate") {
+		params.Set("calibrate", "true")
+	}
+	if GetBool(proxy, "quic-look") {
+		params.Set("quic-look", "true")
+		if ln := strings.TrimSpace(GetString(proxy, "look-name")); ln != "" {
+			params.Set("look-name", ln)
+		}
+	}
+	if cip := strings.ToLower(strings.TrimSpace(GetString(proxy, "cipher"))); cip != "" {
+		params.Set("cipher", cip)
+	}
 
 	query := params.Encode()
 	var uri string
@@ -1522,4 +1545,48 @@ func (p *URIProducer) encodeChitanda(proxy Proxy) (string, error) {
 		uri = fmt.Sprintf("chitanda://%s@%s:%d#%s", url.QueryEscape(psk), server, port, uriEncodeComponent(name))
 	}
 	return uri, nil
+}
+
+// encodeTsubasa encodes a Tsubasa proxy to a yamabiko/tsubasa-compatible tsubasa:// share link.
+func (p *URIProducer) encodeTsubasa(proxy Proxy) (string, error) {
+	name := GetString(proxy, "name")
+	server := GetString(proxy, "server")
+	port := GetInt(proxy, "port")
+	password := GetString(proxy, "password")
+	if password == "" {
+		password = GetString(proxy, "psk")
+	}
+	if server == "" || port == 0 || password == "" {
+		return "", fmt.Errorf("invalid tsubasa proxy: missing server, port, or password")
+	}
+
+	params := url.Values{}
+	if transport := strings.ToLower(strings.TrimSpace(GetString(proxy, "transport"))); transport != "" && transport != "udp" {
+		params.Set("transport", transport)
+	}
+	look := strings.ToLower(strings.TrimSpace(GetString(proxy, "look")))
+	if look != "" {
+		params.Set("look", look)
+	}
+	if sni := strings.TrimSpace(GetString(proxy, "sni")); sni != "" {
+		params.Set("sni", sni)
+	}
+	if look == "" {
+		if obfs := strings.ToLower(strings.TrimSpace(GetString(proxy, "obfs"))); obfs != "" && obfs != "none" && obfs != "false" {
+			if obfs == "true" {
+				obfs = "tls"
+			}
+			params.Set("obfs", obfs)
+		}
+	}
+
+	hostPort := fmt.Sprintf("%s:%d", server, port)
+	if strings.Contains(server, ":") && !strings.HasPrefix(server, "[") {
+		hostPort = fmt.Sprintf("[%s]:%d", server, port)
+	}
+	query := params.Encode()
+	if query != "" {
+		return fmt.Sprintf("tsubasa://%s@%s?%s#%s", url.PathEscape(password), hostPort, query, uriEncodeComponent(name)), nil
+	}
+	return fmt.Sprintf("tsubasa://%s@%s#%s", url.PathEscape(password), hostPort, uriEncodeComponent(name)), nil
 }

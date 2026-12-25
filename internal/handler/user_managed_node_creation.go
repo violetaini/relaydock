@@ -307,6 +307,8 @@ func validateUserManagedStreamProfile(inbound map[string]interface{}, protocol, 
 		validProfile = network == "hysteria" && security == "tls"
 	case "chitanda":
 		validProfile = (network == "tcp" || network == "") && (security == "tls" || security == "none")
+	case "tsubasa":
+		validProfile = (network == "udp" || network == "tcp" || network == "") && security == "none"
 	}
 	if !validProfile {
 		return fmt.Errorf("%w: unsupported protocol, transport, and security combination", storage.ErrManagedInvalidArgument)
@@ -462,7 +464,7 @@ func validateUserManagedInboundShape(request map[string]interface{}) (map[string
 		return nil, nil, "", "", fmt.Errorf("%w: invalid inbound tag", storage.ErrManagedInvalidArgument)
 	}
 	switch protocol {
-	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "chitanda":
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "chitanda", "tsubasa":
 	default:
 		return nil, nil, "", "", fmt.Errorf("%w: unsupported inbound protocol", storage.ErrManagedInvalidArgument)
 	}
@@ -533,7 +535,7 @@ func validateUserManagedInboundShape(request map[string]interface{}) (map[string
 			credential, err = validateUserManagedCredentialPlaceholder(settings, "accounts", "user", "pass")
 		}
 	case "chitanda":
-		if err = validateUserManagedObjectKeys(settings, "settings", "users", "psk", "path", "transport", "fallback", "server_id", "strict_sni", "replay_file"); err == nil {
+		if err = validateUserManagedObjectKeys(settings, "settings", "users", "psk", "path", "transport", "fallback", "server_id", "strict_sni", "replay_file", "quic_cc", "fec_mode", "fec", "harq", "calibrate", "quic_look", "look_target", "cipher"); err == nil {
 			if _, hasUsers := settings["users"]; hasUsers {
 				credential, err = validateUserManagedCredentialPlaceholder(settings, "users", "psk", "email", "level")
 				if err == nil && len(wireGuardStringValue(credential["psk"])) < 32 {
@@ -541,6 +543,17 @@ func validateUserManagedInboundShape(request map[string]interface{}) (map[string
 				}
 			} else if psk := wireGuardStringValue(settings["psk"]); len(psk) < 32 {
 				err = fmt.Errorf("%w: chitanda psk must contain at least 32 bytes", storage.ErrManagedInvalidArgument)
+			}
+		}
+	case "tsubasa":
+		if err = validateUserManagedObjectKeys(settings, "settings", "users", "password", "look", "look_target", "obfs", "obfs_prefix", "fec", "harq", "reorder", "window_lo", "window_hi", "max_wire", "policy", "max_rate", "idle_seconds", "no_tail_repair"); err == nil {
+			if _, hasUsers := settings["users"]; hasUsers {
+				credential, err = validateUserManagedCredentialPlaceholder(settings, "users", "password", "email", "level")
+				if err == nil && strings.TrimSpace(wireGuardStringValue(credential["password"])) == "" {
+					err = fmt.Errorf("%w: tsubasa password is required", storage.ErrManagedInvalidArgument)
+				}
+			} else if strings.TrimSpace(wireGuardStringValue(settings["password"])) == "" {
+				err = fmt.Errorf("%w: tsubasa password is required", storage.ErrManagedInvalidArgument)
 			}
 		}
 	}
@@ -649,10 +662,13 @@ func replaceInboundCredential(settings map[string]interface{}, protocol string, 
 	}
 	key := "clients"
 	switch canonicalManagedProtocol(protocol) {
-	case "snell", "anytls", "chitanda":
+	case "snell", "anytls", "chitanda", "tsubasa":
 		key = "users"
 		if canonicalManagedProtocol(protocol) == "chitanda" {
 			delete(settings, "psk")
+		}
+		if canonicalManagedProtocol(protocol) == "tsubasa" {
+			delete(settings, "password")
 		}
 	case "socks", "http":
 		key = "accounts"

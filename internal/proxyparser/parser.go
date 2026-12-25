@@ -1693,7 +1693,84 @@ func parseChitandaURL(uri string) (map[string]any, error) {
 	if udpStr := queryParams["udp"]; udpStr == "false" || udpStr == "0" {
 		node["udp"] = false
 	}
+	if qcc := strings.ToLower(strings.TrimSpace(queryParams["quic-cc"])); qcc != "" {
+		node["quic-cc"] = qcc
+	}
+	if fm := strings.ToLower(strings.TrimSpace(queryParams["fec-mode"])); fm != "" {
+		node["fec-mode"] = fm
+	}
+	if queryParams["harq"] == "true" || queryParams["harq"] == "1" {
+		node["harq"] = true
+	}
+	if queryParams["calibrate"] == "true" || queryParams["calibrate"] == "1" {
+		node["calibrate"] = true
+	}
+	if queryParams["quic-look"] == "true" || queryParams["quic-look"] == "1" {
+		node["quic-look"] = true
+		if ln := strings.TrimSpace(queryParams["look-name"]); ln != "" {
+			node["look-name"] = ln
+		}
+	}
+	if cip := strings.ToLower(strings.TrimSpace(queryParams["cipher"])); cip != "" {
+		node["cipher"] = cip
+	}
 
+	return node, nil
+}
+
+func parseTsubasaURL(uri string) (map[string]any, error) {
+	rest := strings.TrimPrefix(uri, "tsubasa://")
+	name := "Tsubasa"
+	if hashIdx := strings.Index(rest, "#"); hashIdx != -1 {
+		if decoded := safeDecodeURIComponent(rest[hashIdx+1:]); decoded != "" {
+			name = decoded
+		}
+		rest = rest[:hashIdx]
+	}
+
+	queryParams := map[string]string{}
+	mainPart := rest
+	if qIdx := strings.Index(rest, "?"); qIdx != -1 {
+		mainPart = rest[:qIdx]
+		if parsed, err := url.ParseQuery(rest[qIdx+1:]); err == nil {
+			for k, vals := range parsed {
+				if len(vals) > 0 {
+					queryParams[strings.ToLower(k)] = vals[0]
+				}
+			}
+		}
+	}
+	mainPart = strings.TrimSuffix(mainPart, "/")
+
+	atIdx := strings.LastIndex(mainPart, "@")
+	if atIdx == -1 {
+		return nil, fmt.Errorf("invalid tsubasa url: missing @")
+	}
+
+	password := safeDecodeURIComponent(mainPart[:atIdx])
+	serverPart := mainPart[atIdx+1:]
+	server, port := parseServerPortWithDefault(serverPart, 443)
+
+	node := map[string]any{
+		"name":     name,
+		"type":     "tsubasa",
+		"server":   server,
+		"port":     port,
+		"password": password,
+		"udp":      true,
+	}
+	if transport := strings.ToLower(strings.TrimSpace(queryParams["transport"])); transport != "" {
+		node["transport"] = transport
+	}
+	if look := strings.ToLower(strings.TrimSpace(queryParams["look"])); look != "" {
+		node["look"] = look
+	}
+	if sni := strings.TrimSpace(queryParams["sni"]); sni != "" {
+		node["sni"] = sni
+	}
+	if obfs := strings.ToLower(strings.TrimSpace(queryParams["obfs"])); obfs != "" && obfs != "none" {
+		node["obfs"] = obfs
+	}
 	return node, nil
 }
 
@@ -1701,6 +1778,8 @@ func Parse(uri string) (map[string]any, error) {
 	uri = strings.TrimSpace(uri)
 
 	switch {
+	case strings.HasPrefix(uri, "tsubasa://"):
+		return parseTsubasaURL(uri)
 	case strings.HasPrefix(uri, "vmess://"):
 		return parseVmessURL(uri)
 	case strings.HasPrefix(uri, "ssr://"):
