@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_SOURCE_SHA: aaa1e5f4018a248c18795039da128a816f090979 # Agent v0.4.53
+  AGENT_SOURCE_SHA: f0aeb72b71b3369a3161607762c98c707061bb22 # Agent v0.4.54
 
 jobs:
   verify:
@@ -62,7 +62,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - name: Verify embedded frontend snapshot
@@ -140,7 +140,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - name: Build
@@ -173,7 +173,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - name: Build
@@ -218,7 +218,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - name: Build
@@ -272,7 +272,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
           cache-dependency-path: agent-src/go.sum
 
@@ -317,7 +317,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: false
 
       - name: Download current-run binaries
