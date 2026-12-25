@@ -303,12 +303,18 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 			proxy["fec-mode"] = strings.ToLower(strings.TrimSpace(fm))
 		} else if fm, ok := settings["fec"].(string); ok && strings.TrimSpace(fm) != "" {
 			proxy["fec-mode"] = strings.ToLower(strings.TrimSpace(fm))
+		} else {
+			proxy["fec-mode"] = "auto"
 		}
 		if harq, ok := settings["harq"].(bool); ok {
 			proxy["harq"] = harq
+		} else {
+			proxy["harq"] = true
 		}
 		if cal, ok := settings["calibrate"].(bool); ok {
 			proxy["calibrate"] = cal
+		} else {
+			proxy["calibrate"] = true
 		}
 		if ql, ok := settings["quic_look"].(bool); ok && ql {
 			proxy["quic-look"] = true
@@ -322,6 +328,8 @@ func (h *RemoteManageHandler) inboundToClashProxy(inbound map[string]interface{}
 		}
 		if cip, ok := settings["cipher"].(string); ok && strings.TrimSpace(cip) != "" {
 			proxy["cipher"] = strings.ToLower(strings.TrimSpace(cip))
+		} else {
+			proxy["cipher"] = "aes-256-gcm"
 		}
 
 		if transport == "stream" {
