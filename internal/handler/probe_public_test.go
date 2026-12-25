@@ -698,12 +698,12 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 		// Neither stack usable: primary falls back to IPv4 as before.
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv4", Status: "unsupported", At: at},
 		{ServerID: server.ID, Service: "youtube", Stack: "ipv6", Status: "error", At: at},
-		// By default all enabled services (including meta and instagram) are public;
+		// By default all enabled services (including meta and gemini) are public;
 		// admins can hide any subset via config.PublicServices.
 		{ServerID: server.ID, Service: "meta", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
 		{ServerID: server.ID, Service: "meta", Stack: "ipv6", Status: "unlocked", Region: "US", Detail: "facebook", At: at},
-		{ServerID: server.ID, Service: "instagram", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "post", At: at},
-		{ServerID: server.ID, Service: "instagram", Stack: "ipv6", Status: "blocked", Region: "US", Detail: "muted", At: at},
+		{ServerID: server.ID, Service: "gemini", Stack: "ipv4", Status: "unlocked", Region: "US", Detail: "post", At: at},
+		{ServerID: server.ID, Service: "gemini", Stack: "ipv6", Status: "blocked", Region: "US", Detail: "muted", At: at},
 	}); err != nil {
 		t.Fatalf("InsertStreamingResults: %v", err)
 	}
@@ -751,11 +751,11 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 	if _, shown := byService["meta"]; !shown {
 		t.Fatalf("meta should be visible on public probe API by default")
 	}
-	if _, shown := byService["instagram"]; !shown {
-		t.Fatalf("instagram should be visible on public probe API by default")
+	if _, shown := byService["gemini"]; !shown {
+		t.Fatalf("gemini should be visible on public probe API by default")
 	}
 
-	// Hide meta and instagram from public probe page via PublicServices config.
+	// Hide meta and gemini from public probe page via PublicServices config.
 	cfg := repo.StreamingConfig(ctx)
 	cfg.PublicServices = []string{"netflix", "disney", "youtube"}
 	if err := repo.SetStreamingConfig(ctx, cfg); err != nil {
@@ -768,11 +768,11 @@ func TestProbePublicStreamingDualStackSkipsUnsupported(t *testing.T) {
 	filteredServer := filteredPayload["servers"].([]any)[0].(map[string]any)
 	filteredEntries := filteredServer["streaming"].([]any)
 	if len(filteredEntries) != 3 {
-		t.Fatalf("filtered streaming=%#v, want 3 services after hiding meta/instagram", filteredEntries)
+		t.Fatalf("filtered streaming=%#v, want 3 services after hiding meta/gemini", filteredEntries)
 	}
 	for _, raw := range filteredEntries {
 		svc := raw.(map[string]any)["service"].(string)
-		if svc == "meta" || svc == "instagram" {
+		if svc == "meta" || svc == "gemini" {
 			t.Fatalf("expected %s to be hidden when excluded from public_services", svc)
 		}
 	}

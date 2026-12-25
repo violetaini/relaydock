@@ -12,7 +12,7 @@ const StreamingPluginID = "streaming"
 // StreamingServices mirrors the agent's curated checker list.
 var StreamingServices = []string{
 	"netflix", "disney", "youtube", "chatgpt", "spotify",
-	"tiktok", "max", "primevideo", "appletv", "bilibili", "meta", "instagram",
+	"tiktok", "max", "primevideo", "appletv", "bilibili", "meta", "gemini",
 }
 
 func ValidStreamingService(service string) bool {
