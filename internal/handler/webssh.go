@@ -213,10 +213,25 @@ func (h *WebSSHHandler) writeNodeStatus(w http.ResponseWriter, r *http.Request, 
 		detail = h.agentDetail(id)
 	}
 	filesSupported := h.filesCapable != nil && h.filesCapable(id)
-	respondJSON(w, http.StatusOK, map[string]any{
+	capability := ""
+	if h.repo != nil {
+		if installed, ierr := h.repo.InstalledPlugins(r.Context()); ierr == nil {
+			for _, plugin := range installed {
+				if plugin.ID == "webssh" {
+					capability = plugin.Capability
+					break
+				}
+			}
+		}
+	}
+	payload := map[string]any{
 		"enabled": node, "plugin_enabled": global, "agent_state": state, "agent_detail": detail,
 		"ready": global && node && state == "ready", "files_supported": filesSupported,
-	})
+	}
+	if capability != "" {
+		payload["capability"] = capability
+	}
+	respondJSON(w, http.StatusOK, payload)
 }
 
 func (h *WebSSHHandler) Configure(w http.ResponseWriter, r *http.Request) {
