@@ -262,6 +262,8 @@ func (h *nodesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleBatchRename(w, r)
 	case path == "tags" && r.Method == http.MethodGet:
 		h.handleListTags(w, r)
+	case path != "" && !strings.Contains(path, "/") && path != "batch" && path != "fetch-subscription" && path != "clear" && path != "batch-delete" && path != "batch-rename" && r.Method == http.MethodGet:
+		h.handleGetSingle(w, r, path)
 	default:
 		allowed := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 		methodNotAllowed(w, allowed...)
@@ -818,6 +820,7 @@ func (h *nodesHandler) handleBatchCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Nodes []nodeRequest `json:"nodes"`
 	}
@@ -829,6 +832,15 @@ func (h *nodesHandler) handleBatchCreate(w http.ResponseWriter, r *http.Request)
 
 	if len(req.Nodes) == 0 {
 		writeBadRequest(w, "节点列表不能为空")
+		return
+	}
+	isAdmin := userIsAdmin(r.Context(), h.repo, username)
+	maxBatch := 500
+	if !isAdmin {
+		maxBatch = 200
+	}
+	if len(req.Nodes) > maxBatch {
+		writeBadRequest(w, fmt.Sprintf("单次最多批量导入 %d 个节点", maxBatch))
 		return
 	}
 
@@ -858,7 +870,6 @@ func (h *nodesHandler) handleBatchCreate(w http.ResponseWriter, r *http.Request)
 
 	// Batch creation is also import-only; no caller may smuggle a server binding
 	// or inbound tag through subscription inventory.
-	isAdmin := userIsAdmin(r.Context(), h.repo, username)
 	for i := range nodes {
 		h.prepareImportedNode(r.Context(), &nodes[i], isAdmin)
 	}
@@ -1672,11 +1683,55 @@ func (h *nodesHandler) handleDelete(w http.ResponseWriter, r *http.Request, idSe
 	respondJSON(w, http.StatusOK, resp)
 }
 
-// 通过 inbound_tag 返回与节点关联的批次入站
+// handleGetSingle handles GET /api/admin/nodes/{id} (admin or owning user).
+func (h *nodesHandler) handleGetSingle(w http.ResponseWriter, r *http.Request, idSegment string) {
+	username := auth.UsernameFromContext(r.Context())
+	if username == "" {
+		writeError(w, http.StatusUnauthorized, errors.New("用户未认证"))
+		return
+	}
+	nodeID, err := strconv.ParseInt(strings.TrimSpace(idSegment), 10, 64)
+	if err != nil || nodeID <= 0 {
+		writeBadRequest(w, "无效的节点 ID")
+		return
+	}
+	if userIsAdmin(r.Context(), h.repo, username) {
+		node, err := h.repo.GetNodeByID(r.Context(), nodeID)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, storage.ErrNodeNotFound) {
+				status = http.StatusNotFound
+			}
+			writeError(w, status, err)
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"node": convertNode(node)})
+		return
+	}
+	visible, err := collectUserVisibleNodes(r.Context(), h.repo, username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	visible = substituteNodesForUser(r.Context(), h.repo, username, visible)
+	for _, candidate := range visible {
+		if candidate.ID == nodeID {
+			respondJSON(w, http.StatusOK, map[string]any{"node": convertNode(candidate)})
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, errors.New("节点不存在或无权访问"))
+}
+
+// 通过 inbound_tag 返回与节点关联的批次入站（仅管理员可查全局 batch_inbounds，防止跨租户元数据泄露）
 func (h *nodesHandler) handleGetRelatedInbounds(w http.ResponseWriter, r *http.Request, idSegment string) {
 	username := auth.UsernameFromContext(r.Context())
 	if username == "" {
 		writeError(w, http.StatusUnauthorized, errors.New("用户未认证"))
+		return
+	}
+	if !userIsAdmin(r.Context(), h.repo, username) {
+		writeError(w, http.StatusForbidden, errors.New("仅管理员可查看关联入站"))
 		return
 	}
 

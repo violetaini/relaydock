@@ -326,7 +326,10 @@ func (h *CertificateHandler) authenticateUser(w http.ResponseWriter, r *http.Req
 		return "", false
 	}
 	if userIsAdmin(r.Context(), h.repo, username) {
-		return username, true
+		// Normalize RoleAdmin callers (including renamed founders / secondary admins)
+		// to the canonical admin ownership namespace so system and admin certificates
+		// remain accessible regardless of admin username.
+		return "admin", true
 	}
 	// 普通用户：检查页面权限与服务配额（必须具有有效服务器授权）
 	cfg := loadUserPermConfig(r.Context(), h.repo)
@@ -538,6 +541,18 @@ func (h *CertificateHandler) UpdateCertificate(w http.ResponseWriter, r *http.Re
 		respondJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "泛域名证书必须使用 DNS-01 验证"})
 		return
 	}
+	isAdmin := h.requireAdmin(r)
+	if !isAdmin {
+		if req.RemoteServerID > 0 || (req.DeployTarget != "" && req.DeployTarget != "none") || req.DeployCertPath != "" || req.DeployKeyPath != "" || req.AutoDeploy {
+			respondJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "仅管理员可配置证书自动部署或服务器部署路径"})
+			return
+		}
+		req.RemoteServerID = 0
+		req.DeployTarget = "none"
+		req.DeployCertPath = ""
+		req.DeployKeyPath = ""
+		req.AutoDeploy = false
+	}
 	switch req.DeployTarget {
 	case "", "none":
 		req.DeployTarget = "none"
@@ -677,6 +692,18 @@ func (h *CertificateHandler) CreateCertificate(w http.ResponseWriter, r *http.Re
 	if strings.HasPrefix(req.Domain, "*.") && req.ChallengeMode != storage.CertChallengeDNS {
 		respondJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "泛域名证书必须使用 DNS-01 验证"})
 		return
+	}
+	isAdmin := h.requireAdmin(r)
+	if !isAdmin {
+		if req.RemoteServerID > 0 || (req.DeployTarget != "" && req.DeployTarget != "none") || req.DeployCertPath != "" || req.DeployKeyPath != "" || req.AutoDeploy {
+			respondJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "仅管理员可配置证书自动部署或服务器部署路径"})
+			return
+		}
+		req.RemoteServerID = 0
+		req.DeployTarget = "none"
+		req.DeployCertPath = ""
+		req.DeployKeyPath = ""
+		req.AutoDeploy = false
 	}
 	switch req.DeployTarget {
 	case "", "none":
@@ -1092,6 +1119,10 @@ func (h *CertificateHandler) SetAutoDeploy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if !h.requireAdmin(r) {
+		respondJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "仅管理员可修改自动部署设置"})
+		return
+	}
 	var req struct {
 		ID         int64 `json:"id"`
 		AutoDeploy bool  `json:"auto_deploy"`
@@ -2108,13 +2139,28 @@ func (h *CertificateHandler) UploadCertificate(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	result, err := h.acmeClient.ProcessCertResult(req.Domain, certBytes, keyBytes)
+	isAdmin := h.requireAdmin(r)
+	ownerScope := ""
+	if !isAdmin {
+		ownerScope = username
+	}
+	var result *acme.CertResult
+	if scoped, ok := h.acmeClient.(interface {
+		ProcessCertResultScoped(string, string, []byte, []byte) (*acme.CertResult, error)
+	}); ok {
+		result, err = scoped.ProcessCertResultScoped(ownerScope, req.Domain, certBytes, keyBytes)
+	} else {
+		result, err = h.acmeClient.ProcessCertResult(req.Domain, certBytes, keyBytes)
+	}
 	if err != nil {
 		respondJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": fmt.Sprintf("证书处理失败: %v", err)})
 		return
 	}
 
-	deployCertPath, deployKeyPath := certDeployPaths(req.Domain, "/usr/local/nginx/cert")
+	deployCertPath, deployKeyPath := "", ""
+	if isAdmin {
+		deployCertPath, deployKeyPath = certDeployPaths(req.Domain, "/usr/local/nginx/cert")
+	}
 
 	provider := "manual"
 	if result.Issuer != "" {
@@ -2126,8 +2172,8 @@ func (h *CertificateHandler) UploadCertificate(w http.ResponseWriter, r *http.Re
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	existing, err := h.repo.GetCertificateByDomain(ctx, req.Domain, 0)
-	if err == nil && existing != nil {
+	existing, err := h.repo.GetCertificateByDomain(ctx, req.Domain, 0, username)
+	if err == nil && existing != nil && userMatches(username, existing.Username) {
 		if err := h.repo.UpdateCertificateIssuedWithDefaultDeployPaths(ctx, existing.ID, result.CertPath, result.KeyPath, result.CertPEM, result.KeyPEM, result.IssueDate, result.ExpiryDate, deployCertPath, deployKeyPath); err != nil {
 			respondJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": fmt.Sprintf("更新证书失败: %v", err)})
 			return
@@ -2140,8 +2186,10 @@ func (h *CertificateHandler) UploadCertificate(w http.ResponseWriter, r *http.Re
 			respondJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": fmt.Sprintf("读取更新后的证书失败: %v", refreshErr)})
 			return
 		}
-		h.syncManagedXrayAfterMaterialUpdate(refreshed, result.CertPEM, result.KeyPEM)
-		h.checkMasterCertReady(refreshed)
+		if isAdmin {
+			h.syncManagedXrayAfterMaterialUpdate(refreshed, result.CertPEM, result.KeyPEM)
+			h.checkMasterCertReady(refreshed)
+		}
 		respondJSON(w, http.StatusOK, map[string]any{"success": true, "message": "证书已更新", "certificate_id": existing.ID})
 		return
 	}

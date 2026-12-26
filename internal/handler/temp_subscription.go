@@ -45,13 +45,32 @@ func generateTempSubCode() string {
 	return hex.EncodeToString(bytes)
 }
 
+const (
+	maxTempSubscriptions   = 1000
+	maxTempSubRequestBytes = 2 << 20
+)
+
 // 创建一个新的临时订阅
 func (s *TempSubscriptionStore) Create(proxies []any, maxAccess int, expireSeconds int) *TempSubscription {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 清理过期订阅
+	// 清理过期订阅；若仍超过上限则淘汰最早创建的条目，避免内存无限增长
 	s.cleanupLocked()
+	for len(s.subscriptions) >= maxTempSubscriptions {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range s.subscriptions {
+			if oldestKey == "" || v.CreatedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.CreatedAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.subscriptions, oldestKey)
+	}
 
 	id := generateTempSubCode()
 	// 确保唯一ID
@@ -191,6 +210,7 @@ type CreateTempSubResponse struct {
 }
 
 func (h *TempSubscriptionHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxTempSubRequestBytes)
 	var req CreateTempSubRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("invalid request body"))

@@ -7,88 +7,22 @@
     <meta name="color-scheme" content="dark light" />
     <link id="app-favicon" rel="icon" type="image/png" href="/brand.png" sizes="32x32" />
     <title>RelayDock Console</title>
-    <style>
-      html, body {
-        margin: 0;
-        padding: 0;
-        background-color: #0a0e1a;
-        color: #f8fafc;
-      }
-      .login-pending-screen {
-        box-sizing: border-box;
-        min-height: 100vh;
-        min-height: 100svh;
-        display: grid;
-        place-items: center;
-        padding: 24px;
-        background: radial-gradient(ellipse at 15% 20%, #e1f0eb, transparent 65%),
-          radial-gradient(ellipse at 85% 85%, #e9def2, transparent 65%), #e5e9ed;
-        color: #40384c;
-      }
-      .login-pending-content {
-        display: grid;
-        justify-items: center;
-        gap: 12px;
-        text-align: center;
-        font-size: 16px;
-        font-weight: 600;
-      }
-      .login-pending-arc {
-        width: clamp(54px, 10vw, 72px);
-        height: auto;
-        color: #3478ed;
-        animation: login-pending-spin 1.4s linear infinite;
-      }
-      .login-pending-arc circle {
-        stroke-dasharray: 76 126;
-        animation: login-pending-dash 1.4s ease-in-out infinite;
-      }
-      @keyframes login-pending-spin { to { transform: rotate(360deg); } }
-      @keyframes login-pending-dash {
-        0%, 100% { stroke-dasharray: 24 126; stroke-dashoffset: 0; }
-        50% { stroke-dasharray: 88 126; stroke-dashoffset: -12; }
-      }
-      html[data-theme="dark"] .login-pending-screen {
-        background: radial-gradient(ellipse at 15% 20%, #14261f, transparent 65%),
-          radial-gradient(ellipse at 85% 85%, #241a33, transparent 65%), #0d1117;
-        color: #e6e1ee;
-      }
-      html[data-theme="dark"] .login-pending-arc { color: #6ea8ff; }
-      @media (prefers-reduced-motion: reduce) {
-        .login-pending-arc, .login-pending-arc circle { animation: none; }
-      }
-      @font-face {
-        font-family: PanelLatin;
-        src: local("Times New Roman"), local("TimesNewRomanPSMT"), local("Times");
-        unicode-range: U+0000-024F;
-      }
-      @font-face {
-        font-family: PanelHan;
-        src: local("STKaiti"), local("华文楷体"), local("KaiTi"), local("楷体"), local("Kaiti SC"), local("BiauKai"), local("DFKai-SB");
-        unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-3134F;
-      }
-      html[data-font-preset="classic-serif"],
-      html[data-font-preset="classic-serif"] body,
-      html[data-font-preset="classic-serif"] body *,
-      html[data-font-preset="classic-serif"] body *::before,
-      html[data-font-preset="classic-serif"] body *::after {
-        font-family: PanelLatin, PanelHan, "Times New Roman", "STKaiti", "华文楷体", "KaiTi", "楷体", serif !important;
-      }
-    </style>
+    <style>html,body{color:#f8fafc;background-color:#0a0e1a;margin:0;padding:0}.login-pending-screen{box-sizing:border-box;color:#40384c;background:radial-gradient(at 15% 20%,#e1f0eb,#0000 65%),radial-gradient(at 85% 85%,#e9def2,#0000 65%),#e5e9ed;place-items:center;min-height:100svh;padding:24px;display:grid}.login-pending-content{text-align:center;justify-items:center;gap:12px;font-size:16px;font-weight:600;display:grid}.login-pending-arc{color:#3478ed;width:clamp(54px,10vw,72px);height:auto;animation:1.4s linear infinite login-pending-spin}.login-pending-arc circle{stroke-dasharray:76 126;animation:1.4s ease-in-out infinite login-pending-dash}@keyframes login-pending-spin{to{transform:rotate(360deg)}}@keyframes login-pending-dash{0%,to{stroke-dasharray:24 126;stroke-dashoffset:0}50%{stroke-dasharray:88 126;stroke-dashoffset:-12px}}html[data-theme=dark] .login-pending-screen{color:#e6e1ee;background:radial-gradient(at 15% 20%,#14261f,#0000 65%),radial-gradient(at 85% 85%,#241a33,#0000 65%),#0d1117}html[data-theme=dark] .login-pending-arc{color:#6ea8ff}@media (prefers-reduced-motion:reduce){.login-pending-arc,.login-pending-arc circle{animation:none}}@font-face{font-family:PanelLatin;src:local(Times New Roman),local(TimesNewRomanPSMT),local(Times);unicode-range:U+0-24F}@font-face{font-family:PanelHan;src:local(STKaiti),local(华文楷体),local(KaiTi),local(楷体),local(Kaiti SC),local(BiauKai),local(DFKai-SB);unicode-range:U+2E80-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-3134F}html[data-font-preset=classic-serif],html[data-font-preset=classic-serif] body,html[data-font-preset=classic-serif] body *,html[data-font-preset=classic-serif] body :before,html[data-font-preset=classic-serif] body :after{font-family:PanelLatin,PanelHan,Times New Roman,STKaiti,华文楷体,KaiTi,楷体,serif!important}</style>
     <script>
       (() => {
-        const saved = localStorage.getItem("arcway-theme");
-        const dark = saved !== "light";
-        document.documentElement.dataset.theme = dark ? "dark" : "light";
-        document.documentElement.style.colorScheme = dark ? "dark" : "light";
-        const serverStyle = document.documentElement.dataset.serverTheme;
-        document.documentElement.dataset.styleTheme = ["flat", "pixel", "anime"].includes(serverStyle) ? serverStyle : "flat";
-        const savedFont = localStorage.getItem("relaydock-font-preset") || localStorage.getItem("arcway-font-preset");
-        document.documentElement.dataset.fontPreset = savedFont === "default" ? "default" : "classic-serif";
+        try {
+          const saved = localStorage.getItem("relaydock-theme") || localStorage.getItem("arcway-theme");
+          const dark = saved !== "light";
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+          const serverStyle = document.documentElement.dataset.serverTheme;
+          document.documentElement.dataset.styleTheme = ["flat", "pixel", "anime"].includes(serverStyle) ? serverStyle : "flat";
+          const savedFont = localStorage.getItem("relaydock-font-preset") || localStorage.getItem("arcway-font-preset");
+          document.documentElement.dataset.fontPreset = savedFont === "default" ? "default" : "classic-serif";
+        } catch {}
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-DVDsL3aX.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/ui-C7AOwxl0.js">
+    <script type="module" crossorigin src="/assets/index-DpOrY1qv.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-DSCzGuin.css">
   </head>
   <body>

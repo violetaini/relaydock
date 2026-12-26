@@ -119,8 +119,10 @@ func (h *XUIMigrateHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	isArchive := ext == ".zip" || ext == ".tar.gz" || ext == ".tgz"
+	baseName := filepath.Base(header.Filename)
+	lowerName := strings.ToLower(baseName)
+	ext := strings.ToLower(filepath.Ext(baseName))
+	isArchive := ext == ".zip" || ext == ".tgz" || strings.HasSuffix(lowerName, ".tar.gz")
 	isDB := ext == ".db" || ext == ".sqlite"
 	isJSON := ext == ".json"
 
@@ -136,7 +138,7 @@ func (h *XUIMigrateHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	tempFile := filepath.Join(tmpDir, header.Filename)
+	tempFile := filepath.Join(tmpDir, baseName)
 	out, err := os.OpenFile(tempFile, os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to write temp file")

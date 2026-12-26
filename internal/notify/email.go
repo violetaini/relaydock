@@ -394,8 +394,8 @@ func sendEmailMailgun(ctx context.Context, cfg EmailConfig, recipients []string,
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("Mailgun API 错误 (status %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("Mailgun API 请求失败 (HTTP %d)", resp.StatusCode)
 	}
 	return nil
 }
@@ -438,8 +438,8 @@ func postJSONEmail(ctx context.Context, endpoint, bearerToken string, payload an
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("%s API 错误 (status %d): %s", label, resp.StatusCode, strings.TrimSpace(string(raw)))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%s API 请求失败 (HTTP %d)", label, resp.StatusCode)
 	}
 	return nil
 }

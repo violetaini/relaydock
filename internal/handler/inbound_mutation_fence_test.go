@@ -23,6 +23,7 @@ func TestChildXrayServiceLifecycleSerializesInboundMutations(t *testing.T) {
 			serviceEntered := make(chan struct{})
 			serviceRelease := make(chan struct{})
 			handler := &ChildManageHandler{
+				configToken:              "test-child-token",
 				inboundMutationFencePath: filepath.Join(t.TempDir(), "inbound-fences.json"),
 				inboundMutationFences:    make(map[string]inboundMutationFenceState),
 				serviceControlCommand: func(service, actualAction string) ([]byte, error) {
@@ -39,6 +40,7 @@ func TestChildXrayServiceLifecycleSerializesInboundMutations(t *testing.T) {
 			response := httptest.NewRecorder()
 			body := fmt.Sprintf(`{"service":"xray","action":%q}`, action)
 			request := httptest.NewRequest(http.MethodPost, "/api/child/services/control", strings.NewReader(body))
+			request.Header.Set("Authorization", "Bearer test-child-token")
 			requestDone := make(chan struct{})
 			go func() {
 				handler.HandleServiceControl(response, request)

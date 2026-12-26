@@ -203,7 +203,7 @@ func (h *tcpingHandler) resolveRequests(ctx context.Context, requests []TCPingRe
 			resolved[index] = resolvedTCPingRequest{resolveStatus: http.StatusUnprocessableEntity, resolveError: fmt.Sprintf("节点 %d 缺少有效的服务器地址", node.ID)}
 			continue
 		}
-		if strings.TrimSpace(request.OverrideServer) != "" && request.OverridePort > 0 {
+		if isAdmin && strings.TrimSpace(request.OverrideServer) != "" && request.OverridePort > 0 {
 			request.Host = strings.TrimSpace(request.OverrideServer)
 			request.Port = request.OverridePort
 		}
@@ -265,7 +265,16 @@ func (h *tcpingHandler) probeResolved(ctx context.Context, resolved []resolvedTC
 		protocol := canonicalProbeProtocol(item.node.Protocol)
 		if isDirectTCPProbeProtocol(protocol) {
 			timeout := normalizedTCPingTimeout(item.request.Timeout)
-			addr := net.JoinHostPort(item.request.Host, strconv.Itoa(item.request.Port))
+			dialHost := item.request.Host
+			if item.publicOnly {
+				publicIP, pubErr := resolvePublicProbeHost(ctx, dialHost)
+				if pubErr != nil {
+					responses[index] = TCPingResponse{Error: "禁止探测内网或保留地址", Probe: "tcp_ping"}
+					continue
+				}
+				dialHost = publicIP
+			}
+			addr := net.JoinHostPort(dialHost, strconv.Itoa(item.request.Port))
 			start := time.Now()
 			conn, dialErr := net.DialTimeout("tcp", addr, timeout)
 			if dialErr != nil {

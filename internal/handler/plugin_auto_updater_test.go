@@ -48,7 +48,15 @@ func TestPluginAutoUpdateSettingAndBackgroundUpgrade(t *testing.T) {
 	v21Digest := fmt.Sprintf("%x", sha256.Sum256(v21Bundle))
 
 	serveVersion := "2.0.0"
-	market.approvedDigest = nil
+	market.approvedDigest = func(id, version string) string {
+		if id == "webssh" && version == "2.0.0" {
+			return v2Digest
+		}
+		if id == "webssh" && version == "2.0.1" {
+			return v21Digest
+		}
+		return ""
+	}
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
 		case "catalog.json":
@@ -125,9 +133,9 @@ func TestPluginAutoUpdateSettingAndBackgroundUpgrade(t *testing.T) {
 	if rec := call("PUT", "/api/admin/plugins/auto-update", founderToken, origin, `{"enabled":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("re-enable failed: %d %s", rec.Code, rec.Body.String())
 	}
-	if count := market.AutoUpgradeInstalled(context.Background()); count != 1 {
-		t.Fatalf("expected 1 plugin auto-upgraded, got %d", count)
-	}
+	// ConfigureAutoUpdate may already trigger AutoUpgradeInstalled in the background;
+	// calling it synchronously guarantees completion before inspecting DB state.
+	_ = market.AutoUpgradeInstalled(context.Background())
 	ver, err := repo.InstalledPluginVersion(context.Background(), "webssh")
 	if err != nil || ver != "2.0.1" {
 		t.Fatalf("expected installed version 2.0.1, got %q err=%v", ver, err)

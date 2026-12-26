@@ -23,7 +23,7 @@ func registerTemplateRuleTools(s *server.MCPServer, b *bridge) {
 		mcpgo.WithArray("proxies", mcpgo.Required(), mcpgo.Description("代理节点数组(Clash 节点对象)")),
 	),
 		func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-			return b.send(ctx, http.MethodPost, "/api/admin/template-v3/preview-with-tags", argsBody(req))
+			return b.send(ctx, http.MethodPost, "/api/admin/template-v3/preview", argsBody(req))
 		})
 
 	s.AddTool(readTool("template_v3_analyze", "分析一份订阅 URL,提取节点的区域/tag 分布(用于评估筛选效果)。",

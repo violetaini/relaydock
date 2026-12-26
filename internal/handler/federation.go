@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -97,7 +98,86 @@ func writeFederationManagePayload(w http.ResponseWriter, session *securechan.Ses
 	_, _ = w.Write(payload)
 }
 
-// handleManage 转发一条 agent 管理命令(消费方指定 method/path/body,path 限定 /api/child/)。
+const maxFederationManageBodyBytes = 4 << 20
+
+// isAllowedFederatedChildRequest enforces a strict allowlist of canonical
+// (method, path) pairs that a federated consumer is permitted to forward to
+// the owner's agent. All host/owner takeover routes (webssh, agent control,
+// certs, nginx, raw xray config/install/remove, services control, warp
+// install/remove) are denied by default.
+func isAllowedFederatedChildRequest(method, rawPath string) (string, bool) {
+	if rawPath == "" || !strings.HasPrefix(rawPath, "/api/child/") {
+		return "", false
+	}
+	pathPart := strings.SplitN(rawPath, "?", 2)[0]
+	if strings.Contains(pathPart, "..") ||
+		strings.Contains(pathPart, "//") ||
+		strings.Contains(pathPart, "\\") ||
+		strings.Contains(pathPart, "%") {
+		return "", false
+	}
+	for i := 0; i < len(pathPart); i++ {
+		if pathPart[i] < 0x20 || pathPart[i] == 0x7f {
+			return "", false
+		}
+	}
+	cleanPath := strings.TrimSuffix(path.Clean(pathPart), "/")
+	if !strings.HasPrefix(cleanPath, "/api/child/") {
+		return "", false
+	}
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead:
+		switch cleanPath {
+		case "/api/child/health",
+			"/api/child/system/info",
+			"/api/child/services/status",
+			"/api/child/inbounds",
+			"/api/child/outbounds",
+			"/api/child/routing",
+			"/api/child/xray/status",
+			"/api/child/xray/system-config",
+			"/api/child/ports/check",
+			"/api/child/warp/status",
+			"/api/child/line-speedtest/status",
+			"/api/child/domains/latency":
+			return cleanPath, true
+		}
+	case http.MethodPost:
+		switch cleanPath {
+		case "/api/child/inbounds",
+			"/api/child/outbounds",
+			"/api/child/routing",
+			"/api/child/batch-apply",
+			"/api/child/limiter",
+			"/api/child/line-speedtest/run",
+			"/api/child/line-speedtest/install",
+			"/api/child/ports/check",
+			"/api/child/domains/latency",
+			"/api/child/validate-site",
+			"/api/child/scan":
+			return cleanPath, true
+		}
+	case http.MethodPut, http.MethodPatch:
+		switch cleanPath {
+		case "/api/child/inbounds",
+			"/api/child/outbounds",
+			"/api/child/routing",
+			"/api/child/limiter":
+			return cleanPath, true
+		}
+	case http.MethodDelete:
+		switch cleanPath {
+		case "/api/child/inbounds",
+			"/api/child/outbounds",
+			"/api/child/routing",
+			"/api/child/limiter":
+			return cleanPath, true
+		}
+	}
+	return cleanPath, false
+}
+
+// handleManage 转发一条 agent 管理命令(消费方指定 method/path/body,path 限定 allowlist 内的 /api/child/)。
 // 在 HTTPS 之上叠加令牌揭示的 ECDH 端到端加密:支持密钥交换、加密请求、明文降级三种形态。
 func (h *FederationHandler) handleManage(w http.ResponseWriter, r *http.Request, serverID int64) {
 	if r.Method != http.MethodPost {
@@ -126,14 +206,11 @@ func (h *FederationHandler) handleManage(w http.ResponseWriter, r *http.Request,
 	if req.Method == "" {
 		req.Method = http.MethodGet
 	}
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		cleanPath := strings.TrimSuffix(strings.SplitN(req.Path, "?", 2)[0], "/")
-		if cleanPath == "/api/child/xray/config" ||
-			cleanPath == "/api/child/xray/config/files" ||
-			strings.HasPrefix(cleanPath, "/api/child/xray/config-files") {
-			writeError(w, http.StatusForbidden, errors.New("federated raw Xray config writes are disabled; use owner-side managed operations"))
-			return
-		}
+	req.Method = strings.ToUpper(strings.TrimSpace(req.Method))
+	cleanPath, allowed := isAllowedFederatedChildRequest(req.Method, req.Path)
+	if !allowed {
+		writeError(w, http.StatusForbidden, errors.New("federated agent endpoint is not permitted"))
+		return
 	}
 	var body []byte
 	if req.BodyB64 != "" {
@@ -147,7 +224,6 @@ func (h *FederationHandler) handleManage(w http.ResponseWriter, r *http.Request,
 
 	var result []byte
 	var ferr error
-	cleanPath := strings.TrimSuffix(strings.SplitN(req.Path, "?", 2)[0], "/")
 	var routingRequest ChildRoutingRequest
 	if req.Method == http.MethodPost && cleanPath == "/api/child/routing" &&
 		json.Unmarshal(body, &routingRequest) == nil && isRoutingRuleHotAction(strings.ToLower(strings.TrimSpace(routingRequest.Action))) {
@@ -195,7 +271,17 @@ func fedToken(r *http.Request) string {
 // negotiateManage 处理握手/解密,返回明文 payload 及用于加密响应的 session(明文请求时为 nil)。
 func (h *FederationHandler) negotiateManage(w http.ResponseWriter, r *http.Request) ([]byte, *securechan.Session, error) {
 	token := fedToken(r)
-	body, _ := io.ReadAll(r.Body)
+	r.Body = http.MaxBytesReader(w, r.Body, maxFederationManageBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, errors.New("federation request body too large"))
+			return nil, nil, err
+		}
+		writeError(w, http.StatusBadRequest, errors.New("failed to read request body"))
+		return nil, nil, err
+	}
 
 	// 1. 密钥交换:消费方带临时公钥,拥有方生成自己的临时对并派生会话(令牌揭示),回带公钥。
 	if kx := r.Header.Get(fedKeyExchangeHeader); kx != "" {

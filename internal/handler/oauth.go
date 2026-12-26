@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -222,7 +223,8 @@ func (h *OAuthHandler) ExchangeOAuthCode(w http.ResponseWriter, r *http.Request)
 	}
 	h.exchangeMu.Unlock()
 
-	if !ok || time.Now().After(item.ExpiresAt) || item.Browser == "" || item.Browser != getOAuthCookie(r, "relaydock_oauth_exchange") {
+	cookieBrowser := getOAuthCookie(r, "relaydock_oauth_exchange")
+	if !ok || time.Now().After(item.ExpiresAt) || item.Browser == "" || subtle.ConstantTimeCompare([]byte(item.Browser), []byte(cookieBrowser)) != 1 {
 		writeJSONError(w, http.StatusUnauthorized, "invalid_or_expired_code")
 		return
 	}
@@ -661,7 +663,7 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 
-	if stateData.Provider != provider || stateData.Nonce != cookieNonce || cookieNonce == "" {
+	if stateData.Provider != provider || cookieNonce == "" || subtle.ConstantTimeCompare([]byte(stateData.Nonce), []byte(cookieNonce)) != 1 {
 		logger.Warn("[OAuth] CSRF Nonce 或提供商不匹配", "expected_provider", provider, "got", stateData.Provider)
 		http.Redirect(w, r, "/?oauth_error=csrf_validation_failed", http.StatusFound)
 		return
@@ -758,6 +760,11 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request, pr
 		} else {
 			matched, err := h.repo.GetUserByEmail(ctx, profile.Email)
 			if err == nil && matched.Username != "" {
+				if matched.Role == storage.RoleAdmin {
+					logger.Warn("[OAuth] 禁止通过邮箱自动关联管理员账号，请使用密码登录后在个人设置中手动绑定", "user", matched.Username, "provider", provider)
+					http.Redirect(w, r, "/?oauth_error=admin_autolink_blocked", http.StatusFound)
+					return
+				}
 				targetUser = &matched
 				// 自动建立绑定关联
 				_ = h.repo.BindOAuthIdentity(ctx, &storage.UserOAuthIdentity{
@@ -836,10 +843,15 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request, pr
 		logger.Info("[OAuth] 第三方账号首次登录，成功自动注册新用户", "username", username, "provider", provider)
 	}
 
-	// 5.4 校验用户状态
+	// 5.4 校验用户状态与双因素认证边界（已启用 2FA 的账号不允许通过 OAuth 绕过本地 TOTP）
 	if !targetUser.IsActive {
 		logger.Warn("[OAuth] 用户账号已被禁用", "username", targetUser.Username)
 		http.Redirect(w, r, "/?oauth_error=account_disabled", http.StatusFound)
+		return
+	}
+	if targetUser.TOTPEnabled {
+		logger.Warn("[OAuth] 账号已开启双因素认证，拒绝通过 OAuth 绕过 2FA", "username", targetUser.Username, "provider", provider)
+		http.Redirect(w, r, "/?oauth_error=totp_required", http.StatusFound)
 		return
 	}
 
@@ -1345,6 +1357,15 @@ func (h *OAuthHandler) getOIDCDiscovery(ctx context.Context, issuer string) (oid
 		// 部分 OIDC 提供商 userinfo 与 token 同域
 		doc.UserinfoEndpoint = issuer + "/userinfo"
 	}
+	for _, endpoint := range []string{doc.AuthorizationEndpoint, doc.TokenEndpoint, doc.UserinfoEndpoint, doc.JWKSURI} {
+		parsed, perr := url.Parse(strings.TrimSpace(endpoint))
+		if perr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+			return oidcDiscoveryDoc{}, errors.New("invalid oidc discovery: endpoint must use http(s) scheme")
+		}
+		if strings.HasPrefix(strings.ToLower(issuer), "https://") && parsed.Scheme != "https" {
+			return oidcDiscoveryDoc{}, errors.New("invalid oidc discovery: https issuer requires https endpoints")
+		}
+	}
 
 	h.oidcCacheMu.Lock()
 	h.oidcCache[issuer] = cachedDiscovery{doc: doc, fetchedAt: time.Now()}
@@ -1362,7 +1383,7 @@ func (h *OAuthHandler) loadConfig(ctx context.Context) (*OAuthConfig, error) {
 
 	cfg := &OAuthConfig{
 		AutoRegister:  true,
-		AutoLinkEmail: true,
+		AutoLinkEmail: false,
 	}
 
 	getBool := func(k string, def bool) bool {

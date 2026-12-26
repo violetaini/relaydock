@@ -34,11 +34,20 @@ const (
 	monitoringArchiveV141 = "d5cbda8d9eb6a03f175edb54cdf0d6992eb3d4654829aa5aaf1567f291fb527c"
 	monitoringArchiveV142 = "388dc00cd5ebb04764553d961bd450fa0feb66089b37d645279899dfa0c1bfe8"
 	monitoringArchiveV143 = "50511ec1aab93a1ec01c48f9e7aeb9bb86442607c4a2539d6e097a32012b5d13"
+	monitoringArchiveV144 = "0c06eb73b8b549110cd03fe15f4084b33dc62ea6e2b3e185eeb692c6bc88f2c7"
 	streamingArchiveV100  = "cd67a12df4f427bfea51f6ce3a8708f491a9c98f14b2975703c9e3145faa7efe"
+	streamingArchiveV101  = "146baba4290f4605b8a3d7f19c347336d633b44bc2e7f463144850d60144de8b"
 	webSSHArchiveV100     = "59ee7dfb3ac87f8c7432bfdbc50b73394d192d0ecfe6d7f135aa35116ec0cac9"
 	webSSHArchiveV101     = "fc6775c6c1087bbd0fa49f321ea54cef3be0bef2c8d16757c38594921ce2bf13"
 	webSSHArchiveV102     = "3e2ce329e9d6f1835bcf6f3f395cfdafcab0b74b3e6f62e99a7be001de2e1cc8"
 	webSSHArchiveV103     = "2c47f1f56a9a2aec06aa5c75f246ec92d77b4fbd95daf6f39490648bb3a8f551"
+	webSSHArchiveV200     = "091fbe77c17de216c0a5fc1a676ef487f2237a072185d1c5fc77828d4bac6659"
+	webSSHArchiveV201     = "7dc87156d7dcfb8c8e0968706b793ac5fc581310d52755a3b23baf290d0af7f6"
+	webSSHArchiveV202     = "0f6c6cca3eb2b22898299f3944bb4afa8d1856bdb6e9a4f1f41e818240f4027b"
+	webSSHArchiveV203     = "1acf80a708c36ad7c4cacafea5c054d69594e8de3b7879c9d4af13e23db09cf3"
+	webSSHArchiveV204     = "65f5df20f3c8538becc90e79f15d30f5fcc70f9718868aebd33908a468642898"
+	webSSHArchiveV205     = "fb1f32ad386d38b8451734f9caf91c34f764f4e167d81ae1bccbb3780c4fb9a1"
+	webSSHArchiveV206     = "f6ae217c8cbbd47a443bf36e43a32c41cb02245719fde79a41fa4d7b553d4631"
 )
 
 var pluginName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
@@ -128,10 +137,17 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return monitoringArchiveV142
 			case "1.4.3":
 				return monitoringArchiveV143
+			case "1.4.4":
+				return monitoringArchiveV144
 			}
 		}
-		if id == storage.StreamingPluginID && version == "1.0.0" {
-			return streamingArchiveV100
+		if id == storage.StreamingPluginID {
+			switch version {
+			case "1.0.0":
+				return streamingArchiveV100
+			case "1.0.1":
+				return streamingArchiveV101
+			}
 		}
 		if id == "webssh" {
 			switch version {
@@ -143,6 +159,20 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return webSSHArchiveV102
 			case "1.0.3":
 				return webSSHArchiveV103
+			case "2.0.0":
+				return webSSHArchiveV200
+			case "2.0.1":
+				return webSSHArchiveV201
+			case "2.0.2":
+				return webSSHArchiveV202
+			case "2.0.3":
+				return webSSHArchiveV203
+			case "2.0.4":
+				return webSSHArchiveV204
+			case "2.0.5":
+				return webSSHArchiveV205
+			case "2.0.6":
+				return webSSHArchiveV206
 			}
 		}
 		return ""
@@ -253,10 +283,10 @@ func (m *PluginMarket) installable(entry pluginCatalogEntry) bool {
 	if m.approvedDigest != nil {
 		pinned = m.approvedDigest(entry.ID, entry.Version)
 	}
-	if pinned != "" || entry.ID == storage.MonitoringPluginID || entry.ID == storage.StreamingPluginID {
-		return strings.EqualFold(entry.SHA256, pinned)
+	if pinned == "" {
+		return false
 	}
-	return true
+	return strings.EqualFold(entry.SHA256, pinned)
 }
 
 func (m *PluginMarket) pluginSettings(ctx context.Context, id string) (enabled, public bool, err error) {
@@ -532,9 +562,14 @@ func (m *PluginMarket) applyPluginUpgrade(ctx context.Context, installedVersion 
 	}
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
-	m.webSSH.lifecycle.Lock()
-	defer m.webSSH.lifecycle.Unlock()
+	if m.webSSH != nil {
+		m.webSSH.lifecycle.Lock()
+		defer m.webSSH.lifecycle.Unlock()
+	}
 	if operator != "" {
+		if m.webSSH == nil {
+			return false, http.StatusForbidden, "forbidden"
+		}
 		if active, ok := m.webSSH.identity(ctx, token); !ok || active.Username != operator {
 			return false, http.StatusForbidden, "forbidden"
 		}
@@ -745,56 +780,10 @@ func (m *PluginMarket) StartAutoUpdater(ctx context.Context) {
 	}
 }
 
-func (m *PluginMarket) upgradeWebSSHRenderer(ctx context.Context, installed string) (string, error) {
-	if enabled, err := m.repo.GetPluginsAutoUpdateEnabled(ctx); err != nil || !enabled {
-		return installed, nil
-	}
-	if time.Now().Before(m.nextRendererUpgrade) {
-		return installed, nil
-	}
-	m.nextRendererUpgrade = time.Now().Add(time.Minute)
-	entries, stale := m.entries(ctx, false)
-	if stale {
-		return installed, nil
-	}
-	var target *pluginCatalogEntry
-	for i := range entries {
-		if entries[i].ID == "webssh" && m.installable(entries[i]) && compareSemver(entries[i].Version, installed) > 0 {
-			target = &entries[i]
-			break
-		}
-	}
-	if target == nil {
-		return installed, nil
-	}
-	download, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	raw, err := m.fetch(download, "packages/webssh-"+target.Version+".json", maxPluginArchive)
-	if err != nil {
-		return installed, nil
-	}
-	if _, err := m.verifyArchiveForPanel("webssh", target.Version, target.SHA256, raw); err != nil {
-		return installed, nil
-	}
-	upgraded, err := m.repo.ReplaceInstalledPlugin(ctx, installed, target.InstalledPlugin, raw)
-	if err != nil {
-		return installed, nil
-	}
-	if upgraded {
-		logger.Info("Plugin upgraded", "plugin", "webssh", "from", installed, "version", target.Version, "capability", target.Capability)
-		return target.Version, nil
-	}
-	return m.repo.InstalledPluginVersion(ctx, "webssh")
-}
-
 func (m *PluginMarket) webSSHRenderer(ctx context.Context) (*verifiedRenderer, error) {
 	m.renderMu.Lock()
 	defer m.renderMu.Unlock()
 	version, err := m.repo.InstalledPluginVersion(ctx, "webssh")
-	if err != nil {
-		return nil, err
-	}
-	version, err = m.upgradeWebSSHRenderer(ctx, version)
 	if err != nil {
 		return nil, err
 	}
@@ -805,9 +794,12 @@ func (m *PluginMarket) webSSHRenderer(ctx context.Context) (*verifiedRenderer, e
 	if err != nil {
 		return nil, err
 	}
-	expectedDigest := storedDigest
-	if expectedDigest == "" && m.approvedDigest != nil {
+	expectedDigest := ""
+	if m.approvedDigest != nil {
 		expectedDigest = m.approvedDigest("webssh", version)
+	}
+	if expectedDigest == "" {
+		expectedDigest = storedDigest
 	}
 	archive, err := verifyPluginArchive("webssh", version, expectedDigest, raw)
 	if err != nil {

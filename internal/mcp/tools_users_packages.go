@@ -25,7 +25,7 @@ func registerUserPackageTools(s *server.MCPServer, b *bridge) {
 			if err != nil {
 				return mcpgo.NewToolResultError("username 必填"), nil
 			}
-			return b.get(ctx, "/api/admin/users/"+pathEscape(u))
+			return b.get(ctx, "/api/admin/users/"+pathEscape(u)+"/management")
 		})
 
 	// —— 用户:写 ——

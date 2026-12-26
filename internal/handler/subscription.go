@@ -1234,6 +1234,9 @@ func (h *SubscriptionHandler) generateFromTemplate(ctx context.Context, subscrib
 	if subscribeFile.TemplateFilename == "" {
 		return nil, errors.New("订阅未绑定模板")
 	}
+	if err := validateSafeRuleTemplateFilename(subscribeFile.TemplateFilename); err != nil {
+		return nil, err
+	}
 
 	templatePath := filepath.Join("rule_templates", subscribeFile.TemplateFilename)
 	templateContent, err := os.ReadFile(templatePath)

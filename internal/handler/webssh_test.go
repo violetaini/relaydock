@@ -295,7 +295,12 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 	}
 	bundle := []byte("tampered plugin")
 	market := NewPluginMarket(repo, nil)
-	market.approvedDigest = nil
+	market.approvedDigest = func(id, version string) string {
+		if id == "webssh" && version == "2.0.0" {
+			return upgradedDigest
+		}
+		return ""
+	}
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
 		case "catalog-v2.json":
@@ -316,9 +321,16 @@ func TestWebSSHRefreshesInstalledRendererAfterVerifyingNewArchive(t *testing.T) 
 			t.Fatalf("expected %s renderer, got %+v (%v)", expected, renderer, err)
 		}
 	}
+	// Tampered bundle is rejected by AutoUpgradeInstalled; renderer stays at 1.0.1 and does not write on GET.
+	if upgradedCount := market.AutoUpgradeInstalled(ctx); upgradedCount != 0 {
+		t.Fatalf("tampered bundle must not upgrade, got %d", upgradedCount)
+	}
 	assertVersion("1.0.1")
 	bundle = upgraded
-	market.nextRendererUpgrade = time.Time{}
+	market.nextRead = time.Time{}
+	if upgradedCount := market.AutoUpgradeInstalled(ctx); upgradedCount != 1 {
+		t.Fatalf("expected verified upgrade count 1, got %d", upgradedCount)
+	}
 	assertVersion("2.0.0")
 	if global, _, err := repo.WebSSHEnabled(ctx, 0); err != nil || global {
 		t.Fatalf("plugin upgrade changed the global switch: %t, %v", global, err)
@@ -429,10 +441,20 @@ func TestWebSSHMarketplaceAndNodeSettingsRequireFounder(t *testing.T) {
 	market.fetch = prevFetch
 	call("POST", installPath, founder, origin, "", 409, "")
 
-	// Manual catalog upgrade from 1.0.0 -> 2.0.0 without changing hardcoded digests
+	// Manual catalog upgrade from 1.0.0 -> 2.0.0 with pinned digest verification
 	v2Bundle := []byte(`{"id":"webssh","version":"2.0.0","capability":"webssh.v2","script":"console.log('komari v2')","style":"body{margin:0}","notices":"v2"}`)
 	v2Digest := fmt.Sprintf("%x", sha256.Sum256(v2Bundle))
-	market.approvedDigest = nil
+	market.approvedDigest = func(id, version string) string {
+		if id == "webssh" {
+			switch version {
+			case "1.0.0":
+				return digest
+			case "2.0.0":
+				return v2Digest
+			}
+		}
+		return ""
+	}
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {
 		switch path {
 		case "catalog-v2.json":

@@ -204,6 +204,13 @@ func probeProxyLandingCountry(p map[string]any) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	// SSRF 防护：严格校验代理地址解析到公网 IP，并直接拨号该公网字面 IP（防止内网探测与 DNS 重绑定）。
+	publicIP, pubErr := resolvePublicProbeHost(ctx, server)
+	if pubErr != nil {
+		return ""
+	}
+	targetAddr := net.JoinHostPort(publicIP, strconv.Itoa(port))
+
 	var transport *http.Transport
 
 	switch proto {
@@ -215,7 +222,7 @@ func probeProxyLandingCountry(p map[string]any) string {
 		} else {
 			auth = nil
 		}
-		dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort(server, strconv.Itoa(port)), auth, &net.Dialer{Timeout: timeout})
+		dialer, err := proxy.SOCKS5("tcp", targetAddr, auth, &net.Dialer{Timeout: timeout})
 		if err != nil {
 			return ""
 		}
@@ -226,7 +233,7 @@ func probeProxyLandingCountry(p map[string]any) string {
 			DisableKeepAlives: true,
 		}
 	case "http":
-		proxyURL, err := url.Parse(fmt.Sprintf("http://%s:%d", server, port))
+		proxyURL, err := url.Parse(fmt.Sprintf("http://%s", targetAddr))
 		if err != nil {
 			return ""
 		}
@@ -261,7 +268,7 @@ func probeProxyLandingCountry(p map[string]any) string {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
 		if err == nil {
 			landingIP := strings.TrimSpace(string(body))
 			if net.ParseIP(landingIP) != nil {

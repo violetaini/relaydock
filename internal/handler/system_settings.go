@@ -1715,6 +1715,12 @@ func (h *SystemSettingsHandler) SetDefaultTemplate(w http.ResponseWriter, r *htt
 	}
 
 	if req.DefaultTemplateFilename != "" {
+		if err := validateSafeRuleTemplateFilename(req.DefaultTemplateFilename); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "message": err.Error()})
+			return
+		}
 		filePath := filepath.Join("rule_templates", req.DefaultTemplateFilename)
 		if _, err := os.Stat(filePath); os.IsNotExist(err) {
 			w.Header().Set("Content-Type", "application/json")

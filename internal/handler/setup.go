@@ -283,20 +283,47 @@ func NewInitialSetupHandler(repo *storage.TrafficRepository) http.Handler {
 	})
 }
 
-// NewVerifyDomainHandler 验证域名 DNS 解析是否指向本机出口 IP
-func NewVerifyDomainHandler() http.Handler {
+// NewVerifyDomainHandler 验证域名 DNS 解析是否指向本机出口 IP（仅初始化阶段开放）
+func NewVerifyDomainHandler(repo ...*storage.TrafficRepository) http.Handler {
+	var rStore *storage.TrafficRepository
+	if len(repo) > 0 {
+		rStore = repo[0]
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, errors.New("only POST is supported"))
 			return
 		}
+		if rStore != nil {
+			users, err := rStore.ListUsers(r.Context(), 1)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if len(users) > 0 {
+				writeError(w, http.StatusForbidden, errors.New("系统已初始化，域名验证接口已关闭"))
+				return
+			}
+		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		var req struct {
-			Domain string `json:"domain"`
+			Domain     string `json:"domain"`
+			SetupToken string `json:"setup_token"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
+		}
+		if expected, required := setupToken(); required {
+			provided := strings.TrimSpace(r.Header.Get("X-RelayDock-Setup-Token"))
+			if provided == "" {
+				provided = strings.TrimSpace(req.SetupToken)
+			}
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+				writeError(w, http.StatusForbidden, errors.New("需要有效的初始化令牌 (setup_token)"))
+				return
+			}
 		}
 
 		domain := strings.TrimSpace(strings.ToLower(req.Domain))

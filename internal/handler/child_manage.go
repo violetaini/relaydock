@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -213,11 +214,38 @@ func (h *ChildManageHandler) DeployCertificateFiles(certPEM, keyPEM, certPath, k
 	})
 }
 
-// 验证检查请求是否被授权
+// childPathWithinDir verifies that candidate resolves strictly inside baseDir
+// (rejecting relative "..", sibling-prefix escapes like /etc/nginx-other, and
+// symlink targets escaping baseDir when the path exists).
+func childPathWithinDir(baseDir, candidate string) (string, bool) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", false
+	}
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absBase, absCandidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if realBase, berr := filepath.EvalSymlinks(absBase); berr == nil {
+		if realTarget, terr := filepath.EvalSymlinks(absCandidate); terr == nil {
+			realRel, rerr := filepath.Rel(realBase, realTarget)
+			if rerr != nil || realRel == "." || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
+				return "", false
+			}
+			return realTarget, true
+		}
+	}
+	return absCandidate, true
+}
+
+// 验证检查请求是否被授权（未配置令牌时默认拒绝，fail-closed）
 func (h *ChildManageHandler) authenticate(r *http.Request) bool {
-	if h.configToken == "" {
-		// 如果未配置令牌，则允许所有请求（不建议用于生产）
-		return true
+	if strings.TrimSpace(h.configToken) == "" {
+		return false
 	}
 
 	// 只接受标准 Bearer 标头。
@@ -225,7 +253,7 @@ func (h *ChildManageHandler) authenticate(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	return token == h.configToken
+	return subtle.ConstantTimeCompare([]byte(token), []byte(h.configToken)) == 1
 }
 
 // 写入 JSON 响应
@@ -1279,12 +1307,12 @@ func (h *ChildManageHandler) getXrayConfigFile(w http.ResponseWriter, r *http.Re
 	var filePath string
 	for _, dir := range configDirs {
 		candidate := filepath.Join(dir, file)
-		// 确保该文件位于 config 目录中
-		if !strings.HasPrefix(candidate, dir) {
+		safePath, ok := childPathWithinDir(dir, candidate)
+		if !ok {
 			continue
 		}
-		if _, err := os.Stat(candidate); err == nil {
-			filePath = candidate
+		if _, err := os.Stat(safePath); err == nil {
+			filePath = safePath
 			break
 		}
 	}
@@ -1471,19 +1499,25 @@ func (h *ChildManageHandler) getNginxConfigFile(w http.ResponseWriter, r *http.R
 	// 如果文件是绝对路径，请检查它是否位于允许的目录中
 	if filepath.IsAbs(file) {
 		for _, dir := range allowedDirs {
-			if strings.HasPrefix(file, dir) {
-				if _, err := os.Stat(file); err == nil {
-					filePath = file
-					break
-				}
+			safePath, ok := childPathWithinDir(dir, file)
+			if !ok {
+				continue
+			}
+			if _, err := os.Stat(safePath); err == nil {
+				filePath = safePath
+				break
 			}
 		}
 	} else {
-		// 尝试在允许的目录中查找该文件
+		// 尝试在允许的目录中查找该文件（严格限制在允许目录内，防止 ../ 遍历）
 		for _, dir := range allowedDirs {
 			candidate := filepath.Join(dir, file)
-			if _, err := os.Stat(candidate); err == nil {
-				filePath = candidate
+			safePath, ok := childPathWithinDir(dir, candidate)
+			if !ok {
+				continue
+			}
+			if _, err := os.Stat(safePath); err == nil {
+				filePath = safePath
 				break
 			}
 		}
@@ -1534,7 +1568,8 @@ func (h *ChildManageHandler) saveNginxConfigFile(w http.ResponseWriter, r *http.
 
 	allowed := false
 	for _, dir := range allowedDirs {
-		if strings.HasPrefix(req.Path, dir) {
+		if safePath, ok := childPathWithinDir(dir, req.Path); ok {
+			req.Path = safePath
 			allowed = true
 			break
 		}

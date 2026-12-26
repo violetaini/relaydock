@@ -198,18 +198,8 @@ func (h *XrayServerHandler) RemoteHeartbeat(w http.ResponseWriter, r *http.Reque
 	var req RemoteHeartbeatRequest
 	json.Unmarshal(crypto.Body, &req)
 
-	// 获取客户端IP — X-Forwarded-For > X-Real-IP > r.RemoteAddr
-	rawIP := r.RemoteAddr
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		// 从逗号分隔列表中获取第一个 IP
-		rawIP = strings.Split(forwarded, ",")[0]
-		rawIP = strings.TrimSpace(rawIP)
-	} else if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		rawIP = realIP
-	}
-	// 用 stripPort 正确处理 v4 / [v6]:port / 裸 v6 三种形式。
-	// 老代码用 strings.LastIndex(":") 截断,对裸 v6 会把最后一段误删,留下半截 v6 字符串塞进 db.ip_address。
-	clientIP := stripPort(rawIP)
+	// 获取客户端IP — 仅在来自本机反向代理时信任 X-Forwarded-For / X-Real-IP（防 IP 伪造）
+	clientIP := stripPort(GetClientIP(r))
 	clientParsed := net.ParseIP(clientIP)
 	clientIsV4 := clientParsed != nil && clientParsed.To4() != nil
 
@@ -293,7 +283,7 @@ func (h *XrayServerHandler) RemoteHeartbeat(w http.ResponseWriter, r *http.Reque
 		log.Printf("[RemoteHeartbeat] Detected RelayDock Agent restart for token %s... (boot count: %d)", safePrefix(token, 8), result.BootCount)
 	}
 	if result.XrayRestarted {
-		log.Printf("[RemoteHeartbeat] Detected Xray restart for token %s... (xray boot count: %d)", token[:8], result.XrayBootCount)
+		log.Printf("[RemoteHeartbeat] Detected Xray restart for token %s... (xray boot count: %d)", safePrefix(token, 8), result.XrayBootCount)
 	}
 
 	if result.PreviousStatus != "connected" {

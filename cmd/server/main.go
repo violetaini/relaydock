@@ -358,7 +358,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/api/setup/status", handler.NewSetupStatusHandler(repo))
 	mux.Handle("/api/setup/init", handler.NewInitialSetupHandler(repo))
-	mux.Handle("/api/setup/verify-domain", handler.NewVerifyDomainHandler())
+	mux.Handle("/api/setup/verify-domain", handler.NewVerifyDomainHandler(repo))
 	mux.Handle("/api/setup/restore-backup", handler.NewSetupRestoreBackupHandler(repo))
 
 	// 从 system_settings 读 3 个安全限流器的自定义阈值(KV 缺失 → fallback hardcoded 默认值)。
@@ -616,6 +616,8 @@ func main() {
 	mux.HandleFunc("POST /api/admin/plugins/{plugin}/upgrade", pluginMarket.Upgrade)
 	mux.HandleFunc("DELETE /api/admin/plugins/{plugin}/installation", pluginMarket.Uninstall)
 	mux.HandleFunc("PUT /api/admin/plugins/auto-update", pluginMarket.ConfigureAutoUpdate)
+	mux.HandleFunc("GET /api/admin/plugins/webssh/quick-commands", webSSH.QuickCommands)
+	mux.HandleFunc("PUT /api/admin/plugins/webssh/quick-commands", webSSH.QuickCommands)
 	mux.HandleFunc("GET /api/admin/plugins/webssh/{id}", webSSH.Discovery)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh", webSSH.Configure)
 	mux.HandleFunc("PUT /api/admin/plugins/webssh/{id}", webSSH.Configure)
@@ -1390,6 +1392,7 @@ func main() {
 		{Key: "oauth_config", Path: "/api/admin/oauth/config", Handler: http.HandlerFunc(oauthHandler.GetAdminConfig)},
 		{Key: "panel_auto_update", Path: "/api/admin/system-settings/panel-auto-update", Handler: http.HandlerFunc(systemSettingsHandler.GetPanelAutoUpdateEnabled)},
 		{Key: "server_recycle_bin", Path: "/api/admin/system-settings/server-recycle-bin", Handler: http.HandlerFunc(systemSettingsHandler.GetServerRecycleBin)},
+		{Key: "webssh_quick_commands", Path: "/api/admin/plugins/webssh/quick-commands", Handler: http.HandlerFunc(webSSH.QuickCommands)},
 	})
 	mux.Handle("/api/admin/system-settings/bundle", auth.RequireAdmin(tokenStore, userRepo, settingsBundleHandler))
 

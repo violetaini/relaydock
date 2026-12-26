@@ -33,8 +33,10 @@ type AgentVersionHandler struct {
 	httpClient    *http.Client
 }
 
+var agentVersionHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 func NewAgentVersionHandler(rm *RemoteManageHandler, repo *storage.TrafficRepository) *AgentVersionHandler {
-	return &AgentVersionHandler{rm: rm, repo: repo, httpClient: http.DefaultClient}
+	return &AgentVersionHandler{rm: rm, repo: repo, httpClient: agentVersionHTTPClient}
 }
 
 const githubLatestReleaseURL = "https://api.github.com/repos/violetaini/relaydock-agent/releases/latest"
@@ -166,7 +168,7 @@ func (h *AgentVersionHandler) fetchLatestRelease(ctx context.Context) (string, s
 	req.Header.Set("Accept", "application/vnd.github+json")
 	client := h.httpClient
 	if client == nil {
-		client = http.DefaultClient
+		client = agentVersionHTTPClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

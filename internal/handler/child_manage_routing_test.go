@@ -336,6 +336,7 @@ func TestChildManageRoutingHotActionsMutateLatestConfig(t *testing.T) {
 	childXrayConfigPaths = []string{configPath}
 	t.Cleanup(func() { childXrayConfigPaths = previousConfigPaths })
 	handler := &ChildManageHandler{
+		configToken:              "test-child-token",
 		inboundMutationFencePath: filepath.Join(directory, "inbound-fences.json"),
 		inboundMutationFences:    make(map[string]inboundMutationFenceState),
 	}
@@ -365,8 +366,10 @@ func TestChildManageRoutingHotActionsMutateLatestConfig(t *testing.T) {
 	})
 
 	invalid := httptest.NewRecorder()
-	handler.HandleRouting(invalid, httptest.NewRequest(http.MethodPost, "/api/child/routing",
-		strings.NewReader(`{"action":"add_rule_hot","rule":{"type":"field","outboundTag":"IPv4"}}`)))
+	invalidReq := httptest.NewRequest(http.MethodPost, "/api/child/routing",
+		strings.NewReader(`{"action":"add_rule_hot","rule":{"type":"field","outboundTag":"IPv4"}}`))
+	invalidReq.Header.Set("Authorization", "Bearer test-child-token")
+	handler.HandleRouting(invalid, invalidReq)
 	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "routing rule #3 is missing match conditions") {
 		t.Fatalf("outbound-only rule returned %d: %s", invalid.Code, invalid.Body.String())
 	}
@@ -410,6 +413,7 @@ func TestChildManageRoutingHotActionRejectsStaleRuleWithConflict(t *testing.T) {
 	childXrayConfigPaths = []string{configPath}
 	t.Cleanup(func() { childXrayConfigPaths = previousConfigPaths })
 	handler := &ChildManageHandler{
+		configToken:              "test-child-token",
 		inboundMutationFencePath: filepath.Join(directory, "inbound-fences.json"),
 		inboundMutationFences:    make(map[string]inboundMutationFenceState),
 	}
@@ -424,6 +428,7 @@ func TestChildManageRoutingHotActionRejectsStaleRuleWithConflict(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/child/routing", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-child-token")
 	handler.HandleRouting(response, request)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("stale routing action returned %d, want %d: %s", response.Code, http.StatusConflict, response.Body.String())
@@ -724,6 +729,9 @@ func postRoutingAction(t *testing.T, handler *ChildManageHandler, payload map[st
 	}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/child/routing", bytes.NewReader(body))
+	if handler.configToken != "" {
+		request.Header.Set("Authorization", "Bearer "+handler.configToken)
+	}
 	handler.HandleRouting(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("routing action %v returned %d: %s", payload["action"], response.Code, response.Body.String())

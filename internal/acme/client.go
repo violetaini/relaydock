@@ -301,6 +301,13 @@ func (c *Client) setupWebrootChallenge(client *lego.Client, req CertRequest) err
 }
 
 func (c *Client) ProcessCertResult(domain string, certPEMBytes, keyPEMBytes []byte) (*CertResult, error) {
+	return c.ProcessCertResultScoped("", domain, certPEMBytes, keyPEMBytes)
+}
+
+// ProcessCertResultScoped validates a certificate/key pair and stores it under
+// certDir/<domain> (when ownerScope is empty) or certDir/users/<ownerScope>/<domain>
+// so non-admin user uploads can never collide with or overwrite admin certificates on disk.
+func (c *Client) ProcessCertResultScoped(ownerScope, domain string, certPEMBytes, keyPEMBytes []byte) (*CertResult, error) {
 	if _, err := tls.X509KeyPair(certPEMBytes, keyPEMBytes); err != nil {
 		return nil, fmt.Errorf("validate certificate and private key: %w", err)
 	}
@@ -309,7 +316,7 @@ func (c *Client) ProcessCertResult(domain string, certPEMBytes, keyPEMBytes []by
 		return nil, fmt.Errorf("parse certificate: %w", err)
 	}
 
-	certPath, keyPath, err := c.saveCertificate(domain, certPEMBytes, keyPEMBytes)
+	certPath, keyPath, err := c.saveCertificateScoped(ownerScope, domain, certPEMBytes, keyPEMBytes)
 	if err != nil {
 		return nil, fmt.Errorf("save certificate: %w", err)
 	}
@@ -327,11 +334,23 @@ func (c *Client) ProcessCertResult(domain string, certPEMBytes, keyPEMBytes []by
 }
 
 func (c *Client) saveCertificate(domain string, certPEM, keyPEM []byte) (string, string, error) {
+	return c.saveCertificateScoped("", domain, certPEM, keyPEM)
+}
+
+func (c *Client) saveCertificateScoped(ownerScope, domain string, certPEM, keyPEM []byte) (string, string, error) {
 	domain = strings.TrimSpace(domain)
 	if domain == "" || strings.ContainsAny(domain, `/\\`) {
 		return "", "", fmt.Errorf("invalid certificate domain")
 	}
-	domainDir := filepath.Join(c.certDir, domain)
+	baseDir := c.certDir
+	ownerScope = strings.TrimSpace(ownerScope)
+	if ownerScope != "" {
+		if strings.Contains(ownerScope, "..") || strings.ContainsAny(ownerScope, `/\\`) {
+			return "", "", fmt.Errorf("invalid certificate owner scope")
+		}
+		baseDir = filepath.Join(c.certDir, "users", ownerScope)
+	}
+	domainDir := filepath.Join(baseDir, domain)
 	rel, err := filepath.Rel(c.certDir, domainDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("certificate domain escapes storage directory")

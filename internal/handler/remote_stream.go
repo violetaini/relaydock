@@ -631,7 +631,12 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 		req.Header.Set("Authorization", "Bearer "+server.Token)
 		req.Header.Set("User-Agent", version.AgentUserAgent)
 
-		r2, err := http.DefaultClient.Do(req)
+		streamClient := &http.Client{
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 30 * time.Second,
+			},
+		}
+		r2, err := streamClient.Do(req)
 		if err != nil {
 			if i+1 < len(candidates) {
 				log.Printf("[Remote Manage] upgrade-stream %s dial failed (%v), trying next", childURL, err)

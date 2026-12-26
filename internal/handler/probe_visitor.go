@@ -23,7 +23,28 @@ type probeVisitorInfo struct {
 	ISP      string `json:"isp,omitempty"`
 }
 
-var probeVisitorCache sync.Map // ip -> probeVisitorInfo
+const maxProbeVisitorCacheEntries = 4096
+
+var (
+	probeVisitorMu    sync.RWMutex
+	probeVisitorCache = make(map[string]probeVisitorInfo)
+)
+
+func getProbeVisitorCached(ip string) (probeVisitorInfo, bool) {
+	probeVisitorMu.RLock()
+	info, ok := probeVisitorCache[ip]
+	probeVisitorMu.RUnlock()
+	return info, ok
+}
+
+func setProbeVisitorCached(ip string, info probeVisitorInfo) {
+	probeVisitorMu.Lock()
+	if len(probeVisitorCache) >= maxProbeVisitorCacheEntries {
+		clear(probeVisitorCache)
+	}
+	probeVisitorCache[ip] = info
+	probeVisitorMu.Unlock()
+}
 
 func (h *ProbePublicHandler) ServeVisitor(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -39,11 +60,11 @@ func (h *ProbePublicHandler) ServeVisitor(w http.ResponseWriter, r *http.Request
 	ip := GetClientIP(r)
 	info := probeVisitorInfo{IP: ip}
 	if parsed := net.ParseIP(ip); parsed != nil && isGeoIPLookupPublicIP(parsed) {
-		if cached, ok := probeVisitorCache.Load(ip); ok {
-			info = cached.(probeVisitorInfo)
+		if cached, ok := getProbeVisitorCached(ip); ok {
+			info = cached
 		} else {
 			info = lookupProbeVisitor(ip)
-			probeVisitorCache.Store(ip, info)
+			setProbeVisitorCached(ip, info)
 		}
 	}
 	_ = json.NewEncoder(w).Encode(info)

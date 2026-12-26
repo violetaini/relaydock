@@ -51,6 +51,7 @@ type webSSHSession struct {
 }
 
 type WebSSHHandler struct {
+	repo         *storage.TrafficRepository
 	enabled      func(context.Context, int64) (bool, bool, error)
 	setEnabled   func(context.Context, string, int64, bool) (bool, error)
 	agentState   func(int64) string
@@ -76,6 +77,7 @@ func newWebSSHHandler() *WebSSHHandler {
 
 func NewWebSSHHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, remote *RemoteWSHandler) *WebSSHHandler {
 	h := newWebSSHHandler()
+	h.repo = repo
 	h.enabled = repo.WebSSHEnabled
 	h.setEnabled = repo.SetWebSSHEnabled
 	h.admin = func(ctx context.Context, login string) (storage.User, bool) {
@@ -669,5 +671,152 @@ func (h *WebSSHHandler) bridge(browser, agent *websocket.Conn, s *webSSHSession,
 				}
 			}
 		}
+	}
+}
+
+const (
+	webSSHQuickCommandsKey      = "webssh_quick_commands"
+	webSSHQuickCommandsMaxCount = 24
+	webSSHQuickCommandsMaxBody  = 64 << 10
+)
+
+type webSSHQuickCommand struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Command string `json:"command"`
+}
+
+func defaultWebSSHQuickCommands() []webSSHQuickCommand {
+	return []webSSHQuickCommand{
+		{ID: "sys-overview", Label: "系统概览", Command: "uptime && free -h && df -h /"},
+		{ID: "ls-la", Label: "ls -la", Command: "ls -la"},
+		{ID: "df-h", Label: "df -h", Command: "df -h"},
+		{ID: "ports", Label: "监听端口", Command: "ss -tulpn"},
+		{ID: "top-mem", Label: "内存排行", Command: "ps aux --sort=-%mem | head -n 11"},
+		{ID: "logs", Label: "最近日志", Command: "journalctl -n 50 --no-pager"},
+		{ID: "docker-ps", Label: "docker ps", Command: "docker ps"},
+		{ID: "bbr", Label: "BBR", Command: "sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc"},
+	}
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+func sanitizeWebSSHQuickCommands(in []webSSHQuickCommand) ([]webSSHQuickCommand, error) {
+	if len(in) > webSSHQuickCommandsMaxCount {
+		return nil, errors.New("常用指令数量超出上限")
+	}
+	out := make([]webSSHQuickCommand, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for i, item := range in {
+		cmd := strings.TrimSpace(strings.TrimRight(item.Command, "\r\n"))
+		if cmd == "" {
+			continue
+		}
+		if len([]rune(cmd)) > 500 {
+			return nil, errors.New("单条常用指令不能超过 500 个字符")
+		}
+		label := strings.TrimSpace(item.Label)
+		if label == "" {
+			label = cmd
+		}
+		label = truncateRunes(label, 32)
+		id := strings.TrimSpace(item.ID)
+		if id == "" || len(id) > 64 {
+			id = "cmd-" + strconv.Itoa(i+1)
+		}
+		if _, dup := seen[id]; dup {
+			id = id + "-" + strconv.Itoa(i+1)
+		}
+		seen[id] = struct{}{}
+		out = append(out, webSSHQuickCommand{ID: id, Label: label, Command: cmd})
+	}
+	return out, nil
+}
+
+// QuickCommands reads or saves the founder's WebSSH quick-command palette.
+// Strictly restricted to the installation founder (same boundary as WebSSH) so
+// a non-founder admin cannot inject shell commands into the founder's terminal.
+func (h *WebSSHHandler) QuickCommands(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := h.identity(r.Context(), auth.BearerToken(r)); !ok {
+		writeError(w, http.StatusForbidden, errors.New("仅安装创始人可管理 WebSSH 常用指令"))
+		return
+	}
+	if h.repo == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("repository unavailable"))
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		raw, err := h.repo.GetSystemSetting(r.Context(), webSSHQuickCommandsKey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, errors.New("读取常用指令失败"))
+			return
+		}
+		var list []webSSHQuickCommand
+		if strings.TrimSpace(raw) == "" {
+			list = defaultWebSSHQuickCommands()
+		} else if jerr := json.Unmarshal([]byte(raw), &list); jerr != nil {
+			list = defaultWebSSHQuickCommands()
+		} else if clean, serr := sanitizeWebSSHQuickCommands(list); serr == nil {
+			list = clean
+		} else {
+			list = defaultWebSSHQuickCommands()
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"commands": list,
+		})
+	case http.MethodPut:
+		if !webSSHSameOrigin(r) {
+			writeError(w, http.StatusForbidden, errors.New("cross-origin request blocked"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, webSSHQuickCommandsMaxBody)
+		var req struct {
+			Reset    bool                 `json:"reset"`
+			Commands []webSSHQuickCommand `json:"commands"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("请求格式错误"))
+			return
+		}
+		if req.Reset {
+			if err := h.repo.SetSystemSetting(r.Context(), webSSHQuickCommandsKey, ""); err != nil {
+				writeError(w, http.StatusInternalServerError, errors.New("重置常用指令失败"))
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{
+				"success":  true,
+				"commands": defaultWebSSHQuickCommands(),
+			})
+			return
+		}
+		clean, err := sanitizeWebSSHQuickCommands(req.Commands)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, errors.New("序列化常用指令失败"))
+			return
+		}
+		if err := h.repo.SetSystemSetting(r.Context(), webSSHQuickCommandsKey, string(encoded)); err != nil {
+			writeError(w, http.StatusInternalServerError, errors.New("保存常用指令失败"))
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"commands": clean,
+		})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 	}
 }

@@ -1,0 +1,1 @@
+import{Xt as e}from"./index-DpOrY1qv.js";var t=e(`terminal`,[[`path`,{d:`M12 19h8`,key:`baeox8`}],[`path`,{d:`m4 17 6-6-6-6`,key:`1yngyt`}]]);export{t};

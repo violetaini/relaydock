@@ -270,8 +270,13 @@ func ParseXUIDatabase(dbPath string) (*XUIModel, error) {
 		return nil, fmt.Errorf("stat x-ui.db: %w", err)
 	}
 
-	// Use pure-Go SQLite driver
-	db, err := sql.Open("sqlite", dbPath)
+	// Open untrusted uploaded SQLite DB strictly read-only + immutable + query_only
+	absDBPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve x-ui.db path: %w", err)
+	}
+	dsn := "file:" + filepath.ToSlash(absDBPath) + "?mode=ro&immutable=1&_pragma=query_only(1)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite x-ui.db: %w", err)
 	}

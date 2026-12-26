@@ -16,6 +16,8 @@ import (
 
 const maxTwoFactorLoginBodyBytes int64 = 16 << 10
 
+var twoFactorMutationLimiter = NewLoginRateLimiter()
+
 func NewTwoFactorLoginHandler(manager *auth.Manager, tokens *auth.TokenStore, repo *storage.TrafficRepository, tfStore *auth.TwoFactorPendingStore, rateLimiter *LoginRateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -343,10 +345,17 @@ func NewTwoFactorVerifySetupHandler(repo *storage.TrafficRepository) http.Handle
 			return
 		}
 
+		clientIP := GetClientIP(r)
+		if err := twoFactorMutationLimiter.Reserve(clientIP, "2fa-setup:"+username); err != nil {
+			writeError(w, http.StatusTooManyRequests, errors.New("too many verification attempts, please try again later"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxTwoFactorLoginBodyBytes)
 		var payload struct {
 			Code string `json:"code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			twoFactorMutationLimiter.Release(clientIP, "2fa-setup:"+username)
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -355,6 +364,7 @@ func NewTwoFactorVerifySetupHandler(repo *storage.TrafficRepository) http.Handle
 			writeError(w, http.StatusUnauthorized, errors.New("invalid 2FA code"))
 			return
 		}
+		twoFactorMutationLimiter.RecordSuccess(clientIP, "2fa-setup:"+username)
 
 		plain, hashed, err := auth.GenerateRecoveryCodes(8)
 		if err != nil {
@@ -394,10 +404,17 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 			return
 		}
 
+		clientIP := GetClientIP(r)
+		if err := twoFactorMutationLimiter.Reserve(clientIP, "2fa-disable:"+username); err != nil {
+			writeError(w, http.StatusTooManyRequests, errors.New("too many attempts, please try again later"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxTwoFactorLoginBodyBytes)
 		var payload struct {
 			Code string `json:"code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			twoFactorMutationLimiter.Release(clientIP, "2fa-disable:"+username)
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -406,6 +423,7 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 			writeError(w, http.StatusUnauthorized, errors.New("invalid 2FA code"))
 			return
 		}
+		twoFactorMutationLimiter.RecordSuccess(clientIP, "2fa-disable:"+username)
 
 		if err := repo.DisableUserTOTP(r.Context(), username); err != nil {
 			writeError(w, http.StatusInternalServerError, err)

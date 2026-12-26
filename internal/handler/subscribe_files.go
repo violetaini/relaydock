@@ -189,6 +189,8 @@ func (h *subscribeFilesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		// POST /api/admin/subscribe-files/{id}/sync — 手动同步该外部订阅
 		idStr := strings.TrimSuffix(path, "/sync")
 		h.handleSync(w, r, idStr)
+	case path != "" && !strings.Contains(path, "/") && path != "import" && path != "upload" && path != "create-from-config" && path != "parse-preview" && path != "traffic" && r.Method == http.MethodGet:
+		h.handleGetSingle(w, r, path)
 	case path != "" && path != "import" && path != "upload" && path != "create-from-config" && (r.Method == http.MethodPut || r.Method == http.MethodPatch):
 		h.handleUpdate(w, r, path)
 	case path != "" && path != "import" && path != "upload" && path != "create-from-config" && r.Method == http.MethodDelete:
@@ -197,6 +199,34 @@ func (h *subscribeFilesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		allowed := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 		methodNotAllowed(w, allowed...)
 	}
+}
+
+func (h *subscribeFilesHandler) handleGetSingle(w http.ResponseWriter, r *http.Request, idSegment string) {
+	ctx := r.Context()
+	username := auth.UsernameFromContext(ctx)
+	if username == "" {
+		writeError(w, http.StatusUnauthorized, errors.New("用户未认证"))
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(idSegment), 10, 64)
+	if err != nil || id <= 0 {
+		writeBadRequest(w, "无效的订阅文件 ID")
+		return
+	}
+	file, err := h.repo.GetSubscribeFileByID(ctx, id)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, storage.ErrSubscribeFileNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	if !userIsAdmin(ctx, h.repo, username) && file.CreatedBy != username {
+		writeError(w, http.StatusForbidden, errors.New("无权访问该订阅文件"))
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"file": file})
 }
 
 func (h *subscribeFilesHandler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -299,9 +329,22 @@ func (h *subscribeFilesHandler) handleCreate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if req.TemplateFilename != "" {
+		if err := validateUserRuleTemplateAccess(r.Context(), h.repo, auth.UsernameFromContext(r.Context()), isAdmin, req.TemplateFilename); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if !isAdmin && req.CustomShortCode != nil && strings.TrimSpace(*req.CustomShortCode) != "" {
+		writeError(w, http.StatusForbidden, errors.New("只有管理员可以设置自定义短码"))
+		return
+	}
+
 	var trafficLimit *float64
+	var statsServerIDs string
 	if isAdmin {
 		trafficLimit = req.TrafficLimit
+		statsServerIDs = req.StatsServerIDs
 	}
 
 	file := storage.SubscribeFile{
@@ -315,7 +358,7 @@ func (h *subscribeFilesHandler) handleCreate(w http.ResponseWriter, r *http.Requ
 		SelectedNodeIDs:           req.SelectedNodeIDs,
 		SelectedCustomRuleIDs:     req.SelectedCustomRuleIDs,
 		SelectedOverrideScriptIDs: req.SelectedOverrideScriptIDs,
-		StatsServerIDs:            req.StatsServerIDs,
+		StatsServerIDs:            statsServerIDs,
 		TrafficLimit:              trafficLimit,
 		CreatedBy:                 username,
 	}
@@ -325,8 +368,14 @@ func (h *subscribeFilesHandler) handleCreate(w http.ResponseWriter, r *http.Requ
 	if req.SortOrder != nil {
 		file.SortOrder = *req.SortOrder
 	}
-	if req.CustomShortCode != nil {
+	if isAdmin && req.CustomShortCode != nil {
 		file.CustomShortCode = *req.CustomShortCode
+	}
+	if len(file.SelectedNodeIDs) > 0 {
+		if err := validateSubscriptionNodeSelectionEdit(r.Context(), h.repo, file); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err)
+			return
+		}
 	}
 	filePath := filepath.Join("subscribes", req.Filename)
 	ownership, err := writeNewPrivateSubscriptionFile(filePath, []byte("proxies: []\n"))
@@ -752,6 +801,12 @@ func (h *subscribeFilesHandler) handleUpdate(w http.ResponseWriter, r *http.Requ
 	wasAutoSyncEnabled := existing.AutoSyncCustomRules
 	if req.AutoSyncCustomRules != nil {
 		existing.AutoSyncCustomRules = *req.AutoSyncCustomRules
+	}
+	if req.TemplateFilename != "" {
+		if err := validateUserRuleTemplateAccess(r.Context(), h.repo, auth.UsernameFromContext(r.Context()), isAdmin, req.TemplateFilename); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	existing.TemplateFilename = req.TemplateFilename
 	if req.SelectedTags != nil {

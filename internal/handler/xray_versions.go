@@ -107,7 +107,7 @@ func (h *RemoteManageHandler) fetchOfficialXrayCoreVersions(parent context.Conte
 
 	client := h.httpClient
 	if client == nil {
-		client = http.DefaultClient
+		client = agentVersionHTTPClient
 	}
 
 	endpoints := []string{xrayCoreReleasesURL, xrayCoreMirrorReleasesURL}

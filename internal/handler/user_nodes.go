@@ -3,15 +3,123 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/storage"
+	"github.com/violetaini/relaydock/internal/proxyparser/substore"
 )
+
+const (
+	maxUserOutboundBodyBytes = 64 << 10
+	maxUserOutboundsPerUser  = 20
+)
+
+var validUserOutboundTagPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,47}$`)
+
+var allowedUserOutboundProtocols = map[string]bool{
+	"vless":       true,
+	"vmess":       true,
+	"trojan":      true,
+	"shadowsocks": true,
+	"socks":       true,
+	"http":        true,
+	"hysteria2":   true,
+	"tuic":        true,
+	"anytls":      true,
+	"wireguard":   true,
+	"chitanda":    true,
+	"tsubasa":     true,
+}
+
+func validateUserOutboundHost(ctx context.Context, raw string) error {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return errors.New("outbound 目标地址不能为空")
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if _, err := resolvePublicProbeHost(ctx, host); err != nil {
+		return fmt.Errorf("outbound 禁止指向内网或保留地址 (%s)", host)
+	}
+	return nil
+}
+
+func validateUserOutboundConfig(ctx context.Context, outbound map[string]interface{}) error {
+	if outbound == nil {
+		return errors.New("outbound 不能为空")
+	}
+	protocol, _ := outbound["protocol"].(string)
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if !allowedUserOutboundProtocols[protocol] {
+		return fmt.Errorf("普通用户不允许添加 %q 类型的出站协议", protocol)
+	}
+	if _, forbidden := outbound["sendThrough"]; forbidden {
+		return errors.New("普通用户不允许配置 sendThrough")
+	}
+	if streamSettings, ok := outbound["streamSettings"].(map[string]interface{}); ok {
+		if _, hasSockopt := streamSettings["sockopt"]; hasSockopt {
+			return errors.New("普通用户不允许配置 streamSettings.sockopt")
+		}
+	}
+	settings, ok := outbound["settings"].(map[string]interface{})
+	if !ok || len(settings) == 0 {
+		return errors.New("outbound settings 不能为空")
+	}
+	hostCount := 0
+	checkArray := func(key, addrField string) error {
+		arr, exists := settings[key]
+		if !exists {
+			return nil
+		}
+		items, ok := arr.([]interface{})
+		if !ok || len(items) == 0 || len(items) > 4 {
+			return fmt.Errorf("outbound settings.%s 数量无效", key)
+		}
+		for _, raw := range items {
+			m, ok := raw.(map[string]interface{})
+			if !ok {
+				return fmt.Errorf("outbound settings.%s 元素格式无效", key)
+			}
+			addr, _ := m[addrField].(string)
+			if err := validateUserOutboundHost(ctx, addr); err != nil {
+				return err
+			}
+			hostCount++
+		}
+		return nil
+	}
+	if err := checkArray("vnext", "address"); err != nil {
+		return err
+	}
+	if err := checkArray("servers", "address"); err != nil {
+		return err
+	}
+	if err := checkArray("peers", "endpoint"); err != nil {
+		return err
+	}
+	for _, field := range []string{"server", "address"} {
+		if addr, ok := settings[field].(string); ok && strings.TrimSpace(addr) != "" {
+			if err := validateUserOutboundHost(ctx, addr); err != nil {
+				return err
+			}
+			hostCount++
+		}
+	}
+	if hostCount == 0 {
+		return errors.New("outbound 缺少有效的公网目标服务器地址")
+	}
+	return nil
+}
 
 type UserNodesHandler struct {
 	repo         *storage.TrafficRepository
@@ -115,6 +223,7 @@ func (h *UserNodesHandler) handleAddOutbound(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxUserOutboundBodyBytes)
 	var req addOutboundRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体格式错误")
@@ -126,8 +235,17 @@ func (h *UserNodesHandler) handleAddOutbound(w http.ResponseWriter, r *http.Requ
 	}
 
 	outboundTag, _ := req.Outbound["tag"].(string)
-	if outboundTag == "" {
-		writeJSONError(w, http.StatusBadRequest, "outbound 必须包含 tag")
+	outboundTag = strings.TrimSpace(outboundTag)
+	if !validUserOutboundTagPattern.MatchString(outboundTag) {
+		writeJSONError(w, http.StatusBadRequest, "outbound tag 仅支持 1-48 位字母、数字和连字符")
+		return
+	}
+	if err := validateUserOutboundConfig(ctx, req.Outbound); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if existingOutbounds, lerr := h.repo.GetUserOutbounds(ctx, username); lerr == nil && len(existingOutbounds) >= maxUserOutboundsPerUser {
+		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("个人自定义出站数量已达上限 (%d)", maxUserOutboundsPerUser))
 		return
 	}
 
@@ -540,13 +658,14 @@ func (h *UserNodesHandler) HandlePublicNodes(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var nodeIDs []int64
-	if userIsAdmin(ctx, h.repo, username) {
+	isAdmin := userIsAdmin(ctx, h.repo, username)
+	var rawNodes []storage.Node
+	if isAdmin {
 		adminNodes, err := h.repo.ListNodes(ctx, username)
 		if err == nil {
 			for _, n := range adminNodes {
 				if n.Enabled && (n.NodeType == "" || n.NodeType == "physical") {
-					nodeIDs = append(nodeIDs, n.ID)
+					rawNodes = append(rawNodes, n)
 				}
 			}
 		}
@@ -556,7 +675,12 @@ func (h *UserNodesHandler) HandlePublicNodes(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusInternalServerError, "获取有效节点失败")
 			return
 		}
-		nodeIDs = resolvedIDs
+		for _, nodeID := range resolvedIDs {
+			if node, err := h.repo.GetNodeByID(ctx, nodeID); err == nil {
+				rawNodes = append(rawNodes, node)
+			}
+		}
+		rawNodes = substituteNodesForUser(ctx, h.repo, username, rawNodes)
 	}
 
 	servers, _ := h.repo.ListRemoteServers(ctx)
@@ -565,28 +689,36 @@ func (h *UserNodesHandler) HandlePublicNodes(w http.ResponseWriter, r *http.Requ
 		serverMap[s.Name] = s
 	}
 
+	uriProducer := substore.NewURIProducer()
 	var list []PublicNodeResponseItem
-	for _, nodeID := range nodeIDs {
-		node, err := h.repo.GetNodeByID(ctx, nodeID)
-		if err != nil {
-			continue
-		}
-
+	for _, node := range rawNodes {
 		cc := inferCountryCodeFromName(node.NodeName)
 		if cc == "UN" && len(node.Tag) == 2 {
 			cc = strings.ToUpper(node.Tag)
 		}
 		isOnline := node.Enabled
+		serverDomain := ""
 		if s, ok := serverMap[node.OriginalServer]; ok {
 			if geo := resolveServerCountryCode(ctx, h.repo, s); geo != "" {
 				cc = geo
 			}
 			isOnline = node.Enabled && (s.Status == "online" || s.Status == "connected")
+			serverDomain = s.Domain
 		}
 
 		tags := node.Tags
 		if len(tags) == 0 && node.Tag != "" {
 			tags = []string{node.Tag}
+		}
+
+		safeLink := ""
+		if item, uerr := makeNodeURIItem(username, node, uriProducer, serverDomain); uerr == nil && item.URI != "" {
+			safeLink = item.URI
+		} else if isAdmin {
+			lower := strings.ToLower(strings.TrimSpace(node.RawURL))
+			if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+				safeLink = node.RawURL
+			}
 		}
 
 		list = append(list, PublicNodeResponseItem{
@@ -597,7 +729,7 @@ func (h *UserNodesHandler) HandlePublicNodes(w http.ResponseWriter, r *http.Requ
 			Enabled:     node.Enabled,
 			Online:      isOnline,
 			Tags:        tags,
-			Link:        node.RawURL,
+			Link:        safeLink,
 		})
 	}
 

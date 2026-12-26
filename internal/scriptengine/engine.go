@@ -165,8 +165,12 @@ func runWithTimeout(ctx context.Context, vm *goja.Runtime, code string) (goja.Va
 
 	go func() {
 		<-timeoutCtx.Done()
-		if timeoutCtx.Err() == context.DeadlineExceeded {
-			vm.Interrupt("script execution timeout (5s)")
+		if err := timeoutCtx.Err(); err != nil {
+			if err == context.DeadlineExceeded {
+				vm.Interrupt("script execution timeout (5s)")
+			} else {
+				vm.Interrupt("script execution canceled")
+			}
 		}
 	}()
 

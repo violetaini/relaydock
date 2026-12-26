@@ -40,9 +40,56 @@ func (h *RuleTemplatesHandler) canModifyRuleTemplate(r *http.Request, filename s
 }
 
 const (
-	ruleTemplateMaxCount    = 200     // rule_templates 目录最多文件数
-	ruleTemplateMaxFileSize = 2 << 20 // 单个模板文件最大 2MB
+	ruleTemplateMaxCount        = 200     // rule_templates 目录最多文件数
+	ruleTemplateMaxPerUserCount = 20      // 普通用户最多上传模板数
+	ruleTemplateMaxFileSize     = 2 << 20 // 单个模板文件最大 2MB
 )
+
+// validateSafeRuleTemplateFilename strictly rejects traversal, separators,
+// and non-YAML extensions so template references stay confined to rule_templates.
+func validateSafeRuleTemplateFilename(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name {
+		return errors.New("无效的模板文件名")
+	}
+	if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") || filepath.Base(trimmed) != trimmed {
+		return errors.New("模板文件名不能包含路径分隔符或相对路径")
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml") {
+		return errors.New("模板文件必须为 .yaml 或 .yml 格式")
+	}
+	absDir, err := filepath.Abs("rule_templates")
+	if err != nil {
+		return errors.New("无法解析模板目录")
+	}
+	absTarget, err := filepath.Abs(filepath.Join(absDir, trimmed))
+	if err != nil {
+		return errors.New("无效的模板文件路径")
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return errors.New("模板文件路径越界")
+	}
+	return nil
+}
+
+// validateUserRuleTemplateAccess verifies filename safety AND ownership
+// (admins can read any template; non-admins can use public/system templates
+// with empty owner or templates owned by themselves).
+func validateUserRuleTemplateAccess(ctx context.Context, repo *storage.TrafficRepository, username string, isAdmin bool, filename string) error {
+	if err := validateSafeRuleTemplateFilename(filename); err != nil {
+		return err
+	}
+	if isAdmin || repo == nil {
+		return nil
+	}
+	owner, _ := repo.GetRuleTemplateOwner(ctx, filename)
+	if owner != "" && owner != username && !userIsAdmin(ctx, repo, owner) {
+		return errors.New("无权访问该私有模板")
+	}
+	return nil
+}
 
 // countRuleTemplates 统计 rule_templates 目录下的模板文件数量。
 func countRuleTemplates(dir string) int {
@@ -177,9 +224,14 @@ func (h *RuleTemplatesHandler) handleListTemplates(w http.ResponseWriter, r *htt
 func (h *RuleTemplatesHandler) handleGetTemplate(w http.ResponseWriter, r *http.Request, templateName string) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	// 安全性：防止目录遍历
-	if strings.Contains(templateName, "..") || strings.Contains(templateName, "/") || strings.Contains(templateName, "\\") {
+	if err := validateSafeRuleTemplateFilename(templateName); err != nil {
 		http.Error(w, "Invalid template name", http.StatusBadRequest)
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	isAdmin := h.repo == nil || userIsAdmin(r.Context(), h.repo, username)
+	if err := validateUserRuleTemplateAccess(r.Context(), h.repo, username, isAdmin, templateName); err != nil {
+		http.Error(w, "无权查看该模板", http.StatusForbidden)
 		return
 	}
 
@@ -571,7 +623,7 @@ func (h *RuleTemplatesHandler) handleUploadTemplate(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// 数量上限
+	// 数量上限（全局 + 普通用户个人配额）
 	if countRuleTemplates(templatesDir) >= ruleTemplateMaxCount {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -579,6 +631,25 @@ func (h *RuleTemplatesHandler) handleUploadTemplate(w http.ResponseWriter, r *ht
 			"error": fmt.Sprintf("模板数量已达上限 (%d)", ruleTemplateMaxCount),
 		})
 		return
+	}
+	uploader := auth.UsernameFromContext(r.Context())
+	if h.repo != nil && !userIsAdmin(r.Context(), h.repo, uploader) {
+		if owners, oerr := h.repo.ListRuleTemplateOwners(r.Context()); oerr == nil {
+			owned := 0
+			for _, owner := range owners {
+				if owner == uploader {
+					owned++
+				}
+			}
+			if owned >= ruleTemplateMaxPerUserCount {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(map[string]interface{}{
+					"error": fmt.Sprintf("个人模板数量已达上限 (%d)", ruleTemplateMaxPerUserCount),
+				})
+				return
+			}
+		}
 	}
 
 	// 创建目标文件

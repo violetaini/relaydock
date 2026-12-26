@@ -174,6 +174,9 @@ func TestPluginMinPanelVersionEnforcement(t *testing.T) {
 		if id == storage.StreamingPluginID && version == "1.0.0" {
 			return streamingDigest
 		}
+		if id == "webssh" && version == "2.1.0" {
+			return websshV2Digest
+		}
 		return ""
 	}
 	market.fetch = func(_ context.Context, path string, _ int64) ([]byte, error) {

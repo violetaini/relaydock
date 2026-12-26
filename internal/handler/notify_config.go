@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/violetaini/relaydock/internal/notify"
@@ -305,6 +306,18 @@ func (h *NotifyConfigHandler) handleUpdate(w http.ResponseWriter, r *http.Reques
 	nextEmail.SMTPHost = sanitizeHeaderSingleLine(nextEmail.SMTPHost)
 	nextEmail.SMTPUsername = sanitizeHeaderSingleLine(nextEmail.SMTPUsername)
 	nextEmail.MailgunDomain = sanitizeHeaderSingleLine(nextEmail.MailgunDomain)
+	nextEmail.APIEndpoint = strings.TrimSpace(nextEmail.APIEndpoint)
+	if nextEmail.APIEndpoint != "" {
+		parsedEP, perr := url.Parse(nextEmail.APIEndpoint)
+		if perr != nil || (parsedEP.Scheme != "https" && parsedEP.Scheme != "http") || parsedEP.Host == "" {
+			writeError(w, http.StatusBadRequest, errors.New("邮件接口地址必须为合法的 http(s) URL"))
+			return
+		}
+		if _, pubErr := resolvePublicProbeHost(r.Context(), parsedEP.Hostname()); pubErr != nil {
+			writeError(w, http.StatusBadRequest, errors.New("邮件接口地址禁止指向内网或保留地址"))
+			return
+		}
+	}
 	if nextEmail.MailgunRegion == "" {
 		nextEmail.MailgunRegion = "us"
 	}

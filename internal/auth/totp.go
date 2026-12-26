@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -43,14 +44,18 @@ func GenerateRecoveryCodes(count int) (plain, hashed []string, err error) {
 
 func ValidateRecoveryCode(code string, hashedCodes []string) (bool, []string) {
 	h := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(code))))
-	target := hex.EncodeToString(h[:])
+	target := []byte(hex.EncodeToString(h[:]))
+	matchedIdx := -1
 	for i, hc := range hashedCodes {
-		if hc == target {
-			remaining := make([]string, 0, len(hashedCodes)-1)
-			remaining = append(remaining, hashedCodes[:i]...)
-			remaining = append(remaining, hashedCodes[i+1:]...)
-			return true, remaining
+		if subtle.ConstantTimeCompare([]byte(hc), target) == 1 && matchedIdx == -1 {
+			matchedIdx = i
 		}
+	}
+	if matchedIdx >= 0 {
+		remaining := make([]string, 0, len(hashedCodes)-1)
+		remaining = append(remaining, hashedCodes[:matchedIdx]...)
+		remaining = append(remaining, hashedCodes[matchedIdx+1:]...)
+		return true, remaining
 	}
 	return false, hashedCodes
 }

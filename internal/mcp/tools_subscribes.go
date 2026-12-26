@@ -75,9 +75,10 @@ func registerSubscribeTools(s *server.MCPServer, b *bridge) {
 			return b.send(ctx, http.MethodDelete, "/api/admin/subscribe-files/"+strconv.FormatInt(int64(idF), 10), nil)
 		})
 
-	s.AddTool(writeTool("temp_subscription_create", "为节点生成临时订阅链接(限时/限流)。", false,
-		mcpgo.WithNumber("expire_hours", mcpgo.Description("有效小时数")),
-		mcpgo.WithNumber("traffic_limit_gb", mcpgo.Description("流量上限 GB")),
+	s.AddTool(writeTool("temp_subscription_create", "为节点生成临时订阅链接(限时/限次)。", false,
+		mcpgo.WithArray("proxies", mcpgo.Required(), mcpgo.Description("Clash 节点对象数组")),
+		mcpgo.WithNumber("max_access", mcpgo.Description("最大访问次数（默认 1，最大 100）")),
+		mcpgo.WithNumber("expire_seconds", mcpgo.Description("有效秒数（默认 60，最大 3600）")),
 	),
 		func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			return b.send(ctx, http.MethodPost, "/api/admin/temp-subscription", argsBody(req))
@@ -116,6 +117,6 @@ func registerSubscribeTools(s *server.MCPServer, b *bridge) {
 		mcpgo.WithNumber("hours", mcpgo.Description("回溯多少小时(可选)")),
 	),
 		func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-			return b.getWithQuery(ctx, "/api/admin/xray-snapshots", argsBody(req))
+			return b.getWithQuery(ctx, "/api/admin/xray-snapshots/", argsBody(req))
 		})
 }

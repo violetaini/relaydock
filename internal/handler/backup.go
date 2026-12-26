@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -214,11 +215,29 @@ func NewSetupRestoreBackupHandler(repo *storage.TrafficRepository) http.Handler 
 			return
 		}
 
+		// When a fresh install is protected by a setup token, enforce it on
+		// backup restore as well so an unauthenticated caller cannot claim the
+		// instance by uploading an attacker-controlled SQLite backup.
+		if expected, required := setupToken(); required {
+			provided := strings.TrimSpace(r.Header.Get("X-RelayDock-Setup-Token"))
+			if provided == "" {
+				provided = strings.TrimSpace(r.Header.Get("X-Arcway-Setup-Token"))
+			}
+			if provided == "" {
+				provided = strings.TrimSpace(r.FormValue("setup_token"))
+			}
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+				writeBackupError(w, http.StatusForbidden, errors.New("需要有效的初始化令牌 (setup_token)"))
+				return
+			}
+		}
+
 		backupRestoreMu.Lock()
 		defer backupRestoreMu.Unlock()
 		if err := restoreFromRequest(w, r); err != nil {
 			return
 		}
+		consumeSetupToken()
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
