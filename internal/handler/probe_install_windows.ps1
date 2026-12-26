@@ -174,12 +174,21 @@ try {
 
     $work = Join-Path $directory ('.install-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
-    $asset = "relaydock-portable-windows-$arch.exe"
     $checksums = Join-Path $work 'checksums.txt'
     $binary = Join-Path $work 'agent.exe'
     if ($githubProxy) { Write-Output "Using GitHub proxy: $githubProxy" }
-    Write-Output "Downloading $asset..."
     Get-ReleaseFile 'checksums.txt' $checksums
+    $asset = "relaydock-portable-windows-$arch.exe"
+    if ($InstallMode -eq 'probe') {
+        $liteAsset = "relaydock-probe-windows-$arch.exe"
+        $litePattern = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($liteAsset) + '$'
+        $liteHashes = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+            $line = ($_ + '').Trim()
+            if ($line -match $litePattern) { $Matches[1] }
+        })
+        if ($liteHashes.Count -eq 1) { $asset = $liteAsset }
+    }
+    Write-Output "Downloading $asset..."
     $pattern = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($asset) + '$'
     $hashes = @(Get-Content -LiteralPath $checksums | ForEach-Object {
         $line = ($_ + '').Trim()

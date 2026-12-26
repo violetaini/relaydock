@@ -112,13 +112,18 @@ download_release_file() {
         -o "$target" "${RELEASE_URL}/${name}"
 }
 
-asset=relaydock-agent-linux-$arch
 download_release_file "checksums.txt" "$work/checksums.txt" 60
+asset=relaydock-probe-linux-$arch
 checksum=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1 }' "$work/checksums.txt")
+if ! [[ "$checksum" =~ ^[a-fA-F0-9]{64}$ ]]; then
+    asset=relaydock-agent-linux-$arch
+    checksum=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1 }' "$work/checksums.txt")
+fi
 if ! [[ "$checksum" =~ ^[a-fA-F0-9]{64}$ ]]; then
     echo "No unambiguous checksum for $asset." >&2
     exit 1
 fi
+echo "Downloading $asset..."
 download_release_file "$asset" "$work/agent" 180
 printf '%s  %s\n' "$checksum" "$work/agent" | sha256sum --check --status
 chmod 0700 "$work/agent"

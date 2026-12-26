@@ -115,9 +115,17 @@ download_release_file() {
         -o "$target" "${RELEASE_URL}/${name}"
 }
 
-asset=relaydock-portable-linux-$arch
-echo "Downloading $asset..."
 download_release_file "checksums.txt" "$work/checksums.txt" 60
+asset=relaydock-portable-linux-$arch
+if [ "$INSTALL_MODE" = probe ]; then
+    lite_asset=relaydock-probe-linux-$arch
+    lite_checksum=$(awk -v asset="$lite_asset" '{ sub(/\r$/, ""); if ($2 == asset || $2 == "*" asset) print $1 }' "$work/checksums.txt")
+    case "$lite_checksum" in
+        ''|*[!a-fA-F0-9]*) ;;
+        *) [ "${#lite_checksum}" -eq 64 ] && asset=$lite_asset ;;
+    esac
+fi
+echo "Downloading $asset..."
 checksum=$(awk -v asset="$asset" '{ sub(/\r$/, ""); if ($2 == asset || $2 == "*" asset) print $1 }' "$work/checksums.txt")
 case "$checksum" in ''|*[!a-fA-F0-9]*) echo "Missing or ambiguous checksum for $asset." >&2; exit 1 ;; esac
 [ "${#checksum}" -eq 64 ] || { echo "Invalid checksum for $asset." >&2; exit 1; }
