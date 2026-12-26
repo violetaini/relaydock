@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/violetaini/relaydock/internal/tunnelidentity"
+	"github.com/violetaini/relaydock/internal/version"
 )
 
 const (
@@ -1118,6 +1119,8 @@ func (g *Guard) expireOrCleanupTunnel(ctx context.Context, expected TunnelResour
 func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 	acl := g.nftAvailable(ctx)
 	return map[string]interface{}{
+		"guard_version":      version.Version,
+		"min_listen_port":    1,
 		"managed_tunnel_v1":  true,
 		"tunnel_lb_v1":       true,
 		"inbound_expiry_v1":  true,

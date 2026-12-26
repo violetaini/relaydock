@@ -542,6 +542,9 @@ func TestTunnelHTTPContractAndCapabilities(t *testing.T) {
 	if advertised["managed_tunnel_v1"] != true || advertised["inbound_expiry_v1"] != true || advertised["inbound_acl_v1"] != true || advertised["inbound_limiter_v1"] != false {
 		t.Fatalf("capabilities = %#v", advertised)
 	}
+	if advertised["min_listen_port"] != float64(1) || advertised["guard_version"] == "" {
+		t.Fatalf("expected min_listen_port=1 and non-empty guard_version, got %#v", advertised)
+	}
 	networks, _ := advertised["tunnel_networks"].([]interface{})
 	if len(networks) != 1 || networks[0] != tunnelNetworkTCPUDP {
 		t.Fatalf("tunnel networks = %#v", advertised["tunnel_networks"])

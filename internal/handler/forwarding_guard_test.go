@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,5 +192,46 @@ func TestForwardingGuardErrorCode(t *testing.T) {
 	}
 	if got := forwardingGuardErrorCode([]byte(`not-json`)); got != "" {
 		t.Fatalf("unexpected malformed response code %q", got)
+	}
+}
+
+func TestForwardingGuardSurfacesUpgradeHintForLegacyLowPortRejection(t *testing.T) {
+	const resourceID = "forward_hop_low_port"
+	_, agentPort := startManagedGuardServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/capabilities":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"managed_tunnel_v1": true,
+				"inbound_expiry_v1": true,
+				"inbound_acl_v1":    true,
+				"tunnel_networks":   []string{forwardingGuardTunnelNetwork},
+				"max_lease_seconds": 600,
+			})
+		case "/v1/agent-token":
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/v1/tunnels/apply":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"success":false,"code":"invalid_port","error":"invalid port"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	repo := newManagedSecurityTestRepo(t)
+	server := &storage.RemoteServer{
+		Name: "legacy-low-port", Token: "agent-token", Status: storage.RemoteServerStatusConnected,
+		IPAddress: "127.0.0.1", ListenPort: agentPort, XrayMode: "embedded",
+	}
+	if err := repo.CreateRemoteServer(context.Background(), server); err != nil {
+		t.Fatal(err)
+	}
+	deployer := NewForwardingGuardDeployer(NewManagedNodesHandler(repo, nil, nil))
+	hardNotAfter := time.Now().UTC().Add(time.Hour)
+	err := deployer.Apply(context.Background(), ForwardTunnelSpec{
+		ResourceID: resourceID, Generation: 1, ServerID: server.ID, Tag: tunnelidentity.Tag(resourceID),
+		ListenPort: 1003, TargetHost: "198.51.100.23", TargetPort: 51812,
+		HardNotAfter: &hardNotAfter, LeaseUntil: time.Now().UTC().Add(5 * time.Minute),
+	})
+	if err == nil || !strings.Contains(err.Error(), "upgrade arcway-expiry-guard") {
+		t.Fatalf("expected upgrade hint error, got %v", err)
 	}
 }

@@ -20,10 +20,12 @@ const (
 )
 
 type forwardingGuardReadiness struct {
-	checkedAt time.Time
-	tokenHash [sha256.Size]byte
-	full      bool
-	lb        bool
+	checkedAt     time.Time
+	tokenHash     [sha256.Size]byte
+	full          bool
+	lb            bool
+	minListenPort int
+	guardVersion  string
 }
 
 // ForwardingGuardDeployer sends tunnel mutations only through the signed,
@@ -45,6 +47,8 @@ func NewForwardingGuardDeployer(managed *ManagedNodesHandler) *ForwardingGuardDe
 }
 
 type forwardingGuardCapabilities struct {
+	GuardVersion    string   `json:"guard_version"`
+	MinListenPort   int      `json:"min_listen_port"`
 	TunnelLBV1      bool     `json:"tunnel_lb_v1"`
 	ManagedTunnelV1 bool     `json:"managed_tunnel_v1"`
 	InboundExpiryV1 bool     `json:"inbound_expiry_v1"`
@@ -105,7 +109,14 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 	}
 	full := forwardingGuardHasRequiredCapabilities(capabilities)
 	d.mu.Lock()
-	d.ready[serverID] = forwardingGuardReadiness{checkedAt: now, tokenHash: tokenHash, full: full, lb: capabilities.TunnelLBV1}
+	d.ready[serverID] = forwardingGuardReadiness{
+		checkedAt:     now,
+		tokenHash:     tokenHash,
+		full:          full,
+		lb:            capabilities.TunnelLBV1,
+		minListenPort: capabilities.MinListenPort,
+		guardVersion:  strings.TrimSpace(capabilities.GuardVersion),
+	}
 	d.mu.Unlock()
 	if requireFullCapabilities && !full {
 		return errors.New("managed tunnel guard lacks required TCP+UDP, expiry, or ACL capability")
@@ -230,7 +241,12 @@ func (d *ForwardingGuardDeployer) Apply(ctx context.Context, spec ForwardTunnelS
 	payload := forwardingGuardApplyPayload(spec)
 	body, err := d.managed.callManagedExpiryGuard(ctx, spec.ServerID, http.MethodPut, "/v1/tunnels/apply", payload)
 	if err != nil {
-		return classifyForwardingGuardError(err)
+		classified := classifyForwardingGuardError(err)
+		if spec.ListenPort > 0 && spec.ListenPort < 1024 &&
+			(strings.Contains(classified.Error(), "invalid_port") || strings.Contains(classified.Error(), "invalid port")) {
+			return fmt.Errorf("server %d arcway-expiry-guard does not support listen_port %d (<1024); upgrade arcway-expiry-guard: %w", spec.ServerID, spec.ListenPort, classified)
+		}
+		return classified
 	}
 	return validateForwardingGuardACK(body, spec.ResourceID, spec.Tag, spec.Generation, "active")
 }
