@@ -37,6 +37,9 @@ func TestUpgradeVerifyWaitsForNewWSConnectionPastStalePreConn(t *testing.T) {
 	rm.upgradeVerifyWithTimings(rec, rec, "Oracle SJC", 42, "0.4.25", preConn, true, false, 5*time.Millisecond, 10*time.Millisecond, 300*time.Millisecond)
 
 	body := rec.Body.String()
+	if !strings.HasPrefix(body, ": keepalive\n\n") {
+		t.Fatalf("expected immediate SSE keepalive before polling, got %q", body)
+	}
 	idx := strings.LastIndex(body, "data: ")
 	if idx < 0 {
 		t.Fatalf("expected SSE result event, got %q", body)

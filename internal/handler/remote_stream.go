@@ -144,6 +144,7 @@ func (h *RemoteManageHandler) forwardStreamToRemoteLeasedBody(w http.ResponseWri
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, _ := w.(http.Flusher)
 	tracker := &remoteSSECompletionTracker{writer: w}
 	// forwardStreamToRemote 给整个操作设置了 5 分钟上限，包括租约等待、
@@ -216,6 +217,7 @@ func (h *RemoteManageHandler) forwardStreamToRemoteLeasedBody(w http.ResponseWri
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -582,6 +584,7 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	if flusher, ok := w.(http.Flusher); ok {
 		mw := &markerWriter{marker: []byte("Binary replaced")}
 		out := io.MultiWriter(w, mw)
@@ -663,6 +666,7 @@ func (h *RemoteManageHandler) forwardUpgradeStreamLeased(w http.ResponseWriter, 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		remoteSSEError(w, "streaming not supported")
@@ -709,6 +713,10 @@ func (h *RemoteManageHandler) upgradeVerify(w io.Writer, flusher http.Flusher, s
 func (h *RemoteManageHandler) upgradeVerifyWithTimings(w io.Writer, flusher http.Flusher, serverName string, serverID int64, preVersion string, preConn *RemoteWSConnection, sawBinaryReplaced, timeoutHit bool, initialWait, pollInterval, maxWait time.Duration) {
 	postVersion := ""
 	if sawBinaryReplaced && !timeoutHit {
+		fmt.Fprint(w, ": keepalive\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
 		if initialWait > 0 {
 			time.Sleep(initialWait)
 		}
@@ -732,7 +740,7 @@ func (h *RemoteManageHandler) upgradeVerifyWithTimings(w io.Writer, flusher http
 				break
 			}
 			tick++
-			if tick%4 == 0 {
+			if tick%2 == 0 {
 				fmt.Fprint(w, ": keepalive\n\n")
 				if flusher != nil {
 					flusher.Flush()
