@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/violetaini/relaydock/internal/auth"
+	"github.com/violetaini/relaydock/internal/expiryguard"
 	"github.com/violetaini/relaydock/internal/storage"
 )
 
@@ -73,11 +74,12 @@ type ForwardTunnelSpec struct {
 	ListenPort   int
 	TargetHost   string
 	TargetPort   int
-	Targets      []ForwardTunnelTarget
-	Strategy     string
-	SourceCIDRs  []string
-	HardNotAfter *time.Time
-	LeaseUntil   time.Time
+	Targets        []ForwardTunnelTarget
+	Strategy       string
+	SourceCIDRs    []string
+	SourcePortECMP *expiryguard.SourcePortECMPConfig
+	HardNotAfter   *time.Time
+	LeaseUntil     time.Time
 }
 
 type ForwardTunnelDeployer interface {
@@ -935,6 +937,7 @@ type createForwardRequest struct {
 	Name               string   `json:"name"`
 	Network            string   `json:"network"`
 	RequestedEntryPort int      `json:"requested_entry_port"`
+	SourcePortECMPMode string   `json:"source_port_ecmp_mode,omitempty"`
 	SourceCIDRs        []string `json:"source_cidrs"`
 	Target             struct {
 		Type   string `json:"type"`
@@ -955,6 +958,7 @@ type userForwardResponse struct {
 	TargetHost         string                   `json:"target_host,omitempty"`
 	TargetPort         int                      `json:"target_port,omitempty"`
 	Network            string                   `json:"network"`
+	SourcePortECMPMode string                   `json:"source_port_ecmp_mode"`
 	EntryHost          string                   `json:"entry_host,omitempty"`
 	EntryPort          int                      `json:"entry_port"`
 	Entries            []forwardEntryResponse   `json:"entries,omitempty"`
@@ -1004,6 +1008,10 @@ func (h *ForwardingHandler) adminForwardDTO(ctx context.Context, f storage.UserF
 }
 
 func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f storage.UserForwardRule, cache *forwardDTOLookupCache, includeErrorDetail bool) userForwardResponse {
+	spMode := f.SourcePortECMPMode
+	if spMode == "" {
+		spMode = storage.ForwardSourcePortECMPAuto
+	}
 	out := userForwardResponse{
 		ID:                 f.PublicID,
 		Name:               f.Name,
@@ -1013,6 +1021,7 @@ func (h *ForwardingHandler) userForwardDTOWithCache(ctx context.Context, f stora
 		TargetHost:         f.TargetHost,
 		TargetPort:         f.TargetPort,
 		Network:            f.Network,
+		SourcePortECMPMode: spMode,
 		SourceCIDRs:        f.SourceCIDRs,
 		EntryPort:          f.AllocatedEntryPort,
 		AllocatedEntryPort: f.AllocatedEntryPort,
@@ -1601,6 +1610,7 @@ func (h *ForwardingHandler) HandleUserForwards(w http.ResponseWriter, r *http.Re
 			TargetHost:         host,
 			TargetPort:         port,
 			RequestedEntryPort: req.RequestedEntryPort,
+			SourcePortECMPMode: req.SourcePortECMPMode,
 			SourceCIDRs:        sourceCIDRs,
 			TunnelVersion:      tunnel.Version,
 			EffectiveExpiresAt: expiry,
@@ -1708,6 +1718,10 @@ func (h *ForwardingHandler) handleForwardItem(w http.ResponseWriter, r *http.Req
 		h.handleForwardMemberHealth(w, r, f)
 		return
 	}
+	if action == "source-port-status" && r.Method == http.MethodGet {
+		h.handleForwardSourcePortStatus(w, r, f, admin)
+		return
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -1764,6 +1778,7 @@ type updateForwardRequest struct {
 	TargetHost         string   `json:"target_host"`
 	TargetPort         int      `json:"target_port"`
 	RequestedEntryPort int      `json:"requested_entry_port"`
+	SourcePortECMPMode string   `json:"source_port_ecmp_mode,omitempty"`
 	SourceCIDRs        []string `json:"source_cidrs"`
 }
 
@@ -1849,6 +1864,7 @@ func (h *ForwardingHandler) handleUpdateForward(w http.ResponseWriter, r *http.R
 		TargetHost:         targetHost,
 		TargetPort:         targetPort,
 		RequestedEntryPort: req.RequestedEntryPort,
+		SourcePortECMPMode: req.SourcePortECMPMode,
 		SourceCIDRs:        sourceCIDRs,
 		Actor:              actor,
 	})
@@ -2523,6 +2539,54 @@ func (h *ForwardingHandler) handleForwardMemberHealth(w http.ResponseWriter, r *
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "hops": out})
 }
 
+type forwardSourcePortStatusReporter interface {
+	SourcePortStatus(ctx context.Context, serverID int64, resourceID string) (*expiryguard.SourcePortECMPStatus, error)
+}
+
+func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter, r *http.Request, f *storage.UserForwardRule, admin bool) {
+	mode := f.SourcePortECMPMode
+	if mode == "" {
+		mode = storage.ForwardSourcePortECMPAuto
+	}
+	resp := map[string]any{
+		"success":               true,
+		"source_port_ecmp_mode": mode,
+	}
+	if mode == storage.ForwardSourcePortECMPOff || len(f.Hops) == 0 {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	reporter, ok := h.deployer.(forwardSourcePortStatusReporter)
+	if !ok {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	entryHop := f.Hops[0]
+	status, err := reporter.SourcePortStatus(r.Context(), entryHop.ServerID, entryHop.ResourceID)
+	if err != nil {
+		if admin {
+			resp["error"] = err.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if status != nil {
+		if !admin {
+			sanitized := *status
+			sanitized.Targets = make([]expiryguard.SourcePortTargetStatus, len(status.Targets))
+			for i, t := range status.Targets {
+				t.Host = ""
+				t.Port = 0
+				sanitized.Targets[i] = t
+			}
+			resp["source_port_ecmp"] = &sanitized
+		} else {
+			resp["source_port_ecmp"] = status
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwardRule, index int) (ForwardTunnelSpec, error) {
 	if h.deployer == nil || index < 0 || index >= len(f.Hops) {
 		return ForwardTunnelSpec{}, errors.New("managed tunnel deployer is unavailable")
@@ -2578,6 +2642,17 @@ func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwa
 	}
 	if hop.Position == 0 {
 		spec.SourceCIDRs = append([]string(nil), f.SourceCIDRs...)
+		// Only attach single-target source-port ECMP when this hop is not
+		// delegating to a multi-target Xray LB/failover hop group.
+		if len(nextGroup) <= 1 {
+			spMode := strings.TrimSpace(f.SourcePortECMPMode)
+			if spMode == "" {
+				spMode = storage.ForwardSourcePortECMPAuto
+			}
+			if spMode != storage.ForwardSourcePortECMPOff {
+				spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{Mode: spMode}
+			}
+		}
 	} else {
 		// Source whitelist = union of all previous-group member IPs.
 		seen := map[string]bool{}

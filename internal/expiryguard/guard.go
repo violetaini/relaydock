@@ -53,12 +53,15 @@ type Guard struct {
 	secret      string
 	agentToken  string
 	agentURL    string
-	client      *http.Client
-	commands    CommandRunner
-	entries     map[string]Schedule
-	tunnels     map[string]TunnelResource
-	seenNonces  map[string]time.Time
-	wake        chan struct{}
+	client              *http.Client
+	commands            CommandRunner
+	sourcePortProbeFn   SourcePortProbeFunc
+	sourcePortRateDelay time.Duration
+	entries             map[string]Schedule
+	tunnels             map[string]TunnelResource
+	relays              map[string]*sourcePortRelay
+	seenNonces          map[string]time.Time
+	wake                chan struct{}
 }
 
 func New(statePath, secret, agentToken, agentURL string, client *http.Client) (*Guard, error) {
@@ -77,17 +80,49 @@ func New(statePath, secret, agentToken, agentURL string, client *http.Client) (*
 		secret:     secret,
 		agentToken: agentToken,
 		agentURL:   agentURL,
-		client:     client,
-		commands:   OSCommandRunner{},
-		entries:    make(map[string]Schedule),
-		tunnels:    make(map[string]TunnelResource),
-		seenNonces: make(map[string]time.Time),
-		wake:       make(chan struct{}, 1),
+		client:              client,
+		commands:            OSCommandRunner{},
+		sourcePortRateDelay: -1,
+		entries:             make(map[string]Schedule),
+		tunnels:             make(map[string]TunnelResource),
+		relays:              make(map[string]*sourcePortRelay),
+		seenNonces:          make(map[string]time.Time),
+		wake:                make(chan struct{}, 1),
 	}
 	if err := guard.load(); err != nil {
 		return nil, err
 	}
 	return guard, nil
+}
+
+// SetSourcePortProbe overrides the source-port TCP prober used by ECMP pools.
+// Intended for deterministic testing.
+func (g *Guard) SetSourcePortProbe(fn SourcePortProbeFunc) {
+	g.mu.Lock()
+	g.sourcePortProbeFn = fn
+	g.mu.Unlock()
+}
+
+// SetSourcePortRateDelay overrides inter-probe pacing delay for source-port
+// ECMP pools (pass 0 in unit tests for immediate warmup).
+func (g *Guard) SetSourcePortRateDelay(delay time.Duration) {
+	g.mu.Lock()
+	g.sourcePortRateDelay = delay
+	g.mu.Unlock()
+}
+
+// Close stops all active loopback source-port ECMP relays owned by this Guard.
+func (g *Guard) Close() {
+	g.mu.Lock()
+	relays := make([]*sourcePortRelay, 0, len(g.relays))
+	for id, relay := range g.relays {
+		relays = append(relays, relay)
+		delete(g.relays, id)
+	}
+	g.mu.Unlock()
+	for _, relay := range relays {
+		relay.Stop()
+	}
 }
 
 func scheduleKey(tag string, client map[string]interface{}) (string, error) {

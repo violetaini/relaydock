@@ -36,7 +36,27 @@ const (
 	ForwardNetworkTCP    = "tcp"
 	ForwardNetworkUDP    = "udp"
 	ForwardNetworkTCPUDP = "tcp_udp"
+
+	ForwardSourcePortECMPOff        = "off"
+	ForwardSourcePortECMPObserve    = "observe"
+	ForwardSourcePortECMPAuto       = "auto"
+	ForwardSourcePortECMPPercentile = "percentile"
 )
+
+func NormalizeForwardSourcePortECMPMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ForwardSourcePortECMPAuto:
+		return ForwardSourcePortECMPAuto, true
+	case ForwardSourcePortECMPOff:
+		return ForwardSourcePortECMPOff, true
+	case ForwardSourcePortECMPObserve:
+		return ForwardSourcePortECMPObserve, true
+	case ForwardSourcePortECMPPercentile:
+		return ForwardSourcePortECMPPercentile, true
+	default:
+		return "", false
+	}
+}
 
 var (
 	ErrTunnelTemplateNotFound        = errors.New("tunnel template not found")
@@ -189,6 +209,7 @@ type UserForwardRule struct {
 	TargetHost                     string           `json:"target_host"`
 	TargetPort                     int              `json:"target_port"`
 	Network                        string           `json:"network"`
+	SourcePortECMPMode             string           `json:"source_port_ecmp_mode"`
 	SourceCIDRs                    []string         `json:"source_cidrs"`
 	RequestedEntryPort             int              `json:"requested_entry_port"`
 	AllocatedEntryPort             int              `json:"allocated_entry_port"`
@@ -393,6 +414,9 @@ CREATE INDEX IF NOT EXISTS idx_tunnel_audit_entity ON tunnel_audit_events(entity
 	}
 	if err := r.ensureTableColumn("user_forward_hops", "resource_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate user_forward_hops.resource_id: %w", err)
+	}
+	if err := r.ensureTableColumn("user_forward_rules", "source_port_ecmp_mode", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
+		return fmt.Errorf("migrate user_forward_rules.source_port_ecmp_mode: %w", err)
 	}
 	if _, err := r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tunnel_grants_package_source ON user_tunnel_grants(username, source_package_id) WHERE source_type = 'package'`); err != nil {
 		return fmt.Errorf("migrate tunnel grant source index: %w", err)
@@ -1737,6 +1761,7 @@ type CreateUserForwardInput struct {
 	TargetNodeID                              int64
 	TargetPort                                int
 	RequestedEntryPort                        int
+	SourcePortECMPMode                        string
 	SourceCIDRs                               []string
 	TunnelVersion                             int64
 	EffectiveExpiresAt                        *time.Time
@@ -1868,12 +1893,16 @@ COALESCE((SELECT SUM(`+forwardBilledUsageExpression+`) FROM user_forward_usage u
 		return nil, err
 	}
 	billing := *g.BillingModeOverride
+	spMode, ok := NormalizeForwardSourcePortECMPMode(in.SourcePortECMPMode)
+	if !ok {
+		return nil, ErrForwardingInvalid
+	}
 	publicID := forwardingID("fwd_")
 	sourceCIDRs, err := json.Marshal(in.SourceCIDRs)
 	if err != nil {
 		return nil, ErrForwardingInvalid
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO user_forward_rules(public_id,grant_id,username,name,target_type,target_node_id,target_host,target_port,network,source_cidrs,requested_entry_port,effective_expires_at,billing_mode_snapshot,traffic_multiplier_milli_snapshot) VALUES(?,?,?,?, ?,?,?,?,?,?,?,?,?,?)`, publicID, g.ID, in.Username, in.Name, in.TargetType, in.TargetNodeID, in.TargetHost, in.TargetPort, forwardNetwork, string(sourceCIDRs), in.RequestedEntryPort, in.EffectiveExpiresAt, billing, t.TrafficMultiplierMilli)
+	res, err := tx.ExecContext(ctx, `INSERT INTO user_forward_rules(public_id,grant_id,username,name,target_type,target_node_id,target_host,target_port,network,source_port_ecmp_mode,source_cidrs,requested_entry_port,effective_expires_at,billing_mode_snapshot,traffic_multiplier_milli_snapshot) VALUES(?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?)`, publicID, g.ID, in.Username, in.Name, in.TargetType, in.TargetNodeID, in.TargetHost, in.TargetPort, forwardNetwork, spMode, string(sourceCIDRs), in.RequestedEntryPort, in.EffectiveExpiresAt, billing, t.TrafficMultiplierMilli)
 	if err != nil {
 		return nil, err
 	}
@@ -2334,13 +2363,13 @@ ON CONFLICT(server_id,tag,type) DO NOTHING`, hop.ServerID, resourceTags[i]); err
 	return r.GetUserForward(ctx, publicID, username)
 }
 
-const selectUserForward = `SELECT id,public_id,grant_id,username,name,target_type,target_node_id,target_host,target_port,network,source_cidrs,requested_entry_port,allocated_entry_port,desired_state,observed_state,suspend_reason,generation,applied_generation,effective_expires_at,billing_mode_snapshot,traffic_multiplier_milli_snapshot,last_error_code,last_error_detail,created_at,updated_at FROM user_forward_rules`
+const selectUserForward = `SELECT id,public_id,grant_id,username,name,target_type,target_node_id,target_host,target_port,network,COALESCE(NULLIF(source_port_ecmp_mode,''),'auto'),source_cidrs,requested_entry_port,allocated_entry_port,desired_state,observed_state,suspend_reason,generation,applied_generation,effective_expires_at,billing_mode_snapshot,traffic_multiplier_milli_snapshot,last_error_code,last_error_detail,created_at,updated_at FROM user_forward_rules`
 
 func scanUserForward(s rowScanner) (UserForwardRule, error) {
 	var f UserForwardRule
 	var expiry sql.NullString
 	var sourceCIDRs string
-	err := s.Scan(&f.ID, &f.PublicID, &f.GrantID, &f.Username, &f.Name, &f.TargetType, &f.TargetNodeID, &f.TargetHost, &f.TargetPort, &f.Network, &sourceCIDRs, &f.RequestedEntryPort, &f.AllocatedEntryPort, &f.DesiredState, &f.ObservedState, &f.SuspendReason, &f.Generation, &f.AppliedGeneration, &expiry, &f.BillingModeSnapshot, &f.TrafficMultiplierMilliSnapshot, &f.LastErrorCode, &f.LastErrorDetail, &f.CreatedAt, &f.UpdatedAt)
+	err := s.Scan(&f.ID, &f.PublicID, &f.GrantID, &f.Username, &f.Name, &f.TargetType, &f.TargetNodeID, &f.TargetHost, &f.TargetPort, &f.Network, &f.SourcePortECMPMode, &sourceCIDRs, &f.RequestedEntryPort, &f.AllocatedEntryPort, &f.DesiredState, &f.ObservedState, &f.SuspendReason, &f.Generation, &f.AppliedGeneration, &expiry, &f.BillingModeSnapshot, &f.TrafficMultiplierMilliSnapshot, &f.LastErrorCode, &f.LastErrorDetail, &f.CreatedAt, &f.UpdatedAt)
 	f.EffectiveExpiresAt = managedParseNullTime(expiry)
 	_ = json.Unmarshal([]byte(sourceCIDRs), &f.SourceCIDRs)
 	return f, err
@@ -2764,6 +2793,7 @@ type UpdateUserForwardInput struct {
 	TargetHost         string
 	TargetPort         int
 	RequestedEntryPort int
+	SourcePortECMPMode string
 	SourceCIDRs        []string
 	Actor              string
 }
@@ -2874,7 +2904,18 @@ func (r *TrafficRepository) UpdateUserForward(ctx context.Context, publicID, use
 		requestedEntryPort = in.RequestedEntryPort
 	}
 
-	if _, err = tx.ExecContext(ctx, `UPDATE user_forward_rules SET name=?, target_type=?, target_node_id=?, target_host=?, target_port=?, source_cidrs=?, requested_entry_port=?, allocated_entry_port=?, generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`, in.Name, targetType, targetNodeID, targetHost, targetPort, string(sourceCIDRsJSON), requestedEntryPort, allocatedEntryPort, f.ID); err != nil {
+	nextSPMode := f.SourcePortECMPMode
+	if nextSPMode == "" {
+		nextSPMode = ForwardSourcePortECMPAuto
+	}
+	if strings.TrimSpace(in.SourcePortECMPMode) != "" {
+		normalized, ok := NormalizeForwardSourcePortECMPMode(in.SourcePortECMPMode)
+		if !ok {
+			return nil, ErrForwardingInvalid
+		}
+		nextSPMode = normalized
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE user_forward_rules SET name=?, target_type=?, target_node_id=?, target_host=?, target_port=?, source_port_ecmp_mode=?, source_cidrs=?, requested_entry_port=?, allocated_entry_port=?, generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`, in.Name, targetType, targetNodeID, targetHost, targetPort, nextSPMode, string(sourceCIDRsJSON), requestedEntryPort, allocatedEntryPort, f.ID); err != nil {
 		return nil, err
 	}
 

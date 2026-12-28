@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/violetaini/relaydock/internal/expiryguard"
 	"github.com/violetaini/relaydock/internal/tunnelidentity"
 )
 
@@ -22,10 +24,11 @@ const (
 type forwardingGuardReadiness struct {
 	checkedAt     time.Time
 	tokenHash     [sha256.Size]byte
-	full          bool
-	lb            bool
-	minListenPort int
-	guardVersion  string
+	full           bool
+	lb             bool
+	sourcePortECMP bool
+	minListenPort  int
+	guardVersion   string
 }
 
 // ForwardingGuardDeployer sends tunnel mutations only through the signed,
@@ -50,6 +53,7 @@ type forwardingGuardCapabilities struct {
 	GuardVersion    string   `json:"guard_version"`
 	MinListenPort   int      `json:"min_listen_port"`
 	TunnelLBV1      bool     `json:"tunnel_lb_v1"`
+	SourcePortECMP  bool     `json:"source_port_ecmp_v1"`
 	ManagedTunnelV1 bool     `json:"managed_tunnel_v1"`
 	InboundExpiryV1 bool     `json:"inbound_expiry_v1"`
 	InboundACLV1    bool     `json:"inbound_acl_v1"`
@@ -112,10 +116,11 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 	d.ready[serverID] = forwardingGuardReadiness{
 		checkedAt:     now,
 		tokenHash:     tokenHash,
-		full:          full,
-		lb:            capabilities.TunnelLBV1,
-		minListenPort: capabilities.MinListenPort,
-		guardVersion:  strings.TrimSpace(capabilities.GuardVersion),
+		full:           full,
+		lb:             capabilities.TunnelLBV1,
+		sourcePortECMP: capabilities.SourcePortECMP,
+		minListenPort:  capabilities.MinListenPort,
+		guardVersion:   strings.TrimSpace(capabilities.GuardVersion),
 	}
 	d.mu.Unlock()
 	if requireFullCapabilities && !full {
@@ -207,7 +212,17 @@ func forwardingGuardApplyPayload(spec ForwardTunnelSpec) map[string]any {
 		payload["targets"] = spec.Targets
 		payload["strategy"] = spec.Strategy
 	}
+	if spec.SourcePortECMP != nil {
+		payload["source_port_ecmp"] = spec.SourcePortECMP
+	}
 	return payload
+}
+
+func (d *ForwardingGuardDeployer) cachedSourcePortECMP(serverID int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cached, ok := d.ready[serverID]
+	return ok && cached.sourcePortECMP
 }
 
 // ensureLBReady fails closed when a multi-target spec would be sent to a
@@ -238,17 +253,25 @@ func (d *ForwardingGuardDeployer) Apply(ctx context.Context, spec ForwardTunnelS
 	if spec.HardNotAfter == nil {
 		return errors.New("managed tunnel hard expiry is required")
 	}
-	payload := forwardingGuardApplyPayload(spec)
-	body, err := d.managed.callManagedExpiryGuard(ctx, spec.ServerID, http.MethodPut, "/v1/tunnels/apply", payload)
+	effectiveSpec := spec
+	// Source-port ECMP defaults to "auto". If an entry server runs an older
+	// expiry-guard without source_port_ecmp_v1, gracefully omit it instead of
+	// blocking tunnel creation or lease renewal.
+	if effectiveSpec.SourcePortECMP != nil && !d.cachedSourcePortECMP(spec.ServerID) {
+		log.Printf("[Forwarding] entry server %d expiry-guard lacks source_port_ecmp_v1; deploying %s with ordinary ephemeral source ports", spec.ServerID, spec.ResourceID)
+		effectiveSpec.SourcePortECMP = nil
+	}
+	payload := forwardingGuardApplyPayload(effectiveSpec)
+	body, err := d.managed.callManagedExpiryGuard(ctx, effectiveSpec.ServerID, http.MethodPut, "/v1/tunnels/apply", payload)
 	if err != nil {
 		classified := classifyForwardingGuardError(err)
-		if spec.ListenPort > 0 && spec.ListenPort < 1024 &&
+		if effectiveSpec.ListenPort > 0 && effectiveSpec.ListenPort < 1024 &&
 			(strings.Contains(classified.Error(), "invalid_port") || strings.Contains(classified.Error(), "invalid port")) {
-			return fmt.Errorf("server %d arcway-expiry-guard does not support listen_port %d (<1024); upgrade arcway-expiry-guard: %w", spec.ServerID, spec.ListenPort, classified)
+			return fmt.Errorf("server %d arcway-expiry-guard does not support listen_port %d (<1024); upgrade arcway-expiry-guard: %w", effectiveSpec.ServerID, effectiveSpec.ListenPort, classified)
 		}
 		return classified
 	}
-	return validateForwardingGuardACK(body, spec.ResourceID, spec.Tag, spec.Generation, "active")
+	return validateForwardingGuardACK(body, effectiveSpec.ResourceID, effectiveSpec.Tag, effectiveSpec.Generation, "active")
 }
 
 func (d *ForwardingGuardDeployer) mutate(ctx context.Context, serverID int64, resourceID string, generation int64, method, path string) error {
@@ -304,4 +327,28 @@ func (d *ForwardingGuardDeployer) TargetHealth(ctx context.Context, serverID int
 		return envelope.Status.TargetHealth, nil
 	}
 	return envelope.TargetHealth, nil
+}
+
+// SourcePortStatus queries live source-port ECMP telemetry from the Guard.
+func (d *ForwardingGuardDeployer) SourcePortStatus(ctx context.Context, serverID int64, resourceID string) (*expiryguard.SourcePortECMPStatus, error) {
+	if err := d.ensureReady(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if !d.cachedSourcePortECMP(serverID) {
+		return nil, nil
+	}
+	body, err := d.managed.callManagedExpiryGuard(ctx, serverID, http.MethodPost, "/v1/tunnels/status", map[string]any{"resource_id": resourceID})
+	if err != nil {
+		return nil, err
+	}
+	var envelope struct {
+		Success  bool `json:"success"`
+		Resource struct {
+			SourcePortECMP *expiryguard.SourcePortECMPStatus `json:"source_port_ecmp"`
+		} `json:"resource"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, err
+	}
+	return envelope.Resource.SourcePortECMP, nil
 }

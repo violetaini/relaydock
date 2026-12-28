@@ -36,6 +36,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("initialize expiry guard: %v", err)
 	}
+	defer guard.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	startupCtx, startupCancel := context.WithTimeout(ctx, 30*time.Second)

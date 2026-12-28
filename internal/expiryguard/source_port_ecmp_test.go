@@ -1,0 +1,543 @@
+﻿package expiryguard
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func newTestRand(seed int64) *rand.Rand {
+	return rand.New(rand.NewSource(seed))
+}
+
+func TestAnalyzeSourcePortBands(t *testing.T) {
+	// 1. Clear bimodal distribution (like ECMPilot's ~129ms vs ~141ms example).
+	bimodal := []float64{
+		128.1, 128.4, 128.7, 128.9, 129.0, 129.1, 129.2, 129.3, 129.4, 129.6, 129.8, 130.0,
+		139.8, 140.1, 140.4, 140.7, 141.0, 141.1, 141.3, 141.5, 141.8, 142.0, 142.2, 142.5,
+	}
+	res := analyzeSourcePortBands(bimodal, []float64{129.0, 141.0})
+	if !res.BandDetected {
+		t.Fatalf("expected bimodal band detected, got %+v", res)
+	}
+	if res.BoundaryMs < 133 || res.BoundaryMs > 136 {
+		t.Fatalf("expected boundary near 134.9ms, got %+v", res)
+	}
+	if res.FastSampleCount != 12 || res.SlowSampleCount != 12 {
+		t.Fatalf("expected 12/12 split, got %+v", res)
+	}
+
+	// 2. Single outlier among dense fast samples MUST NOT trigger band detection.
+	outlier := make([]float64, 0, 24)
+	for i := 0; i < 23; i++ {
+		outlier = append(outlier, 129.0+float64(i)*0.05)
+	}
+	outlier = append(outlier, 145.0)
+	resOutlier := analyzeSourcePortBands(outlier, nil)
+	if resOutlier.BandDetected {
+		t.Fatalf("single outlier must not trigger band detection, got %+v", resOutlier)
+	}
+
+	// 3. Smooth continuous distribution MUST NOT trigger band detection.
+	continuous := make([]float64, 0, 32)
+	for i := 0; i < 32; i++ {
+		continuous = append(continuous, 120.0+float64(i)*1.0)
+	}
+	resCont := analyzeSourcePortBands(continuous, nil)
+	if resCont.BandDetected {
+		t.Fatalf("smooth continuous distribution must not trigger band detection, got %+v", resCont)
+	}
+
+	// 4. Too few samples (< 16) MUST NOT trigger band detection.
+	few := []float64{30, 30, 30, 30, 30, 30, 120, 120, 120, 120, 120, 120}
+	if analyzeSourcePortBands(few, nil).BandDetected {
+		t.Fatalf("fewer than 16 samples must not trigger band detection")
+	}
+}
+
+func TestSourcePortPoolAutoBimodalCooldownAndAcquire(t *testing.T) {
+	var clockMu sync.Mutex
+	fakeNow := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	// Even source ports hash to 35ms fast path, odd source ports hash to 115ms slow path.
+	probeFn := func(_ context.Context, _ string, srcPort int) (time.Duration, error) {
+		if srcPort == 0 {
+			return 75 * time.Millisecond, nil
+		}
+		if srcPort%2 == 0 {
+			return 35 * time.Millisecond, nil
+		}
+		return 115 * time.Millisecond, nil
+	}
+
+	cfg, err := normalizeSourcePortECMPConfig(&SourcePortECMPConfig{
+		Mode:          SourcePortECMPModeAuto,
+		PoolGoal:      16,
+		WarmupSamples: 40,
+		CooldownSec:   125,
+	})
+	if err != nil {
+		t.Fatalf("normalizeSourcePortECMPConfig: %v", err)
+	}
+	pool := &sourcePortPool{
+		targetID:        "path-0",
+		host:            "198.51.100.10",
+		port:            443,
+		cfg:             cfg,
+		probeFn:         probeFn,
+		nowFn:           nowFn,
+		rng:             newTestRand(42),
+		entries:         make(map[int]*sourcePortEntry),
+		cooldownUntil:   make(map[int]time.Time),
+		retestCh:        make(chan struct{}, 1),
+		ctx:             context.Background(),
+		refreshInterval: time.Hour,
+		rateLimitDelay:  0,
+	}
+
+	pool.runRound(true)
+	st := pool.Status()
+	if st.EffectiveState != "active_band" || !st.Band.BandDetected {
+		t.Fatalf("expected active_band after bimodal warmup, got %+v", st)
+	}
+	if st.CoolingPorts == 0 || st.ReadyPorts != 0 {
+		t.Fatalf("all newly probed ports should start in 125s cooldown, got ready=%d cooling=%d", st.ReadyPorts, st.CoolingPorts)
+	}
+
+	// During cooldown, AcquirePort MUST immediately fall back to 0 without blocking.
+	if got := pool.AcquirePort(); got != 0 {
+		t.Fatalf("expected 0 during cooldown, got %d", got)
+	}
+	if pool.Status().FallbackEmpty != 1 {
+		t.Fatalf("expected FallbackEmpty=1 during cooldown, got %d", pool.Status().FallbackEmpty)
+	}
+
+	// Advance clock past 125s cooldown -> fast even ports become ready!
+	advance(126 * time.Second)
+	st = pool.Status()
+	if st.ReadyPorts == 0 {
+		t.Fatalf("expected ready ports after cooldown cleared, got %+v", st)
+	}
+
+	p1 := pool.AcquirePort()
+	if p1 < defaultSourcePortMin || p1 > defaultSourcePortMax || p1%2 != 0 {
+		t.Fatalf("expected acquired port to be even fast-band port in [61000..65535], got %d", p1)
+	}
+	if pool.Status().InUsePorts != 1 {
+		t.Fatalf("expected InUsePorts=1, got %d", pool.Status().InUsePorts)
+	}
+
+	// Releasing port places it back into cooldown (cannot be immediately re-acquired).
+	pool.ReleasePort(p1, false)
+	if pool.Status().InUsePorts != 0 {
+		t.Fatalf("expected InUsePorts=0 after release")
+	}
+}
+
+func TestSourcePortPoolAutoFlatPassthroughAndObserveMode(t *testing.T) {
+	// Flat distribution -> auto mode stays passthrough_flat with zero fallback penalties.
+	cfgAuto, _ := normalizeSourcePortECMPConfig(&SourcePortECMPConfig{
+		Mode:          SourcePortECMPModeAuto,
+		WarmupSamples: 24,
+		CooldownSec:   10,
+	})
+	poolFlat := &sourcePortPool{
+		targetID:      "flat",
+		host:          "198.51.100.11",
+		port:          443,
+		cfg:           cfgAuto,
+		probeFn:       func(_ context.Context, _ string, srcPort int) (time.Duration, error) { return time.Duration(40+(srcPort%2)) * time.Millisecond, nil },
+		nowFn:         time.Now,
+		rng:           newTestRand(7),
+		entries:       make(map[int]*sourcePortEntry),
+		cooldownUntil: make(map[int]time.Time),
+		retestCh:      make(chan struct{}, 1),
+		ctx:           context.Background(),
+	}
+	poolFlat.runRound(true)
+	if st := poolFlat.Status(); st.EffectiveState != "passthrough_flat" || st.Band.BandDetected {
+		t.Fatalf("expected passthrough_flat for flat target, got %+v", st)
+	}
+	if got := poolFlat.AcquirePort(); got != 0 || poolFlat.Status().FallbackEmpty != 0 {
+		t.Fatalf("passthrough_flat must return 0 without incrementing fallback_empty, got port=%d fb=%d", got, poolFlat.Status().FallbackEmpty)
+	}
+
+	// Observe mode detects bimodal bands but NEVER overrides source ports.
+	cfgObs, _ := normalizeSourcePortECMPConfig(&SourcePortECMPConfig{
+		Mode:          SourcePortECMPModeObserve,
+		WarmupSamples: 32,
+		CooldownSec:   1,
+	})
+	fakeNow := time.Now().UTC()
+	poolObs := &sourcePortPool{
+		targetID: "obs",
+		host:     "198.51.100.12",
+		port:     443,
+		cfg:      cfgObs,
+		probeFn: func(_ context.Context, _ string, srcPort int) (time.Duration, error) {
+			if srcPort%2 == 0 {
+				return 30 * time.Millisecond, nil
+			}
+			return 120 * time.Millisecond, nil
+		},
+		nowFn:         func() time.Time { return fakeNow },
+		rng:           newTestRand(9),
+		entries:       make(map[int]*sourcePortEntry),
+		cooldownUntil: make(map[int]time.Time),
+		retestCh:      make(chan struct{}, 1),
+		ctx:           context.Background(),
+	}
+	poolObs.runRound(true)
+	fakeNow = fakeNow.Add(5 * time.Second)
+	stObs := poolObs.Status()
+	if stObs.EffectiveState != "observing" || !stObs.Band.BandDetected {
+		t.Fatalf("observe mode should detect bands and report observing, got %+v", stObs)
+	}
+	if got := poolObs.AcquirePort(); got != 0 {
+		t.Fatalf("observe mode must never issue source ports, got %d", got)
+	}
+}
+
+func TestSourcePortPoolPercentileRetestAndDeferral(t *testing.T) {
+	fakeNow := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	cfgPct, _ := normalizeSourcePortECMPConfig(&SourcePortECMPConfig{
+		Mode:          SourcePortECMPModePercentile,
+		WarmupSamples: 25,
+		CooldownSec:   125,
+	})
+	poolPct := &sourcePortPool{
+		targetID: "pct",
+		host:     "198.51.100.13",
+		port:     443,
+		cfg:      cfgPct,
+		probeFn: func(_ context.Context, _ string, srcPort int) (time.Duration, error) {
+			if srcPort == 0 {
+				return 45 * time.Millisecond, nil
+			}
+			// Smooth spread 20..69ms based on port mod 50.
+			return time.Duration(20+(srcPort%50)) * time.Millisecond, nil
+		},
+		nowFn:         func() time.Time { return fakeNow },
+		rng:           newTestRand(11),
+		entries:       make(map[int]*sourcePortEntry),
+		cooldownUntil: make(map[int]time.Time),
+		retestCh:      make(chan struct{}, 1),
+		ctx:           context.Background(),
+	}
+	poolPct.runRound(true)
+	st1 := poolPct.Status()
+	if st1.EffectiveState != "active_percentile" || st1.PendingRetest == 0 || st1.ReadyPorts != 0 {
+		t.Fatalf("percentile warmup should stage top 20%% into pending_retest, got %+v", st1)
+	}
+
+	// Advance past cooldown -> retest round promotes confirmed fast candidates.
+	fakeNow = fakeNow.Add(130 * time.Second)
+	poolPct.runRound(false)
+	fakeNow = fakeNow.Add(130 * time.Second)
+	st2 := poolPct.Status()
+	if st2.ReadyPorts == 0 {
+		t.Fatalf("expected percentile candidates promoted after independent retest & cooldown, got %+v", st2)
+	}
+
+	// 3 consecutive probe failures must defer target.
+	poolFail := &sourcePortPool{
+		targetID:      "dead",
+		host:          "198.51.100.14",
+		port:          443,
+		cfg:           cfgPct,
+		probeFn:       func(_ context.Context, _ string, _ int) (time.Duration, error) { return 0, errors.New("connection refused") },
+		nowFn:         func() time.Time { return fakeNow },
+		rng:           newTestRand(13),
+		entries:       make(map[int]*sourcePortEntry),
+		cooldownUntil: make(map[int]time.Time),
+		retestCh:      make(chan struct{}, 1),
+		ctx:           context.Background(),
+	}
+	poolFail.runRound(true)
+	stFail := poolFail.Status()
+	if stFail.EffectiveState != "deferred" || stFail.DeferredUntil == nil {
+		t.Fatalf("expected target deferred after 3 consecutive failures, got %+v", stFail)
+	}
+}
+
+func TestGuardSinglePathSourcePortECMPEndToEnd(t *testing.T) {
+	// Echo server that replies with the client's observed TCP source port!
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, portStr, _ := net.SplitHostPort(conn.RemoteAddr().String())
+				r := bufio.NewReader(conn)
+				if _, err := r.ReadString('\n'); err == nil {
+					_, _ = io.WriteString(conn, portStr+"\n")
+				}
+			}(c)
+		}
+	}()
+	targetPort := ln.Addr().(*net.TCPAddr).Port
+
+	var mu sync.Mutex
+	inbounds := map[string]map[string]interface{}{}
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/child/inbounds":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				list := make([]map[string]interface{}, 0, len(inbounds))
+				for _, ib := range inbounds {
+					list = append(list, ib)
+				}
+				mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "inbounds": list})
+				return
+			}
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if req["action"] == "add" {
+				ib := req["inbound"].(map[string]interface{})
+				ib["_runtime_status"] = "running"
+				ib["_source"] = "config"
+				inbounds[ib["tag"].(string)] = ib
+			} else if req["action"] == "remove" {
+				delete(inbounds, req["tag"].(string))
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+		default:
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "stats": map[string]interface{}{"inbound": map[string]interface{}{}}})
+		}
+	}))
+	defer agentSrv.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	guard, err := New(statePath, "secret-source-port-ecmp", "agent-token", agentSrv.URL, agentSrv.Client())
+	if err != nil {
+		t.Fatalf("New guard: %v", err)
+	}
+	defer guard.Close()
+
+	// Fast bimodal probe mock: even ports 20ms, odd ports 120ms (instantaneous!).
+	guard.SetSourcePortRateDelay(0)
+	guard.SetSourcePortProbe(func(_ context.Context, _ string, srcPort int) (time.Duration, error) {
+		if srcPort == 0 {
+			return 70 * time.Millisecond, nil
+		}
+		if srcPort%2 == 0 {
+			return 20 * time.Millisecond, nil
+		}
+		return 120 * time.Millisecond, nil
+	})
+
+	now := time.Now().UTC()
+	res, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID: "rd_specmp_h0",
+		Generation: 1,
+		ListenPort: 23500,
+		TargetIP:   "127.0.0.1",
+		TargetPort: targetPort,
+		Network:    tunnelNetworkTCPUDP,
+		SourcePortECMP: &SourcePortECMPConfig{
+			Mode:          SourcePortECMPModeAuto,
+			PortMin:       61000,
+			PortMax:       61200,
+			PoolGoal:      8,
+			WarmupSamples: 20,
+			CooldownSec:   1,
+		},
+		HardNotAfter: now.Add(time.Hour),
+		LeaseUntil:   now.Add(5 * time.Minute),
+	})
+	if err != nil || res.LocalRelayPort <= 0 {
+		t.Fatalf("ApplyTunnel with source_port_ecmp failed: port=%d err=%v", res.LocalRelayPort, err)
+	}
+
+	// Wait for instant warmup + 1s cooldown to clear.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := guard.sourcePortStatus("rd_specmp_h0")
+		if st != nil && len(st.Targets) == 1 && st.Targets[0].EffectiveState == "active_band" && st.Targets[0].ReadyPorts > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	st := guard.sourcePortStatus("rd_specmp_h0")
+	if st == nil || len(st.Targets) != 1 || st.Targets[0].EffectiveState != "active_band" || st.Targets[0].ReadyPorts == 0 {
+		t.Fatalf("expected active_band with ready ports, got %+v", st)
+	}
+
+	// Dial through the local relay -> observed peer source port MUST be an even port in [61000..61200]!
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", res.LocalRelayPort), time.Second)
+	if err != nil {
+		t.Fatalf("dial relay: %v", err)
+	}
+	_, _ = io.WriteString(conn, "check\n")
+	observedPortLine, err := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.Close()
+	if err != nil {
+		t.Fatalf("read observed port: %v", err)
+	}
+	observedPort, err := strconv.Atoi(strings.TrimSpace(observedPortLine))
+	if err != nil {
+		t.Fatalf("parse observed port %q: %v", observedPortLine, err)
+	}
+	if observedPort < 61000 || observedPort > 61200 || observedPort%2 != 0 {
+		t.Fatalf("expected actual dialed TCP source port to be even in [61000..61200], got %d", observedPort)
+	}
+
+	// Verify TunnelStatus exposes SourcePortECMP telemetry.
+	tStatus, err := guard.TunnelStatus(context.Background(), TunnelIdentityRequest{ResourceID: "rd_specmp_h0"})
+	if err != nil || tStatus.SourcePortECMP == nil {
+		t.Fatalf("unexpected TunnelStatus: sp=%+v err=%v", tStatus.SourcePortECMP, err)
+	}
+
+	// Turning SourcePortECMP off via generation 2 must stop the local relay and restore direct dokodemo-door.
+	res2, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID:   "rd_specmp_h0",
+		Generation:   2,
+		ListenPort:   23500,
+		TargetIP:     "127.0.0.1",
+		TargetPort:   targetPort,
+		Network:      tunnelNetworkTCPUDP,
+		HardNotAfter: now.Add(time.Hour),
+		LeaseUntil:   now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("ApplyTunnel disable source_port_ecmp: %v", err)
+	}
+	if res2.SourcePortECMP != nil || guard.sourcePortStatus("rd_specmp_h0") != nil {
+		t.Fatalf("expected source_port_ecmp stopped when disabled")
+	}
+}
+
+func TestGuardLegacyTunnelRenewalWithDefaultAutoSourcePortECMP(t *testing.T) {
+	var mu sync.Mutex
+	inbounds := map[string]map[string]interface{}{}
+	applyCalls := 0
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/child/inbounds":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				list := make([]map[string]interface{}, 0, len(inbounds))
+				for _, ib := range inbounds {
+					list = append(list, ib)
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "inbounds": list})
+				return
+			}
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["action"] == "add" {
+				ib := body["inbound"].(map[string]interface{})
+				ib["_runtime_status"] = "running"
+				ib["_source"] = "config"
+				mu.Lock()
+				applyCalls++
+				inbounds[ib["tag"].(string)] = ib
+				mu.Unlock()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer agentSrv.Close()
+
+	guard, err := New(filepath.Join(t.TempDir(), "state.json"), "secret", "tok", agentSrv.URL, agentSrv.Client())
+	if err != nil {
+		t.Fatalf("new guard: %v", err)
+	}
+	defer guard.Close()
+
+	now := time.Now().UTC()
+	// 1. Deploy a pre-v0.6.167 style tunnel with SourcePortECMP == nil.
+	res1, changed, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID:   "rd_legacy_renew01",
+		Generation:   1,
+		ListenPort:   23510,
+		TargetIP:     "198.51.100.20",
+		TargetPort:   443,
+		Network:      tunnelNetworkTCPUDP,
+		HardNotAfter: now.Add(time.Hour),
+		LeaseUntil:   now.Add(4 * time.Minute),
+	})
+	if err != nil || !changed || res1.LocalRelayPort != 0 {
+		t.Fatalf("initial legacy apply failed: changed=%v port=%d err=%v", changed, res1.LocalRelayPort, err)
+	}
+
+	// 2. Upgraded panel renews the same generation with default source_port_ecmp.mode="auto".
+	// Must renew smoothly with ZERO 409 conflict and ZERO inbound restart / local relay creation.
+	resRenew, changed, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID:     "rd_legacy_renew01",
+		Generation:     1,
+		ListenPort:     23510,
+		TargetIP:       "198.51.100.20",
+		TargetPort:     443,
+		Network:        tunnelNetworkTCPUDP,
+		SourcePortECMP: &SourcePortECMPConfig{Mode: SourcePortECMPModeAuto},
+		HardNotAfter:   res1.HardNotAfter,
+		LeaseUntil:     now.Add(8 * time.Minute),
+	})
+	if err != nil || !changed {
+		t.Fatalf("legacy renewal with default auto mode must succeed seamlessly, got changed=%v err=%v", changed, err)
+	}
+	if resRenew.LocalRelayPort != 0 || resRenew.SourcePortECMP != nil {
+		t.Fatalf("legacy renewal must keep live direct dokodemo-door untouched, got %+v", resRenew)
+	}
+	mu.Lock()
+	calls := applyCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("legacy renewal must not restart live inbound, got %d apply calls", calls)
+	}
+
+	// 3. Changing mode to percentile on the SAME generation must STILL fail closed with 409.
+	if _, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID:     "rd_legacy_renew01",
+		Generation:     1,
+		ListenPort:     23510,
+		TargetIP:       "198.51.100.20",
+		TargetPort:     443,
+		Network:        tunnelNetworkTCPUDP,
+		SourcePortECMP: &SourcePortECMPConfig{Mode: SourcePortECMPModePercentile},
+		HardNotAfter:   res1.HardNotAfter,
+		LeaseUntil:     now.Add(9 * time.Minute),
+	}); err == nil {
+		t.Fatalf("expected non-default mode change on same generation to fail with generation_conflict")
+	}
+}
+
