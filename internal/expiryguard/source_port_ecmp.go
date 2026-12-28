@@ -192,12 +192,15 @@ func sameSourcePortECMPConfig(left, right *SourcePortECMPConfig) bool {
 	return *left == *right
 }
 
-// analyzeSourcePortBands implements the ECMPilot-inspired bimodal gap test:
+// analyzeSourcePortBands implements a low-latency-sensitive bimodal gap test:
 //   - Requires n >= 16 clean RTT samples.
 //   - Evaluates splits leaving at least max(4, floor(n/6)) samples on each side.
 //   - Finds the largest adjacent gap g and cluster median delta d.
 //   - Declares distinct latency bands iff:
-//       g >= max(1.0ms, 0.30 * IQR)  AND  d >= 1.0ms  AND  g >= 0.28 * d
+//       g >= max(0.4ms, 0.30 * IQR)  AND  d >= max(0.8ms, 0.03 * median)  AND  g >= 0.28 * d
+//   - On low-latency regional links (e.g. 13ms HK-TW), splits as small as 0.8ms
+//     are detected so every millisecond counts; higher-latency links scale up
+//     proportionally (3% of median) to ignore routine jitter.
 //   - Sets BoundaryMs to the midpoint of that largest qualifying gap.
 func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourcePortBandAnalysis {
 	out := SourcePortBandAnalysis{
@@ -255,7 +258,8 @@ func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourceP
 	leftMed := sortedMedian(sorted[:bestSplit])
 	rightMed := sortedMedian(sorted[bestSplit:])
 	delta := rightMed - leftMed
-	minGap := math.Max(1.0, 0.30*iqr)
+	minGap := math.Max(0.4, 0.30*iqr)
+	minDelta := math.Max(0.8, 0.03*out.OverallMedianMs)
 
 	out.GapMs = round2(bestGap)
 	out.FastMedianMs = round2(leftMed)
@@ -263,7 +267,7 @@ func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourceP
 	out.FastSampleCount = bestSplit
 	out.SlowSampleCount = n - bestSplit
 
-	if bestGap >= minGap && delta >= 2.0 && bestGap >= 0.28*delta {
+	if bestGap >= minGap && delta >= minDelta && bestGap >= 0.28*delta {
 		out.BandDetected = true
 		out.BoundaryMs = round2((sorted[bestSplit-1] + sorted[bestSplit]) / 2.0)
 	}
