@@ -1255,9 +1255,10 @@ func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 		"guard_arch":          runtime.GOARCH,
 		"self_upgrade_v1":     true,
 		"min_listen_port":     1,
-		"managed_tunnel_v1":   true,
-		"tunnel_lb_v1":        true,
-		"source_port_ecmp_v1": true,
+		"managed_tunnel_v1":                true,
+		"tunnel_lb_v1":                     true,
+		"source_port_ecmp_v1":              true,
+		"source_port_ecmp_sensitivity_v1":  true,
 		"source_port_ecmp_modes": []string{
 			SourcePortECMPModeOff,
 			SourcePortECMPModeObserve,

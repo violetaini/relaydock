@@ -91,6 +91,7 @@ type TunnelTemplate struct {
 	AllowCustomPublicTarget bool                `json:"allow_custom_public_target"`
 	PortRangeStart          int                 `json:"port_range_start"`
 	PortRangeEnd            int                 `json:"port_range_end"`
+	ECMPSensitivity         string              `json:"ecmp_sensitivity"`
 	Version                 int64               `json:"version"`
 	CreatedBy               string              `json:"created_by"`
 	CreatedAt               time.Time           `json:"created_at"`
@@ -102,6 +103,9 @@ const (
 	TunnelStrategySingle     = "single"
 	TunnelStrategyFailover   = "failover"
 	TunnelStrategyRoundRobin = "round_robin"
+
+	TunnelECMPSensitivityStandard = "standard"
+	TunnelECMPSensitivityHigh     = "high"
 )
 
 type TunnelHopMember struct {
@@ -417,6 +421,9 @@ CREATE INDEX IF NOT EXISTS idx_tunnel_audit_entity ON tunnel_audit_events(entity
 	}
 	if err := r.ensureTableColumn("user_forward_rules", "source_port_ecmp_mode", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
 		return fmt.Errorf("migrate user_forward_rules.source_port_ecmp_mode: %w", err)
+	}
+	if err := r.ensureTableColumn("tunnel_templates", "ecmp_sensitivity", "TEXT NOT NULL DEFAULT 'standard'"); err != nil {
+		return fmt.Errorf("migrate tunnel_templates.ecmp_sensitivity: %w", err)
 	}
 	if _, err := r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tunnel_grants_package_source ON user_tunnel_grants(username, source_package_id) WHERE source_type = 'package'`); err != nil {
 		return fmt.Errorf("migrate tunnel grant source index: %w", err)
@@ -1022,8 +1029,13 @@ func normalizeTemplate(t *TunnelTemplate) error {
 	if t.PortRangeEnd == 0 {
 		t.PortRangeEnd = 65535
 	}
+	t.ECMPSensitivity = strings.ToLower(strings.TrimSpace(t.ECMPSensitivity))
+	if t.ECMPSensitivity == "" {
+		t.ECMPSensitivity = TunnelECMPSensitivityStandard
+	}
 	if t.State != TunnelStateActive && t.State != TunnelStateDraining && t.State != TunnelStateSuspended ||
 		t.Network != ForwardNetworkTCPUDP || !isForwardingBillingMode(t.BillingMode) ||
+		(t.ECMPSensitivity != TunnelECMPSensitivityStandard && t.ECMPSensitivity != TunnelECMPSensitivityHigh) ||
 		t.TrafficMultiplierMilli <= 0 || t.MaxTotalForwards < 0 || t.PortRangeStart < 1 ||
 		t.PortRangeEnd > 65535 || t.PortRangeStart > t.PortRangeEnd {
 		return ErrForwardingInvalid
@@ -1134,8 +1146,8 @@ func (r *TrafficRepository) CreateTunnelTemplate(ctx context.Context, t TunnelTe
 	if err := validateTunnelServersTx(ctx, tx, t.Hops); err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO tunnel_templates(public_id,name,description,state,network,billing_mode,traffic_multiplier_milli,max_total_forwards,allow_managed_target,allow_custom_public_target,port_range_start,port_range_end,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.PublicID, t.Name, t.Description, t.State, t.Network, t.BillingMode, t.TrafficMultiplierMilli, t.MaxTotalForwards, 1, 0, t.PortRangeStart, t.PortRangeEnd, t.CreatedBy)
+	res, err := tx.ExecContext(ctx, `INSERT INTO tunnel_templates(public_id,name,description,state,network,billing_mode,traffic_multiplier_milli,max_total_forwards,allow_managed_target,allow_custom_public_target,port_range_start,port_range_end,ecmp_sensitivity,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.PublicID, t.Name, t.Description, t.State, t.Network, t.BillingMode, t.TrafficMultiplierMilli, t.MaxTotalForwards, 1, 0, t.PortRangeStart, t.PortRangeEnd, t.ECMPSensitivity, t.CreatedBy)
 	if err != nil {
 		return nil, fmt.Errorf("create tunnel template: %w", err)
 	}
@@ -1152,12 +1164,12 @@ func (r *TrafficRepository) CreateTunnelTemplate(ctx context.Context, t TunnelTe
 	return r.GetTunnelTemplate(ctx, t.PublicID)
 }
 
-const selectTunnelTemplate = `SELECT id,public_id,name,description,state,network,billing_mode,traffic_multiplier_milli,max_total_forwards,allow_managed_target,allow_custom_public_target,port_range_start,port_range_end,version,created_by,created_at,updated_at FROM tunnel_templates`
+const selectTunnelTemplate = `SELECT id,public_id,name,description,state,network,billing_mode,traffic_multiplier_milli,max_total_forwards,allow_managed_target,allow_custom_public_target,port_range_start,port_range_end,COALESCE(NULLIF(ecmp_sensitivity,''),'standard'),version,created_by,created_at,updated_at FROM tunnel_templates`
 
 func scanTunnelTemplate(s rowScanner) (TunnelTemplate, error) {
 	var t TunnelTemplate
 	var managed, custom int
-	err := s.Scan(&t.ID, &t.PublicID, &t.Name, &t.Description, &t.State, &t.Network, &t.BillingMode, &t.TrafficMultiplierMilli, &t.MaxTotalForwards, &managed, &custom, &t.PortRangeStart, &t.PortRangeEnd, &t.Version, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
+	err := s.Scan(&t.ID, &t.PublicID, &t.Name, &t.Description, &t.State, &t.Network, &t.BillingMode, &t.TrafficMultiplierMilli, &t.MaxTotalForwards, &managed, &custom, &t.PortRangeStart, &t.PortRangeEnd, &t.ECMPSensitivity, &t.Version, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
 	t.AllowManagedTarget, t.AllowCustomPublicTarget = managed != 0, custom != 0
 	return t, err
 }
@@ -1271,7 +1283,7 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 			return nil, err
 		}
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE tunnel_templates SET name=?,description=?,state=?,network=?,billing_mode=?,traffic_multiplier_milli=?,max_total_forwards=?,port_range_start=?,port_range_end=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?`, in.Name, in.Description, in.State, in.Network, in.BillingMode, in.TrafficMultiplierMilli, in.MaxTotalForwards, in.PortRangeStart, in.PortRangeEnd, current.ID, expectedVersion)
+	res, err := tx.ExecContext(ctx, `UPDATE tunnel_templates SET name=?,description=?,state=?,network=?,billing_mode=?,traffic_multiplier_milli=?,max_total_forwards=?,port_range_start=?,port_range_end=?,ecmp_sensitivity=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?`, in.Name, in.Description, in.State, in.Network, in.BillingMode, in.TrafficMultiplierMilli, in.MaxTotalForwards, in.PortRangeStart, in.PortRangeEnd, in.ECMPSensitivity, current.ID, expectedVersion)
 	if err != nil {
 		return nil, fmt.Errorf("update tunnel template: %w", err)
 	}
@@ -1305,6 +1317,14 @@ func (r *TrafficRepository) UpdateTunnelTemplate(ctx context.Context, publicID s
 		}
 		if err = insertTunnelHopRowsTx(ctx, tx, current.ID, in.Hops); err != nil {
 			return nil, ErrForwardingInvalid
+		}
+	}
+	if in.ECMPSensitivity != current.ECMPSensitivity {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_forward_rules SET generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE grant_id IN (SELECT id FROM user_tunnel_grants WHERE tunnel_id=?) AND desired_state='active'`, current.ID); err != nil {
+			return nil, fmt.Errorf("bump forwards for ecmp_sensitivity change: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE user_forward_hops SET generation=generation+1, updated_at=CURRENT_TIMESTAMP WHERE position=0 AND forward_id IN (SELECT id FROM user_forward_rules WHERE grant_id IN (SELECT id FROM user_tunnel_grants WHERE tunnel_id=?) AND desired_state='active')`, current.ID); err != nil {
+			return nil, fmt.Errorf("bump entry hops for ecmp_sensitivity change: %w", err)
 		}
 	}
 	if err := insertForwardAudit(ctx, tx, actor, "update", "tunnel_template", current.ID, "", ""); err != nil {

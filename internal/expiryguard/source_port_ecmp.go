@@ -21,6 +21,9 @@ const (
 	SourcePortECMPModeAuto       = "auto"
 	SourcePortECMPModePercentile = "percentile"
 
+	SourcePortECMPSensitivityStandard = "standard"
+	SourcePortECMPSensitivityHigh     = "high"
+
 	defaultSourcePortMin          = 61000
 	defaultSourcePortMax          = 65535
 	defaultSourcePortPoolGoal     = 32
@@ -46,6 +49,7 @@ const (
 // cooldown isolation, observation mode, and zero-wait ordinary fallback.
 type SourcePortECMPConfig struct {
 	Mode          string `json:"mode"`                      // off, observe, auto, percentile
+	Sensitivity   string `json:"sensitivity,omitempty"`     // standard (default), high
 	PortMin       int    `json:"port_min,omitempty"`        // default 61000
 	PortMax       int    `json:"port_max,omitempty"`        // default 65535
 	PoolGoal      int    `json:"pool_goal,omitempty"`       // default 32 (8..128)
@@ -77,6 +81,7 @@ type SourcePortTargetStatus struct {
 	Host           string                 `json:"host"`
 	Port           int                    `json:"port"`
 	Mode           string                 `json:"mode"`
+	Sensitivity    string                 `json:"sensitivity,omitempty"`
 	EffectiveState string                 `json:"effective_state"` // warming_up, observing, active_band, active_percentile, passthrough_flat, deferred
 	ReadyPorts     int                    `json:"ready_ports"`
 	CoolingPorts   int                    `json:"cooling_ports"`
@@ -113,6 +118,17 @@ func validSourcePortECMPMode(mode string) bool {
 	}
 }
 
+func effectiveSourcePortSensitivity(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", SourcePortECMPSensitivityStandard:
+		return SourcePortECMPSensitivityStandard
+	case SourcePortECMPSensitivityHigh:
+		return SourcePortECMPSensitivityHigh
+	default:
+		return ""
+	}
+}
+
 func normalizeSourcePortECMPConfig(raw *SourcePortECMPConfig) (*SourcePortECMPConfig, error) {
 	if raw == nil {
 		return nil, nil
@@ -123,6 +139,10 @@ func normalizeSourcePortECMPConfig(raw *SourcePortECMPConfig) (*SourcePortECMPCo
 	}
 	if !validSourcePortECMPMode(mode) {
 		return nil, tunnelErr(http.StatusUnprocessableEntity, "invalid_source_port_ecmp_mode", "unsupported source_port_ecmp mode")
+	}
+	sensitivity := effectiveSourcePortSensitivity(raw.Sensitivity)
+	if sensitivity == "" {
+		return nil, tunnelErr(http.StatusUnprocessableEntity, "invalid_source_port_ecmp_sensitivity", "unsupported source_port_ecmp sensitivity")
 	}
 	portMin := raw.PortMin
 	if portMin == 0 {
@@ -165,6 +185,7 @@ func normalizeSourcePortECMPConfig(raw *SourcePortECMPConfig) (*SourcePortECMPCo
 	}
 	return &SourcePortECMPConfig{
 		Mode:          mode,
+		Sensitivity:   sensitivity,
 		PortMin:       portMin,
 		PortMax:       portMax,
 		PoolGoal:      poolGoal,
@@ -189,20 +210,24 @@ func sameSourcePortECMPConfig(left, right *SourcePortECMPConfig) bool {
 	if left == nil || right == nil {
 		return false
 	}
-	return *left == *right
+	l := *left
+	r := *right
+	l.Sensitivity = effectiveSourcePortSensitivity(l.Sensitivity)
+	r.Sensitivity = effectiveSourcePortSensitivity(r.Sensitivity)
+	return l == r
 }
 
-// analyzeSourcePortBands implements a low-latency-sensitive bimodal gap test:
-//   - Requires n >= 16 clean RTT samples.
-//   - Evaluates splits leaving at least max(4, floor(n/6)) samples on each side.
-//   - Finds the largest adjacent gap g and cluster median delta d.
-//   - Declares distinct latency bands iff:
-//       g >= max(0.4ms, 0.30 * IQR)  AND  d >= max(0.8ms, 0.03 * median)  AND  g >= 0.28 * d
-//   - On low-latency regional links (e.g. 13ms HK-TW), splits as small as 0.8ms
-//     are detected so every millisecond counts; higher-latency links scale up
-//     proportionally (3% of median) to ignore routine jitter.
-//   - Sets BoundaryMs to the midpoint of that largest qualifying gap.
+// analyzeSourcePortBands implements the bimodal gap test using the standard
+// (conservative) sensitivity profile.
 func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourcePortBandAnalysis {
+	return analyzeSourcePortBandsWithSensitivity(samples, controlSamples, SourcePortECMPSensitivityStandard)
+}
+
+// analyzeSourcePortBandsWithSensitivity evaluates whether clean RTT samples
+// split into distinct fast/slow ECMP latency bands:
+//   - standard: g >= max(1.0ms, 0.30 * IQR)  AND  d >= max(2.0ms, 0.05 * median)  AND  g >= 0.28 * d
+//   - high:     g >= max(0.4ms, 0.30 * IQR)  AND  d >= max(0.8ms, 0.03 * median)  AND  g >= 0.28 * d
+func analyzeSourcePortBandsWithSensitivity(samples []float64, controlSamples []float64, sensitivity string) SourcePortBandAnalysis {
 	out := SourcePortBandAnalysis{
 		SampleCount: len(samples),
 	}
@@ -258,8 +283,12 @@ func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourceP
 	leftMed := sortedMedian(sorted[:bestSplit])
 	rightMed := sortedMedian(sorted[bestSplit:])
 	delta := rightMed - leftMed
-	minGap := math.Max(0.4, 0.30*iqr)
-	minDelta := math.Max(0.8, 0.03*out.OverallMedianMs)
+	minGap := math.Max(1.0, 0.30*iqr)
+	minDelta := math.Max(2.0, 0.05*out.OverallMedianMs)
+	if effectiveSourcePortSensitivity(sensitivity) == SourcePortECMPSensitivityHigh {
+		minGap = math.Max(0.4, 0.30*iqr)
+		minDelta = math.Max(0.8, 0.03*out.OverallMedianMs)
+	}
 
 	out.GapMs = round2(bestGap)
 	out.FastMedianMs = round2(leftMed)
@@ -618,6 +647,7 @@ func (p *sourcePortPool) Status() SourcePortTargetStatus {
 		Host:           p.host,
 		Port:           p.port,
 		Mode:           p.cfg.Mode,
+		Sensitivity:    effectiveSourcePortSensitivity(p.cfg.Sensitivity),
 		EffectiveState: effective,
 		ReadyPorts:     ready,
 		CoolingPorts:   cooling,
@@ -919,7 +949,7 @@ func (p *sourcePortPool) runRound(isWarmup bool) {
 	if len(p.baseline) > sourcePortMaxBaselineSamples {
 		p.baseline = p.baseline[len(p.baseline)-sourcePortMaxBaselineSamples:]
 	}
-	p.band = analyzeSourcePortBands(p.baseline, p.controls)
+	p.band = analyzeSourcePortBandsWithSensitivity(p.baseline, p.controls, p.cfg.Sensitivity)
 	p.warmedUp = true
 	p.consecFailures = 0
 	p.lastRoundAt = now

@@ -152,6 +152,7 @@ type tunnelTemplateRequest struct {
 	MaxTotalForwards       int     `json:"max_total_forwards"`
 	PortRangeStart         int     `json:"port_range_start"`
 	PortRangeEnd           int     `json:"port_range_end"`
+	ECMPSensitivity        string  `json:"ecmp_sensitivity,omitempty"`
 	ServerIDs              []int64                 `json:"server_ids"`
 	Hops                   []tunnelHopGroupRequest `json:"hops,omitempty"`
 	Version                int64                   `json:"version"`
@@ -204,6 +205,7 @@ func (q tunnelTemplateRequest) model(actor string) storage.TunnelTemplate {
 		BillingMode: q.BillingMode, TrafficMultiplierMilli: q.TrafficMultiplierMilli,
 		MaxTotalForwards: q.MaxTotalForwards, AllowManagedTarget: true,
 		PortRangeStart: q.PortRangeStart, PortRangeEnd: q.PortRangeEnd,
+		ECMPSensitivity: q.ECMPSensitivity,
 		CreatedBy: actor, Hops: hops,
 	}
 }
@@ -2812,7 +2814,16 @@ func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwa
 			spMode = storage.ForwardSourcePortECMPAuto
 		}
 		if spMode != storage.ForwardSourcePortECMPOff {
-			spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{Mode: spMode}
+			sensitivity := storage.TunnelECMPSensitivityStandard
+			if grant, gErr := h.repo.GetUserTunnelGrantByID(ctx, f.GrantID); gErr == nil && grant != nil {
+				if tpl, tErr := h.repo.GetTunnelTemplateByID(ctx, grant.TunnelID); tErr == nil && tpl != nil && tpl.ECMPSensitivity == storage.TunnelECMPSensitivityHigh {
+					sensitivity = storage.TunnelECMPSensitivityHigh
+				}
+			}
+			spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{
+				Mode:        spMode,
+				Sensitivity: sensitivity,
+			}
 		}
 	} else {
 		// Source whitelist = union of all previous-group member IPs.

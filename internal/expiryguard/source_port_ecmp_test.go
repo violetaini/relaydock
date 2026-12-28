@@ -67,14 +67,18 @@ func TestAnalyzeSourcePortBands(t *testing.T) {
 		t.Fatalf("fewer than 16 samples must not trigger band detection")
 	}
 
-	// 5. Low-latency regional link with tight 0.9ms split (13.3ms vs 14.2ms) SHOULD detect!
+	// 5. Low-latency regional link with tight 0.9ms split (13.3ms vs 14.2ms):
+	//    standard stays conservative (flat), high sensitivity detects the split!
 	lowLatencySplit := []float64{
 		13.2, 13.25, 13.28, 13.3, 13.3, 13.32, 13.35, 13.35,
 		14.12, 14.15, 14.18, 14.2, 14.2, 14.22, 14.25, 14.3,
 	}
-	resLow := analyzeSourcePortBands(lowLatencySplit, nil)
+	if analyzeSourcePortBandsWithSensitivity(lowLatencySplit, nil, SourcePortECMPSensitivityStandard).BandDetected {
+		t.Fatalf("standard sensitivity should ignore 0.9ms split")
+	}
+	resLow := analyzeSourcePortBandsWithSensitivity(lowLatencySplit, nil, SourcePortECMPSensitivityHigh)
 	if !resLow.BandDetected {
-		t.Fatalf("expected low-latency 0.9ms split to be detected, got %+v", resLow)
+		t.Fatalf("expected high sensitivity to detect low-latency 0.9ms split, got %+v", resLow)
 	}
 	if resLow.FastSampleCount != 8 || resLow.SlowSampleCount != 8 {
 		t.Fatalf("expected 8/8 split for low-latency test, got %+v", resLow)

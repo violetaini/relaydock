@@ -26,8 +26,9 @@ type forwardingGuardReadiness struct {
 	tokenHash     [sha256.Size]byte
 	full           bool
 	lb             bool
-	sourcePortECMP bool
-	selfUpgrade    bool
+	sourcePortECMP            bool
+	sourcePortECMPSensitivity bool
+	selfUpgrade               bool
 	minListenPort  int
 	guardVersion   string
 }
@@ -53,9 +54,10 @@ func NewForwardingGuardDeployer(managed *ManagedNodesHandler) *ForwardingGuardDe
 type forwardingGuardCapabilities struct {
 	GuardVersion    string   `json:"guard_version"`
 	MinListenPort   int      `json:"min_listen_port"`
-	TunnelLBV1      bool     `json:"tunnel_lb_v1"`
-	SourcePortECMP  bool     `json:"source_port_ecmp_v1"`
-	SelfUpgradeV1   bool     `json:"self_upgrade_v1"`
+	TunnelLBV1                bool     `json:"tunnel_lb_v1"`
+	SourcePortECMP            bool     `json:"source_port_ecmp_v1"`
+	SourcePortECMPSensitivity bool     `json:"source_port_ecmp_sensitivity_v1"`
+	SelfUpgradeV1             bool     `json:"self_upgrade_v1"`
 	ManagedTunnelV1 bool     `json:"managed_tunnel_v1"`
 	InboundExpiryV1 bool     `json:"inbound_expiry_v1"`
 	InboundACLV1    bool     `json:"inbound_acl_v1"`
@@ -120,8 +122,9 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 		tokenHash:     tokenHash,
 		full:           full,
 		lb:             capabilities.TunnelLBV1,
-		sourcePortECMP: capabilities.SourcePortECMP,
-		selfUpgrade:    capabilities.SelfUpgradeV1,
+		sourcePortECMP:            capabilities.SourcePortECMP,
+		sourcePortECMPSensitivity: capabilities.SourcePortECMPSensitivity,
+		selfUpgrade:               capabilities.SelfUpgradeV1,
 		minListenPort:  capabilities.MinListenPort,
 		guardVersion:   strings.TrimSpace(capabilities.GuardVersion),
 	}
@@ -228,6 +231,13 @@ func (d *ForwardingGuardDeployer) cachedSourcePortECMP(serverID int64) bool {
 	return ok && cached.sourcePortECMP
 }
 
+func (d *ForwardingGuardDeployer) cachedSourcePortECMPSensitivity(serverID int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cached, ok := d.ready[serverID]
+	return ok && cached.sourcePortECMPSensitivity
+}
+
 // ensureLBReady fails closed when a multi-target spec would be sent to a
 // Guard without tunnel_lb_v1 (old Guards would silently use one target).
 func (d *ForwardingGuardDeployer) ensureLBReady(ctx context.Context, spec ForwardTunnelSpec) error {
@@ -263,6 +273,10 @@ func (d *ForwardingGuardDeployer) Apply(ctx context.Context, spec ForwardTunnelS
 	if effectiveSpec.SourcePortECMP != nil && !d.cachedSourcePortECMP(spec.ServerID) {
 		log.Printf("[Forwarding] entry server %d expiry-guard lacks source_port_ecmp_v1; deploying %s with ordinary ephemeral source ports", spec.ServerID, spec.ResourceID)
 		effectiveSpec.SourcePortECMP = nil
+	} else if effectiveSpec.SourcePortECMP != nil && !d.cachedSourcePortECMPSensitivity(spec.ServerID) {
+		cloned := *effectiveSpec.SourcePortECMP
+		cloned.Sensitivity = ""
+		effectiveSpec.SourcePortECMP = &cloned
 	}
 	payload := forwardingGuardApplyPayload(effectiveSpec)
 	body, err := d.managed.callManagedExpiryGuard(ctx, effectiveSpec.ServerID, http.MethodPut, "/v1/tunnels/apply", payload)
