@@ -20,6 +20,7 @@ import (
 	"github.com/violetaini/relaydock/internal/auth"
 	"github.com/violetaini/relaydock/internal/expiryguard"
 	"github.com/violetaini/relaydock/internal/storage"
+	"github.com/violetaini/relaydock/internal/version"
 )
 
 // ForwardingHandler owns the durable, user-authorized forwarding control plane.
@@ -2620,6 +2621,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 
 		var status *expiryguard.SourcePortECMPStatus
 		guardCapable := true
+		guardSelfUpgrade := false
 		guardVersion := ""
 		var queryErr error
 		if hasDetail {
@@ -2627,6 +2629,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 			detail, queryErr = detailReporter.SourcePortStatusDetail(r.Context(), entryHop.ServerID, entryHop.ResourceID)
 			if detail != nil {
 				guardCapable = detail.GuardCapable
+				guardSelfUpgrade = detail.SelfUpgrade
 				guardVersion = detail.GuardVersion
 				status = detail.Status
 			}
@@ -2655,13 +2658,18 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 			if guardVersion != "" {
 				verNote = fmt.Sprintf("（当前 v%s）", strings.TrimPrefix(guardVersion, "v"))
 			}
+			msg := fmt.Sprintf("入口 %s 的 expiry-guard%s 为旧版且未内置自动升级，需执行一次升级脚本或重装后即可自动升级并启用源端口 ECMP", entryName, verNote)
+			if guardSelfUpgrade {
+				NotifyExpiryGuardAutoUpdate()
+				msg = fmt.Sprintf("入口 %s 的 expiry-guard%s 正在后台自动升级至 v%s，稍后刷新查看", entryName, verNote, strings.TrimPrefix(version.Version, "v"))
+			}
 			diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
 				ServerID:     entryHop.ServerID,
 				ServerName:   entryName,
 				GuardVersion: guardVersion,
 				GuardCapable: false,
 				Status:       "guard_upgrade_required",
-				Message:      fmt.Sprintf("入口 %s 的 expiry-guard%s 尚未升级，请在「服务管理」升级该服务器 Agent 以启用源端口 ECMP", entryName, verNote),
+				Message:      msg,
 			})
 			continue
 		}

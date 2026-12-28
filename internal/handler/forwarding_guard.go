@@ -27,6 +27,7 @@ type forwardingGuardReadiness struct {
 	full           bool
 	lb             bool
 	sourcePortECMP bool
+	selfUpgrade    bool
 	minListenPort  int
 	guardVersion   string
 }
@@ -54,6 +55,7 @@ type forwardingGuardCapabilities struct {
 	MinListenPort   int      `json:"min_listen_port"`
 	TunnelLBV1      bool     `json:"tunnel_lb_v1"`
 	SourcePortECMP  bool     `json:"source_port_ecmp_v1"`
+	SelfUpgradeV1   bool     `json:"self_upgrade_v1"`
 	ManagedTunnelV1 bool     `json:"managed_tunnel_v1"`
 	InboundExpiryV1 bool     `json:"inbound_expiry_v1"`
 	InboundACLV1    bool     `json:"inbound_acl_v1"`
@@ -119,6 +121,7 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 		full:           full,
 		lb:             capabilities.TunnelLBV1,
 		sourcePortECMP: capabilities.SourcePortECMP,
+		selfUpgrade:    capabilities.SelfUpgradeV1,
 		minListenPort:  capabilities.MinListenPort,
 		guardVersion:   strings.TrimSpace(capabilities.GuardVersion),
 	}
@@ -342,6 +345,7 @@ func (d *ForwardingGuardDeployer) SourcePortStatus(ctx context.Context, serverID
 type SourcePortGuardDetail struct {
 	GuardVersion string
 	GuardCapable bool
+	SelfUpgrade  bool
 	Status       *expiryguard.SourcePortECMPStatus
 }
 
@@ -357,6 +361,7 @@ func (d *ForwardingGuardDeployer) SourcePortStatusDetail(ctx context.Context, se
 	detail := &SourcePortGuardDetail{
 		GuardVersion: ready.guardVersion,
 		GuardCapable: ready.sourcePortECMP,
+		SelfUpgrade:  ready.selfUpgrade,
 	}
 	if !ready.sourcePortECMP {
 		return detail, nil

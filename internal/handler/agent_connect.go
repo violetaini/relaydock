@@ -2963,7 +2963,7 @@ WorkingDirectory=/var/lib/${GUARD_NAME}
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/${GUARD_NAME}
+ReadWritePaths=/var/lib/${GUARD_NAME} /usr/local/bin
 
 [Install]
 WantedBy=multi-user.target

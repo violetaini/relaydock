@@ -1599,6 +1599,8 @@ func main() {
 	go handler.StartSubscriptionHealthUpdater(collectorCtx, repo)
 	// 启动受管服务器 Agent 后台自动平滑更新任务
 	go handler.StartAgentAutoUpdater(collectorCtx, agentVersionHandler, remoteManageHandler, repo)
+	// 启动受管服务器 expiry-guard 后台自动平滑更新任务
+	go handler.StartExpiryGuardAutoUpdater(collectorCtx, managedNodesHandler, repo)
 	// 启动服务器账单自动续费任务（到期且在线时自动按计费周期顺延）
 	go handler.StartBillingAutoRenewer(collectorCtx, repo, remoteWSHandler, probePublicHandler.InvalidateCache)
 	// 启动控制端面板与已安装插件后台自动更新任务

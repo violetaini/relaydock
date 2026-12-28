@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1251,6 +1252,8 @@ func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 	acl := g.nftAvailable(ctx)
 	return map[string]interface{}{
 		"guard_version":       version.Version,
+		"guard_arch":          runtime.GOARCH,
+		"self_upgrade_v1":     true,
 		"min_listen_port":     1,
 		"managed_tunnel_v1":   true,
 		"tunnel_lb_v1":        true,

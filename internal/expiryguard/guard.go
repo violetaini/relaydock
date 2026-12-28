@@ -49,7 +49,9 @@ type Guard struct {
 	mu          sync.Mutex
 	tunnelOpsMu sync.Mutex
 	aclMu       sync.Mutex
+	upgradeMu   sync.Mutex
 	statePath   string
+	exitFn      func(int)
 	secret      string
 	agentToken  string
 	agentURL    string
@@ -633,5 +635,6 @@ func (g *Guard) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 	})
 	g.registerTunnelRoutes(mux)
+	g.registerSelfUpgradeRoute(mux)
 	return mux
 }
