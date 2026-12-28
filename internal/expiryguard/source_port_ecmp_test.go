@@ -541,3 +541,236 @@ func TestGuardLegacyTunnelRenewalWithDefaultAutoSourcePortECMP(t *testing.T) {
 	}
 }
 
+func TestGuardMultiTargetRoundRobinAndFailoverSourcePortECMP(t *testing.T) {
+	startEcho := func() (net.Listener, int) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen echo: %v", err)
+		}
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(conn net.Conn) {
+					defer conn.Close()
+					_, portStr, _ := net.SplitHostPort(conn.RemoteAddr().String())
+					r := bufio.NewReader(conn)
+					if _, err := r.ReadString('\n'); err == nil {
+						_, _ = io.WriteString(conn, portStr+"\n")
+					}
+				}(c)
+			}
+		}()
+		return ln, ln.Addr().(*net.TCPAddr).Port
+	}
+	lnA, portA := startEcho()
+	defer lnA.Close()
+	lnB, portB := startEcho()
+	defer lnB.Close()
+
+	var mu sync.Mutex
+	inbounds := map[string]map[string]interface{}{}
+	outbounds := map[string]map[string]interface{}{}
+	routing := map[string]interface{}{}
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/child/inbounds":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				list := make([]map[string]interface{}, 0, len(inbounds))
+				for _, ib := range inbounds {
+					list = append(list, ib)
+				}
+				mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "inbounds": list})
+				return
+			}
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if req["action"] == "add" {
+				ib := req["inbound"].(map[string]interface{})
+				ib["_runtime_status"] = "running"
+				ib["_source"] = "config"
+				inbounds[ib["tag"].(string)] = ib
+			} else if req["action"] == "remove" {
+				delete(inbounds, req["tag"].(string))
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+		case "/api/child/outbounds":
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if req["action"] == "add" {
+				ob := req["outbound"].(map[string]interface{})
+				outbounds[ob["tag"].(string)] = ob
+			} else if req["action"] == "remove" {
+				delete(outbounds, req["tag"].(string))
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+		case "/api/child/routing":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				rCopy := routing
+				mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "routing": rCopy})
+				return
+			}
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if next, ok := req["routing"].(map[string]interface{}); ok {
+				routing = next
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+		default:
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "stats": map[string]interface{}{"inbound": map[string]interface{}{}}})
+		}
+	}))
+	defer agentSrv.Close()
+
+	guard, err := New(filepath.Join(t.TempDir(), "state.json"), "secret-multi-sp", "agent-tok", agentSrv.URL, agentSrv.Client())
+	if err != nil {
+		t.Fatalf("new guard: %v", err)
+	}
+	defer guard.Close()
+
+	guard.SetSourcePortRateDelay(0)
+	guard.SetSourcePortProbe(func(_ context.Context, _ string, srcPort int) (time.Duration, error) {
+		if srcPort == 0 {
+			return 70 * time.Millisecond, nil
+		}
+		if srcPort%2 == 0 {
+			return 18 * time.Millisecond, nil
+		}
+		return 115 * time.Millisecond, nil
+	})
+
+	dialCheck := func(relayPort int) int {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", relayPort), time.Second)
+		if err != nil {
+			t.Fatalf("dial relay %d: %v", relayPort, err)
+		}
+		_, _ = io.WriteString(c, "ping\n")
+		line, err := bufio.NewReader(c).ReadString('\n')
+		_ = c.Close()
+		if err != nil {
+			t.Fatalf("read port: %v", err)
+		}
+		p, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil {
+			t.Fatalf("parse port %q: %v", line, err)
+		}
+		return p
+	}
+
+	now := time.Now().UTC()
+	for idx, strategy := range []string{TunnelStrategyRoundRobin, TunnelStrategyFailover} {
+		resID := fmt.Sprintf("rd_mt_sp_%s", strategy)
+		res, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+			ResourceID: resID,
+			Generation: 1,
+			ListenPort: 23600 + idx,
+			Targets: []TunnelTarget{
+				{Host: "127.0.0.1", Port: portA, Priority: 1, Weight: 1},
+				{Host: "127.0.0.1", Port: portB, Priority: 2, Weight: 1},
+			},
+			Strategy: strategy,
+			Network:  tunnelNetworkTCPUDP,
+			SourcePortECMP: &SourcePortECMPConfig{
+				Mode:          SourcePortECMPModeAuto,
+				PortMin:       61000,
+				PortMax:       61300,
+				PoolGoal:      6,
+				WarmupSamples: 20,
+				CooldownSec:   1,
+			},
+			HardNotAfter: now.Add(time.Hour),
+			LeaseUntil:   now.Add(5 * time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("%s ApplyTunnel failed: %v", strategy, err)
+		}
+		if len(res.LocalRelayPorts) != 2 || res.LocalRelayPorts[0] == 0 || res.LocalRelayPorts[1] == 0 || res.LocalRelayPorts[0] == res.LocalRelayPorts[1] {
+			t.Fatalf("%s expected 2 distinct local relay ports, got %v", strategy, res.LocalRelayPorts)
+		}
+
+		// Verify freedom outbounds redirect to each member's local source-port relay!
+		mu.Lock()
+		ob0 := outbounds[tunnelOutboundTag(res, 0)]
+		ob1 := outbounds[tunnelOutboundTag(res, 1)]
+		mu.Unlock()
+		if ob0 == nil || ob1 == nil {
+			t.Fatalf("%s missing LB outbounds: ob0=%v ob1=%v", strategy, ob0, ob1)
+		}
+		want0 := fmt.Sprintf("127.0.0.1:%d", res.LocalRelayPorts[0])
+		want1 := fmt.Sprintf("127.0.0.1:%d", res.LocalRelayPorts[1])
+		if ob0["settings"].(map[string]interface{})["redirect"] != want0 || ob1["settings"].(map[string]interface{})["redirect"] != want1 {
+			t.Fatalf("%s outbound redirects mismatch: ob0=%v ob1=%v want %s / %s", strategy, ob0["settings"], ob1["settings"], want0, want1)
+		}
+
+		// Wait for BOTH primary & secondary/peer targets to warm up active_band pools.
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st := guard.sourcePortStatus(resID)
+			if st != nil && len(st.Targets) == 2 &&
+				st.Targets[0].EffectiveState == "active_band" && st.Targets[0].ReadyPorts > 0 &&
+				st.Targets[1].EffectiveState == "active_band" && st.Targets[1].ReadyPorts > 0 {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		tStatus, err := guard.TunnelStatus(context.Background(), TunnelIdentityRequest{ResourceID: resID})
+		if err != nil || tStatus.SourcePortECMP == nil || len(tStatus.SourcePortECMP.Targets) != 2 {
+			t.Fatalf("%s expected 2 SourcePortECMP targets in TunnelStatus, got %+v err=%v", strategy, tStatus.SourcePortECMP, err)
+		}
+
+		// Dial BOTH relays (simulating round_robin peer traffic AND pre/post-failover traffic!).
+		for ti, lp := range res.LocalRelayPorts {
+			gotPort := dialCheck(lp)
+			if gotPort < 61000 || gotPort > 61300 || gotPort%2 != 0 {
+				t.Fatalf("%s target[%d] expected fast even source port in [61000..61300], got %d", strategy, ti, gotPort)
+			}
+		}
+	}
+
+	// Legacy multi-target failover renewal with default mode="auto" must NOT 409.
+	legRes, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID: "rd_legacy_failover",
+		Generation: 1,
+		ListenPort: 23620,
+		Targets: []TunnelTarget{
+			{Host: "127.0.0.1", Port: portA, Priority: 1, Weight: 1},
+			{Host: "127.0.0.1", Port: portB, Priority: 2, Weight: 1},
+		},
+		Strategy:     TunnelStrategyFailover,
+		Network:      tunnelNetworkTCPUDP,
+		HardNotAfter: now.Add(time.Hour),
+		LeaseUntil:   now.Add(4 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("legacy failover apply: %v", err)
+	}
+	if _, _, err := guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID: "rd_legacy_failover",
+		Generation: 1,
+		ListenPort: 23620,
+		Targets: []TunnelTarget{
+			{Host: "127.0.0.1", Port: portA, Priority: 1, Weight: 1},
+			{Host: "127.0.0.1", Port: portB, Priority: 2, Weight: 1},
+		},
+		Strategy:       TunnelStrategyFailover,
+		Network:        tunnelNetworkTCPUDP,
+		SourcePortECMP: &SourcePortECMPConfig{Mode: SourcePortECMPModeAuto},
+		HardNotAfter:   legRes.HardNotAfter,
+		LeaseUntil:     now.Add(8 * time.Minute),
+	}); err != nil {
+		t.Fatalf("legacy failover renewal with default auto mode must succeed without 409, got %v", err)
+	}
+}
+

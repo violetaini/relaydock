@@ -331,15 +331,39 @@ func (d *ForwardingGuardDeployer) TargetHealth(ctx context.Context, serverID int
 
 // SourcePortStatus queries live source-port ECMP telemetry from the Guard.
 func (d *ForwardingGuardDeployer) SourcePortStatus(ctx context.Context, serverID int64, resourceID string) (*expiryguard.SourcePortECMPStatus, error) {
+	detail, err := d.SourcePortStatusDetail(ctx, serverID, resourceID)
+	if err != nil || detail == nil {
+		return nil, err
+	}
+	return detail.Status, nil
+}
+
+// SourcePortGuardDetail reports Guard capability/version alongside live ECMP telemetry.
+type SourcePortGuardDetail struct {
+	GuardVersion string
+	GuardCapable bool
+	Status       *expiryguard.SourcePortECMPStatus
+}
+
+// SourcePortStatusDetail queries Guard capabilities and live source-port ECMP
+// telemetry so the panel can distinguish an older Guard from a legacy tunnel.
+func (d *ForwardingGuardDeployer) SourcePortStatusDetail(ctx context.Context, serverID int64, resourceID string) (*SourcePortGuardDetail, error) {
 	if err := d.ensureReady(ctx, serverID, false); err != nil {
 		return nil, err
 	}
-	if !d.cachedSourcePortECMP(serverID) {
-		return nil, nil
+	d.mu.Lock()
+	ready := d.ready[serverID]
+	d.mu.Unlock()
+	detail := &SourcePortGuardDetail{
+		GuardVersion: ready.guardVersion,
+		GuardCapable: ready.sourcePortECMP,
+	}
+	if !ready.sourcePortECMP {
+		return detail, nil
 	}
 	body, err := d.managed.callManagedExpiryGuard(ctx, serverID, http.MethodPost, "/v1/tunnels/status", map[string]any{"resource_id": resourceID})
 	if err != nil {
-		return nil, err
+		return detail, err
 	}
 	var envelope struct {
 		Success  bool `json:"success"`
@@ -348,7 +372,8 @@ func (d *ForwardingGuardDeployer) SourcePortStatus(ctx context.Context, serverID
 		} `json:"resource"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, err
+		return detail, err
 	}
-	return envelope.Resource.SourcePortECMP, nil
+	detail.Status = envelope.Resource.SourcePortECMP
+	return detail, nil
 }

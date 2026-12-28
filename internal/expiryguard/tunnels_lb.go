@@ -120,12 +120,17 @@ func tunnelBalancerTag(resource TunnelResource) string { return resource.Tag + "
 func tunnelLBConfig(resource TunnelResource, selected []int) (outbounds []map[string]interface{}, balancer, rule map[string]interface{}) {
 	targets := resource.effectiveTargets()
 	for i, t := range targets {
+		redirectHost, redirectPort := t.Host, t.Port
+		if resource.multiTarget() && resource.needsLocalRelay() && i < len(resource.LocalRelayPorts) && resource.LocalRelayPorts[i] > 0 {
+			redirectHost = "127.0.0.1"
+			redirectPort = resource.LocalRelayPorts[i]
+		}
 		// Weight via repeated outbounds is avoided; roundRobin weights are
 		// expressed by the balancer strategy settings when supported.
 		outbounds = append(outbounds, map[string]interface{}{
 			"tag":      tunnelOutboundTag(resource, i),
 			"protocol": "freedom",
-			"settings": map[string]interface{}{"redirect": net.JoinHostPort(t.Host, strconv.Itoa(t.Port))},
+			"settings": map[string]interface{}{"redirect": net.JoinHostPort(redirectHost, strconv.Itoa(redirectPort))},
 		})
 	}
 	if len(selected) == 0 {

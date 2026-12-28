@@ -59,7 +59,7 @@ type Guard struct {
 	sourcePortRateDelay time.Duration
 	entries             map[string]Schedule
 	tunnels             map[string]TunnelResource
-	relays              map[string]*sourcePortRelay
+	relays              map[string]*sourcePortRelaySet
 	seenNonces          map[string]time.Time
 	wake                chan struct{}
 }
@@ -85,7 +85,7 @@ func New(statePath, secret, agentToken, agentURL string, client *http.Client) (*
 		sourcePortRateDelay: -1,
 		entries:             make(map[string]Schedule),
 		tunnels:             make(map[string]TunnelResource),
-		relays:              make(map[string]*sourcePortRelay),
+		relays:              make(map[string]*sourcePortRelaySet),
 		seenNonces:          make(map[string]time.Time),
 		wake:                make(chan struct{}, 1),
 	}
@@ -114,7 +114,7 @@ func (g *Guard) SetSourcePortRateDelay(delay time.Duration) {
 // Close stops all active loopback source-port ECMP relays owned by this Guard.
 func (g *Guard) Close() {
 	g.mu.Lock()
-	relays := make([]*sourcePortRelay, 0, len(g.relays))
+	relays := make([]*sourcePortRelaySet, 0, len(g.relays))
 	for id, relay := range g.relays {
 		relays = append(relays, relay)
 		delete(g.relays, id)

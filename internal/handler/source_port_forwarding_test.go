@@ -124,7 +124,8 @@ func TestSourcePortECMPForwardingDefaultAndSanitization(t *testing.T) {
 		t.Fatalf("expected SourcePortECMP=nil when off, got %+v err=%v", specOff.SourcePortECMP, err)
 	}
 
-	// Multi-target hop group must NEVER get SourcePortECMP (delegated to tunnels_lb.go).
+	// Multi-target LB/failover hop group MUST also receive SourcePortECMP alongside its 2 targets
+	// so both round_robin members and pre/post-failover targets each have independent ECMP pools.
 	fwdLB := *fwd
 	fwdLB.SourcePortECMPMode = "auto"
 	exitServerID := fwd.Hops[1].ServerID
@@ -137,7 +138,7 @@ func TestSourcePortECMPForwardingDefaultAndSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tunnelSpec LB: %v", err)
 	}
-	if specLB.SourcePortECMP != nil || len(specLB.Targets) != 2 {
-		t.Fatalf("expected LB hop group to skip SourcePortECMP and keep 2 targets, got sp=%+v targets=%d", specLB.SourcePortECMP, len(specLB.Targets))
+	if specLB.SourcePortECMP == nil || specLB.SourcePortECMP.Mode != "auto" || len(specLB.Targets) != 2 {
+		t.Fatalf("expected LB/failover hop group to include SourcePortECMP=auto and 2 targets, got sp=%+v targets=%d", specLB.SourcePortECMP, len(specLB.Targets))
 	}
 }

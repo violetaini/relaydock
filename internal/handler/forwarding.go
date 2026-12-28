@@ -2543,6 +2543,25 @@ type forwardSourcePortStatusReporter interface {
 	SourcePortStatus(ctx context.Context, serverID int64, resourceID string) (*expiryguard.SourcePortECMPStatus, error)
 }
 
+type forwardSourcePortDetailReporter interface {
+	SourcePortStatusDetail(ctx context.Context, serverID int64, resourceID string) (*SourcePortGuardDetail, error)
+}
+
+type forwardSourcePortTargetView struct {
+	expiryguard.SourcePortTargetStatus
+	EntryServer string `json:"entry_server,omitempty"`
+	Label       string `json:"label,omitempty"`
+}
+
+type forwardSourcePortEntryDiag struct {
+	ServerID     int64  `json:"server_id"`
+	ServerName   string `json:"server_name"`
+	GuardVersion string `json:"guard_version,omitempty"`
+	GuardCapable bool   `json:"guard_capable"`
+	Status       string `json:"status"` // active, guard_upgrade_required, legacy_reapply_required, error
+	Message      string `json:"message,omitempty"`
+}
+
 func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter, r *http.Request, f *storage.UserForwardRule, admin bool) {
 	mode := f.SourcePortECMPMode
 	if mode == "" {
@@ -2556,32 +2575,170 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	reporter, ok := h.deployer.(forwardSourcePortStatusReporter)
-	if !ok {
+	detailReporter, hasDetail := h.deployer.(forwardSourcePortDetailReporter)
+	basicReporter, hasBasic := h.deployer.(forwardSourcePortStatusReporter)
+	if !hasDetail && !hasBasic {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	entryHop := f.Hops[0]
-	status, err := reporter.SourcePortStatus(r.Context(), entryHop.ServerID, entryHop.ResourceID)
-	if err != nil {
-		if admin {
-			resp["error"] = err.Error()
+
+	entryHops := make([]storage.UserForwardHop, 0, 2)
+	nextHops := make([]storage.UserForwardHop, 0, 4)
+	for _, hop := range f.Hops {
+		switch hop.Position {
+		case 0:
+			entryHops = append(entryHops, hop)
+		case 1:
+			nextHops = append(nextHops, hop)
 		}
-		writeJSON(w, http.StatusOK, resp)
-		return
 	}
-	if status != nil {
-		if !admin {
-			sanitized := *status
-			sanitized.Targets = make([]expiryguard.SourcePortTargetStatus, len(status.Targets))
-			for i, t := range status.Targets {
-				t.Host = ""
-				t.Port = 0
-				sanitized.Targets[i] = t
+	if len(entryHops) == 0 {
+		entryHops = append(entryHops, f.Hops[0])
+	}
+	sort.SliceStable(nextHops, func(i, j int) bool {
+		if nextHops[i].Priority != nextHops[j].Priority {
+			return nextHops[i].Priority < nextHops[j].Priority
+		}
+		return nextHops[i].MemberIndex < nextHops[j].MemberIndex
+	})
+
+	var allTargets []forwardSourcePortTargetView
+	diagnostics := make([]forwardSourcePortEntryDiag, 0, len(entryHops))
+	portMin, portMax := 61000, 65535
+	reportedMode := mode
+
+	for _, entryHop := range entryHops {
+		entryName := strings.TrimSpace(entryHop.ServerName)
+		if entryName == "" {
+			if srv, err := h.repo.GetRemoteServer(r.Context(), entryHop.ServerID); err == nil && srv != nil {
+				entryName = strings.TrimSpace(srv.Name)
 			}
-			resp["source_port_ecmp"] = &sanitized
+		}
+		if entryName == "" {
+			entryName = fmt.Sprintf("入口 #%d", entryHop.ServerID)
+		}
+
+		var status *expiryguard.SourcePortECMPStatus
+		guardCapable := true
+		guardVersion := ""
+		var queryErr error
+		if hasDetail {
+			var detail *SourcePortGuardDetail
+			detail, queryErr = detailReporter.SourcePortStatusDetail(r.Context(), entryHop.ServerID, entryHop.ResourceID)
+			if detail != nil {
+				guardCapable = detail.GuardCapable
+				guardVersion = detail.GuardVersion
+				status = detail.Status
+			}
 		} else {
-			resp["source_port_ecmp"] = status
+			status, queryErr = basicReporter.SourcePortStatus(r.Context(), entryHop.ServerID, entryHop.ResourceID)
+		}
+
+		if queryErr != nil {
+			diag := forwardSourcePortEntryDiag{
+				ServerID:     entryHop.ServerID,
+				ServerName:   entryName,
+				GuardVersion: guardVersion,
+				GuardCapable: guardCapable,
+				Status:       "error",
+			}
+			if admin {
+				diag.Message = fmt.Sprintf("查询入口 %s 状态失败：%v", entryName, queryErr)
+			} else {
+				diag.Message = fmt.Sprintf("查询入口 %s 状态失败", entryName)
+			}
+			diagnostics = append(diagnostics, diag)
+			continue
+		}
+		if !guardCapable {
+			verNote := ""
+			if guardVersion != "" {
+				verNote = fmt.Sprintf("（当前 v%s）", strings.TrimPrefix(guardVersion, "v"))
+			}
+			diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
+				ServerID:     entryHop.ServerID,
+				ServerName:   entryName,
+				GuardVersion: guardVersion,
+				GuardCapable: false,
+				Status:       "guard_upgrade_required",
+				Message:      fmt.Sprintf("入口 %s 的 expiry-guard%s 尚未升级，请在「服务管理」升级该服务器 Agent 以启用源端口 ECMP", entryName, verNote),
+			})
+			continue
+		}
+		if status == nil || len(status.Targets) == 0 {
+			diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
+				ServerID:     entryHop.ServerID,
+				ServerName:   entryName,
+				GuardVersion: guardVersion,
+				GuardCapable: true,
+				Status:       "legacy_reapply_required",
+				Message:      fmt.Sprintf("入口 %s 当前为升级前存量隧道（已平滑续租不断流），点击该转发「编辑 → 保存修改」即可激活源端口 ECMP", entryName),
+			})
+			continue
+		}
+
+		if status.PortMin > 0 {
+			portMin = status.PortMin
+		}
+		if status.PortMax > 0 {
+			portMax = status.PortMax
+		}
+		if status.Mode != "" {
+			reportedMode = status.Mode
+		}
+		diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
+			ServerID:     entryHop.ServerID,
+			ServerName:   entryName,
+			GuardVersion: guardVersion,
+			GuardCapable: true,
+			Status:       "active",
+		})
+		for idx, t := range status.Targets {
+			nextName := ""
+			if idx < len(nextHops) {
+				nextName = strings.TrimSpace(nextHops[idx].ServerName)
+			} else if len(nextHops) == 0 {
+				nextName = strings.TrimSpace(f.TargetHost)
+			}
+			label := entryName
+			if nextName != "" {
+				label = fmt.Sprintf("%s → %s", entryName, nextName)
+			}
+			if len(nextHops) > 1 {
+				strat := strings.ToLower(strings.TrimSpace(nextHops[0].Strategy))
+				if strat == storage.TunnelStrategyFailover {
+					if idx == 0 {
+						label += "（主）"
+					} else {
+						label += fmt.Sprintf("（备 %d）", idx)
+					}
+				} else if strat == storage.TunnelStrategyRoundRobin {
+					label += fmt.Sprintf("（负载 %d）", idx+1)
+				}
+			}
+			item := t
+			if len(entryHops) > 1 {
+				item.TargetID = fmt.Sprintf("entry-%d-%s", entryHop.ServerID, t.TargetID)
+			}
+			if !admin {
+				item.Host = ""
+				item.Port = 0
+			}
+			allTargets = append(allTargets, forwardSourcePortTargetView{
+				SourcePortTargetStatus: item,
+				EntryServer:            entryName,
+				Label:                  label,
+			})
+		}
+	}
+
+	resp["diagnostics"] = diagnostics
+	if len(allTargets) > 0 {
+		resp["source_port_ecmp"] = map[string]any{
+			"mode":     reportedMode,
+			"port_min": portMin,
+			"port_max": portMax,
+			"targets":  allTargets,
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -2642,16 +2799,12 @@ func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwa
 	}
 	if hop.Position == 0 {
 		spec.SourceCIDRs = append([]string(nil), f.SourceCIDRs...)
-		// Only attach single-target source-port ECMP when this hop is not
-		// delegating to a multi-target Xray LB/failover hop group.
-		if len(nextGroup) <= 1 {
-			spMode := strings.TrimSpace(f.SourcePortECMPMode)
-			if spMode == "" {
-				spMode = storage.ForwardSourcePortECMPAuto
-			}
-			if spMode != storage.ForwardSourcePortECMPOff {
-				spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{Mode: spMode}
-			}
+		spMode := strings.TrimSpace(f.SourcePortECMPMode)
+		if spMode == "" {
+			spMode = storage.ForwardSourcePortECMPAuto
+		}
+		if spMode != storage.ForwardSourcePortECMPOff {
+			spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{Mode: spMode}
 		}
 	} else {
 		// Source whitelist = union of all previous-group member IPs.

@@ -65,6 +65,7 @@ type TunnelResource struct {
 	SourceCIDRs     []string              `json:"source_cidrs,omitempty"`
 	SourcePortECMP  *SourcePortECMPConfig `json:"source_port_ecmp,omitempty"`
 	LocalRelayPort  int                   `json:"local_relay_port,omitempty"`
+	LocalRelayPorts []int                 `json:"local_relay_ports,omitempty"`
 	HardNotAfter    time.Time             `json:"hard_not_after"`
 	LeaseUntil      time.Time      `json:"lease_until"`
 	State           string         `json:"state"`
@@ -313,11 +314,6 @@ func normalizeTunnelApply(request TunnelApplyRequest, now time.Time) (TunnelReso
 		if spErr != nil {
 			return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "invalid_source_port_ecmp", spErr.Error())
 		}
-		// Multi-target hop-group LB/failover resources use Xray native balancers
-		// in tunnels_lb.go and do not run the single-target loopback relay.
-		if len(targets) > 1 || (len(targets) == 1 && strategy != "" && strategy != TunnelStrategySingle) {
-			sourcePortCfg = nil
-		}
 	}
 	if request.HardNotAfter.IsZero() || request.LeaseUntil.IsZero() {
 		return TunnelResource{}, tunnelErr(http.StatusUnprocessableEntity, "missing_expiry", "hard_not_after and lease_until are required")
@@ -384,6 +380,11 @@ func validatePersistedTunnelResource(resource TunnelResource) error {
 	if resource.LocalRelayPort < 0 || resource.LocalRelayPort > 65535 {
 		return errors.New("invalid local relay port")
 	}
+	for _, p := range resource.LocalRelayPorts {
+		if p < 0 || p > 65535 {
+			return errors.New("invalid local relay port")
+		}
+	}
 	if resource.SourcePortECMP != nil {
 		if _, err := normalizeSourcePortECMPConfig(resource.SourcePortECMP); err != nil {
 			return errors.New("invalid source_port_ecmp config")
@@ -393,7 +394,7 @@ func validatePersistedTunnelResource(resource TunnelResource) error {
 }
 
 func (resource TunnelResource) needsLocalRelay() bool {
-	return !resource.multiTarget() && resource.SourcePortECMP != nil
+	return resource.SourcePortECMP != nil
 }
 
 func (resource TunnelResource) effectiveNotAfter() time.Time {
@@ -438,9 +439,6 @@ func sameTunnelSpec(left, right TunnelResource) bool {
 // generation, avoiding 409 generation_conflict and live inbound restarts.
 func sameTunnelSpecIgnoringDefaultSourcePortUpgrade(current, incoming TunnelResource) bool {
 	if current.SourcePortECMP != nil || incoming.SourcePortECMP == nil || incoming.SourcePortECMP.Mode != SourcePortECMPModeAuto {
-		return false
-	}
-	if current.multiTarget() || incoming.multiTarget() {
 		return false
 	}
 	copyIncoming := incoming
@@ -592,7 +590,7 @@ func portConflicts(inbounds []agentInboundObservation, resource TunnelResource) 
 func tunnelInbound(resource TunnelResource) map[string]interface{} {
 	targetAddr := resource.TargetIP
 	targetPort := resource.TargetPort
-	if resource.needsLocalRelay() && resource.LocalRelayPort > 0 {
+	if !resource.multiTarget() && resource.needsLocalRelay() && resource.LocalRelayPort > 0 {
 		targetAddr = "127.0.0.1"
 		targetPort = resource.LocalRelayPort
 	}
@@ -841,10 +839,10 @@ func (g *Guard) InitializeTunnelSafety(ctx context.Context) error {
 	if aclErr != nil {
 		return fmt.Errorf("restore tunnel source ACLs: %w; affected inbounds were withdrawn", aclErr)
 	}
-	// Guard restart: resume LB health probing for persisted resources,
-	// seeded from the selector already live on the Agent.
-	g.restoreTunnelLBHealth(ctx)
+	// Guard restart: restore local source-port relays before resuming LB health
+	// probing so any changed loopback port is reflected in LB outbounds first.
 	g.restoreActiveSourcePortRelays(ctx)
+	g.restoreTunnelLBHealth(ctx)
 	return nil
 }
 
@@ -860,15 +858,25 @@ func (g *Guard) restoreActiveSourcePortRelays(ctx context.Context) {
 	}
 	g.mu.Unlock()
 	for _, resource := range active {
-		port, _, err := g.ensureSourcePortRelay(resource, resource.LocalRelayPort)
+		prevPorts := preferredRelayPorts(resource)
+		ports, _, err := g.ensureSourcePortRelay(resource, prevPorts)
 		if err != nil {
 			continue
 		}
-		if port != resource.LocalRelayPort {
-			resource.LocalRelayPort = port
+		firstPort := 0
+		if len(ports) > 0 {
+			firstPort = ports[0]
+		}
+		if !sameIntSlice(ports, prevPorts) || resource.LocalRelayPort != firstPort {
+			resource.LocalRelayPorts = ports
+			resource.LocalRelayPort = firstPort
 			resource.UpdatedAt = time.Now().UTC()
 			if err := g.storeTunnel(resource); err == nil {
-				_ = g.applyTunnelInbound(ctx, resource)
+				if resource.multiTarget() {
+					_ = g.applyTunnelLB(ctx, resource)
+				} else {
+					_ = g.applyTunnelInbound(ctx, resource)
+				}
 			}
 		}
 	}
@@ -936,20 +944,23 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 		if createdNewRelay {
 			g.stopSourcePortRelay(resource.ResourceID)
 		} else if exists && current.State == TunnelStateActive && current.needsLocalRelay() {
-			_, _, _ = g.ensureSourcePortRelay(current, current.LocalRelayPort)
+			_, _, _ = g.ensureSourcePortRelay(current, preferredRelayPorts(current))
 		}
 	}
 	if resource.needsLocalRelay() {
-		preferredPort := 0
+		var prefPorts []int
 		if exists {
-			preferredPort = current.LocalRelayPort
+			prefPorts = preferredRelayPorts(current)
 		}
-		relayPort, newlyCreated, relayErr := g.ensureSourcePortRelay(resource, preferredPort)
+		relayPorts, newlyCreated, relayErr := g.ensureSourcePortRelay(resource, prefPorts)
 		if relayErr != nil {
 			return TunnelResource{}, false, tunnelErr(http.StatusBadGateway, "source_port_relay_failed", "local source-port ECMP relay could not start")
 		}
 		createdNewRelay = newlyCreated
-		resource.LocalRelayPort = relayPort
+		resource.LocalRelayPorts = relayPorts
+		if len(relayPorts) > 0 {
+			resource.LocalRelayPort = relayPorts[0]
+		}
 	}
 	resource.CleanupTerminal = TunnelStateSuspended
 	if err := g.storeTunnel(resource); err != nil {
@@ -987,6 +998,7 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 	if !resource.needsLocalRelay() {
 		g.stopSourcePortRelay(resource.ResourceID)
 		resource.LocalRelayPort = 0
+		resource.LocalRelayPorts = nil
 	}
 	resource.State = TunnelStateActive
 	resource.CleanupTerminal = ""
@@ -1055,6 +1067,7 @@ func (g *Guard) transitionTunnelForCleanup(ctx context.Context, request TunnelId
 	}
 	g.stopSourcePortRelay(resource.ResourceID)
 	resource.LocalRelayPort = 0
+	resource.LocalRelayPorts = nil
 	if len(resource.SourceCIDRs) > 0 {
 		if err := g.rebuildTunnelACL(ctx, resource.ResourceID); err != nil {
 			resource.LastError = boundedTunnelError(err)
@@ -1209,6 +1222,7 @@ func (g *Guard) expireOrCleanupTunnel(ctx context.Context, expected TunnelResour
 	}
 	g.stopSourcePortRelay(resource.ResourceID)
 	resource.LocalRelayPort = 0
+	resource.LocalRelayPorts = nil
 	if len(resource.SourceCIDRs) > 0 {
 		if err := g.rebuildTunnelACL(ctx, resource.ResourceID); err != nil {
 			resource.Attempts++
