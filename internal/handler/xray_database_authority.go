@@ -988,17 +988,96 @@ func databaseForwardInbound(forward storage.UserForwardRule, hop storage.UserFor
 	}, true
 }
 
-func (h *RemoteManageHandler) activeForwardInbounds(ctx context.Context, serverID int64) (map[string]map[string]interface{}, error) {
+func forwardAllowsLocalRelay(forward storage.UserForwardRule, hop storage.UserForwardHop) bool {
+	if hop.Position != 0 {
+		return false
+	}
+	mode := strings.TrimSpace(forward.SourcePortECMPMode)
+	if mode == "" {
+		mode = storage.ForwardSourcePortECMPAuto
+	}
+	return mode != storage.ForwardSourcePortECMPOff
+}
+
+func inboundPortValue(value interface{}) (int, bool) {
+	switch typed := value.(type) {
+	case int:
+		return typed, true
+	case int64:
+		return int(typed), true
+	case float64:
+		if typed != float64(int(typed)) {
+			return 0, false
+		}
+		return int(typed), true
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(parsed), true
+	default:
+		return 0, false
+	}
+}
+
+func matchesDatabaseForwardInbound(expected, actual map[string]interface{}, allowLocalRelay bool) bool {
+	if expected == nil || actual == nil {
+		return false
+	}
+	if sameInboundConfig(expected, actual) {
+		return true
+	}
+	if !allowLocalRelay {
+		return false
+	}
+	actualSettings, ok := actual["settings"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	if strings.TrimSpace(wireGuardStringValue(actualSettings["address"])) != "127.0.0.1" {
+		return false
+	}
+	relayPort, ok := inboundPortValue(actualSettings["port"])
+	if !ok || relayPort < 1 || relayPort > 65535 {
+		return false
+	}
+	expectedSettings, ok := expected["settings"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	normalizedActual := cloneInboundMap(actual)
+	if normalizedActual == nil {
+		return false
+	}
+	normSettings, ok := normalizedActual["settings"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	normSettings["address"] = expectedSettings["address"]
+	normSettings["port"] = expectedSettings["port"]
+	return sameInboundConfig(expected, normalizedActual)
+}
+
+type activeForwardInboundSpec struct {
+	inbound         map[string]interface{}
+	allowLocalRelay bool
+}
+
+func (h *RemoteManageHandler) activeForwardInbounds(ctx context.Context, serverID int64) (map[string]activeForwardInboundSpec, error) {
 	forwards, err := h.repo.ListForwardReconcileCandidates(ctx)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	inbounds := make(map[string]map[string]interface{})
+	inbounds := make(map[string]activeForwardInboundSpec)
 	for _, forward := range forwards {
 		for _, hop := range forward.Hops {
 			if inbound, ok := databaseForwardInbound(forward, hop, serverID, now); ok {
-				inbounds[wireGuardStringValue(inbound["tag"])] = inbound
+				inbounds[wireGuardStringValue(inbound["tag"])] = activeForwardInboundSpec{
+					inbound:         inbound,
+					allowLocalRelay: forwardAllowsLocalRelay(forward, hop),
+				}
 			}
 		}
 	}
@@ -1069,9 +1148,12 @@ func (h *RemoteManageHandler) canonicalizeDatabaseInbounds(ctx context.Context, 
 	if err != nil {
 		return "", err
 	}
-	for tag, expected := range forwardInbounds {
-		if inbound := currentInbounds[tag]; inbound != nil && sameInboundConfig(expected, observedInboundConfig(inbound)) {
-			desired[tag] = expected
+	for tag, spec := range forwardInbounds {
+		if inbound := currentInbounds[tag]; inbound != nil {
+			clean := observedInboundConfig(inbound)
+			if matchesDatabaseForwardInbound(spec.inbound, clean, spec.allowLocalRelay) {
+				desired[tag] = clean
+			}
 		}
 	}
 	candidateInbounds, err := xrayConfigInbounds(candidateConfig)
@@ -1259,10 +1341,13 @@ func (h *RemoteManageHandler) reconcileDatabaseOwnedInboundsLeased(
 	if err != nil {
 		return result, fmt.Errorf("list active forwarding inbounds: %w", err)
 	}
-	validatedForwardTags := make(map[string]struct{}, len(forwardInbounds))
-	for tag, expected := range forwardInbounds {
-		if actual := observed[tag]; actual != nil && sameInboundConfig(expected, observedInboundConfig(actual)) {
-			validatedForwardTags[tag] = struct{}{}
+	validatedForwardTags := make(map[string]map[string]interface{}, len(forwardInbounds))
+	for tag, spec := range forwardInbounds {
+		if actual := observed[tag]; actual != nil {
+			clean := observedInboundConfig(actual)
+			if matchesDatabaseForwardInbound(spec.inbound, clean, spec.allowLocalRelay) {
+				validatedForwardTags[tag] = clean
+			}
 		}
 	}
 
@@ -1331,9 +1416,9 @@ func (h *RemoteManageHandler) reconcileDatabaseOwnedInboundsLeased(
 	// Active forwarding resources have their own durable database lifecycle and
 	// expiry guard. Preserve them in the canonical snapshot when observed, but
 	// never recreate them here after their hard deadline has removed them.
-	for tag := range validatedForwardTags {
+	for tag, validated := range validatedForwardTags {
 		if _, databaseOwned := desired[tag]; !databaseOwned {
-			desired[tag] = forwardInbounds[tag]
+			desired[tag] = validated
 		}
 	}
 

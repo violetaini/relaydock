@@ -991,6 +991,144 @@ func TestDatabaseInboundReconcileRemovesForwardWithDatabaseShapeMismatch(t *test
 	}
 }
 
+func TestMatchesDatabaseForwardInboundAllowsLoopbackECMP(t *testing.T) {
+	expected := map[string]interface{}{
+		"tag": "rd-tun-ecmp", "listen": "0.0.0.0", "port": 2056, "protocol": "dokodemo-door",
+		"settings": map[string]interface{}{"address": "191.223.209.227", "port": 50092, "network": "tcp,udp", "followRedirect": false},
+		"sniffing": map[string]interface{}{"enabled": false},
+	}
+	relay := cloneInboundMap(expected)
+	relay["settings"].(map[string]interface{})["address"] = "127.0.0.1"
+	relay["settings"].(map[string]interface{})["port"] = float64(18117)
+
+	if !matchesDatabaseForwardInbound(expected, relay, true) {
+		t.Fatal("expected valid 127.0.0.1 ECMP relay inbound to match")
+	}
+	if matchesDatabaseForwardInbound(expected, relay, false) {
+		t.Fatal("expected 127.0.0.1 relay inbound to be rejected when ECMP relay is disabled")
+	}
+
+	nonLoopback := cloneInboundMap(relay)
+	nonLoopback["settings"].(map[string]interface{})["address"] = "203.0.113.250"
+	if matchesDatabaseForwardInbound(expected, nonLoopback, true) {
+		t.Fatal("expected non-loopback address mismatch to be rejected")
+	}
+
+	badPort := cloneInboundMap(relay)
+	badPort["settings"].(map[string]interface{})["port"] = float64(0)
+	if matchesDatabaseForwardInbound(expected, badPort, true) {
+		t.Fatal("expected port 0 relay inbound to be rejected")
+	}
+}
+
+func TestDatabaseInboundReconcilePreservesSourcePortECMPRelayInbound(t *testing.T) {
+	agentState := newDatabaseAuthorityAgent()
+	agent := httptest.NewServer(agentState)
+	defer agent.Close()
+	repo, entry := newDatabaseAuthorityHandlerRepo(t, agent.URL)
+	ctx := context.Background()
+	for _, user := range []struct {
+		name string
+		role string
+	}{{"admin", storage.RoleAdmin}, {"alice", storage.RoleUser}} {
+		if err := repo.CreateUser(ctx, user.name, user.name+"@example.test", user.name, "hash", user.role, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.UpdateRemoteServerXrayStatus(ctx, entry.ID, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	target := storage.RemoteServer{
+		Name: "database-authority-ecmp-target", Token: "target-token-ecmp", Status: storage.RemoteServerStatusConnected,
+		IPAddress: "198.51.100.21", XrayMode: "embedded",
+	}
+	if err := repo.CreateRemoteServer(ctx, &target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateRemoteServerXrayStatus(ctx, target.ID, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	node, err := repo.CreateNode(ctx, storage.Node{
+		Username: "admin", RawURL: "vless://fixture@example.test:443", NodeName: "ECMP target",
+		Protocol: "vless", Enabled: true, OriginalServer: target.Name, InboundTag: "target-in",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnel, err := repo.CreateTunnelTemplate(ctx, storage.TunnelTemplate{
+		Name: "authority-ecmp-forward", State: storage.TunnelStateActive, BillingMode: storage.ManagedBillingDownload,
+		TrafficMultiplierMilli: 1000, AllowManagedTarget: true, PortRangeStart: 39200, PortRangeEnd: 39300,
+		CreatedBy: "admin", Hops: []storage.TunnelTemplateHop{{ServerID: entry.ID}, {ServerID: target.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	expires := now.Add(time.Hour)
+	billingMode := storage.ManagedBillingDownload
+	grant, err := repo.CreateUserTunnelGrant(ctx, storage.UserTunnelGrant{
+		Username: "alice", TunnelID: tunnel.ID, Enabled: true, StartsAt: now.Add(-time.Hour), ExpiresAt: &expires,
+		MaxActiveForwards: 1, BillingModeOverride: &billingMode, AllowManagedTarget: true, CreatedBy: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward, err := repo.CreateUserForward(ctx, storage.CreateUserForwardInput{
+		Username: "alice", Name: "ecmp-relay-keep", GrantPublicID: grant.PublicID, TargetNodeID: node.ID,
+		TargetHost: target.IPAddress, TargetPort: 443, SourcePortECMPMode: storage.ForwardSourcePortECMPAuto,
+		EffectiveExpiresAt: &expires, Actor: "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hop := range forward.Hops {
+		if err := repo.MarkUserForwardHop(ctx, hop.ID, storage.ForwardObservedActive, true, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forward, err = repo.GetUserForward(ctx, forward.PublicID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entryHop storage.UserForwardHop
+	for _, hop := range forward.Hops {
+		if hop.ServerID == entry.ID {
+			entryHop = hop
+		}
+	}
+	expected, ok := databaseForwardInbound(*forward, entryHop, entry.ID, time.Now().UTC())
+	if !ok {
+		t.Fatalf("fresh database forward was not active: %+v", entryHop)
+	}
+	relayed := cloneInboundMap(expected)
+	relayed["settings"].(map[string]interface{})["address"] = "127.0.0.1"
+	relayed["settings"].(map[string]interface{})["port"] = float64(18117)
+	relayed["_mutation_id"] = "guard-generation"
+	agentState.mu.Lock()
+	agentState.inbounds[entryHop.ResourceTag] = relayed
+	agentState.mu.Unlock()
+
+	result, err := NewRemoteManageHandler(repo, nil).reconcileDatabaseOwnedInboundsLeased(ctx, entry.ID, "")
+	if err != nil {
+		t.Fatalf("reconcile database inbounds: %v", err)
+	}
+	if result.Removed != 0 || result.Restored != 0 || result.Updated != 0 {
+		t.Fatalf("reconcile removed or mutated valid ECMP relay inbound: %+v", result)
+	}
+	snapshot, err := repo.GetCurrentXraySnapshot(ctx, entry.ID)
+	if err != nil || snapshot == nil {
+		t.Fatalf("load current xray snapshot: err=%v snapshot=%v", err, snapshot)
+	}
+	inbounds, err := xrayConfigInbounds(snapshot.ConfigJSON)
+	if err != nil {
+		t.Fatalf("parse snapshot inbounds: %v", err)
+	}
+	saved := inbounds[entryHop.ResourceTag]
+	if saved == nil || wireGuardStringValue(saved["settings"].(map[string]interface{})["address"]) != "127.0.0.1" {
+		t.Fatalf("snapshot did not preserve ECMP loopback relay target: %#v", saved)
+	}
+}
+
 func TestDatabaseInboundReconnectDoesNotRestartOrAcceptAgentOnlyInbound(t *testing.T) {
 	agentState := newDatabaseAuthorityAgent(databaseAuthorityInbound("reconnect-ghost", 3443, "agent-generation"))
 	agent := httptest.NewServer(agentState)
