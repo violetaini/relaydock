@@ -643,3 +643,171 @@ func (g *Guard) removeTunnelLB(ctx context.Context, resource TunnelResource) err
 	}
 	return nil
 }
+
+func relayDirectMarktag(resource TunnelResource) string {
+	return resource.Tag + "-ecmp-relay"
+}
+
+func routingHasPrivateBlock(routing map[string]interface{}) bool {
+	rules, _ := routing["rules"].([]interface{})
+	for _, raw := range rules {
+		rm, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if ips, ok := rm["ip"].([]interface{}); ok {
+			for _, v := range ips {
+				s, _ := v.(string)
+				if strings.Contains(strings.ToLower(s), "geoip:private") || strings.HasPrefix(s, "127.") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// mergeRoutingRelayDirect ensures a single-target ECMP loopback dokodemo-door
+// inbound (targeting 127.0.0.1:<local_relay_port>) is routed to the direct
+// freedom outbound BEFORE any geoip:private -> blocked rule can reset it.
+func mergeRoutingRelayDirect(routing map[string]interface{}, resource TunnelResource, directTag string) (map[string]interface{}, bool) {
+	if routing == nil {
+		routing = map[string]interface{}{}
+	}
+	if strings.TrimSpace(directTag) == "" {
+		directTag = "direct"
+	}
+	mark := relayDirectMarktag(resource)
+	rules, _ := routing["rules"].([]interface{})
+	want := map[string]interface{}{
+		"type":        "field",
+		"marktag":     mark,
+		"inboundTag":  []interface{}{resource.Tag},
+		"ip":          []interface{}{"127.0.0.1/32"},
+		"outboundTag": directTag,
+	}
+	wantJSON, _ := json.Marshal(want)
+	if len(rules) > 0 {
+		if firstJSON, err := json.Marshal(rules[0]); err == nil && string(firstJSON) == string(wantJSON) {
+			// Verify no duplicate later entries.
+			dup := false
+			for _, raw := range rules[1:] {
+				if rm, ok := raw.(map[string]interface{}); ok && rm["marktag"] == mark {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				return routing, false
+			}
+		}
+	}
+	kept := make([]interface{}, 0, len(rules))
+	for _, raw := range rules {
+		if rm, ok := raw.(map[string]interface{}); ok && rm["marktag"] == mark {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	routing["rules"] = append([]interface{}{want}, kept...)
+	return routing, true
+}
+
+func removeRoutingRelayDirect(routing map[string]interface{}, resource TunnelResource) (map[string]interface{}, bool) {
+	if routing == nil {
+		return routing, false
+	}
+	mark := relayDirectMarktag(resource)
+	rules, ok := routing["rules"].([]interface{})
+	if !ok {
+		return routing, false
+	}
+	kept := make([]interface{}, 0, len(rules))
+	removed := false
+	for _, raw := range rules {
+		if rm, ok := raw.(map[string]interface{}); ok && rm["marktag"] == mark {
+			removed = true
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	if removed {
+		routing["rules"] = kept
+	}
+	return routing, removed
+}
+
+func (g *Guard) resolveDirectOutboundTag(ctx context.Context) string {
+	out, err := g.agentJSON(ctx, http.MethodGet, "/api/child/outbounds", nil)
+	if err != nil {
+		return "direct"
+	}
+	items, _ := out["outbounds"].([]interface{})
+	fallback := ""
+	for _, raw := range items {
+		ob, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		proto, _ := ob["protocol"].(string)
+		tag, _ := ob["tag"].(string)
+		if proto == "freedom" && tag != "" {
+			if tag == "direct" {
+				return "direct"
+			}
+			if fallback == "" {
+				fallback = tag
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "direct"
+}
+
+func (g *Guard) syncSingleTargetRelayRouting(ctx context.Context, resource TunnelResource) error {
+	needRule := !resource.multiTarget() && resource.needsLocalRelay() && resource.LocalRelayPort > 0
+	lbMu.Lock()
+	defer lbMu.Unlock()
+	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
+	if err != nil {
+		return err
+	}
+	routing, _ := current["routing"].(map[string]interface{})
+	var changed bool
+	if needRule {
+		if !routingHasPrivateBlock(routing) {
+			routing, changed = removeRoutingRelayDirect(routing, resource)
+		} else {
+			directTag := g.resolveDirectOutboundTag(ctx)
+			routing, changed = mergeRoutingRelayDirect(routing, resource, directTag)
+		}
+	} else {
+		routing, changed = removeRoutingRelayDirect(routing, resource)
+	}
+	if !changed {
+		return nil
+	}
+	_, err = g.agentJSON(ctx, http.MethodPost, "/api/child/routing", map[string]interface{}{
+		"action":  "set_hot",
+		"routing": routing,
+	})
+	return err
+}
+
+func (g *Guard) removeSingleTargetRelayRouting(ctx context.Context, resource TunnelResource) {
+	lbMu.Lock()
+	defer lbMu.Unlock()
+	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
+	if err != nil {
+		return
+	}
+	routing, _ := current["routing"].(map[string]interface{})
+	if updated, changed := removeRoutingRelayDirect(routing, resource); changed {
+		_, _ = g.agentJSON(ctx, http.MethodPost, "/api/child/routing", map[string]interface{}{
+			"action":  "set_hot",
+			"routing": updated,
+		})
+	}
+}

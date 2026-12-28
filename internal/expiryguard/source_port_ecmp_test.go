@@ -99,6 +99,46 @@ func TestAnalyzeSourcePortBands(t *testing.T) {
 	}
 }
 
+func TestMergeRoutingRelayDirectBeforeGeoIPPrivate(t *testing.T) {
+	res := TunnelResource{
+		ResourceID: "rd_test_ecmp_relay",
+		Tag:        "rd-tun-abcdef1234567890",
+	}
+	routing := map[string]interface{}{
+		"rules": []interface{}{
+			map[string]interface{}{"type": "field", "inboundTag": []interface{}{"api"}, "outboundTag": "api"},
+			map[string]interface{}{"type": "field", "ip": []interface{}{"geoip:private"}, "outboundTag": "blocked"},
+		},
+	}
+	if !routingHasPrivateBlock(routing) {
+		t.Fatal("expected routingHasPrivateBlock to detect geoip:private rule")
+	}
+	updated, changed := mergeRoutingRelayDirect(routing, res, "direct")
+	if !changed {
+		t.Fatal("expected first mergeRoutingRelayDirect to report changed=true")
+	}
+	rules := updated["rules"].([]interface{})
+	if len(rules) != 3 {
+		t.Fatalf("expected 3 rules, got %d", len(rules))
+	}
+	first := rules[0].(map[string]interface{})
+	if first["marktag"] != relayDirectMarktag(res) || first["outboundTag"] != "direct" {
+		t.Fatalf("expected ecmp relay direct rule at index 0, got %+v", first)
+	}
+	// Second call must be idempotent.
+	if _, changed2 := mergeRoutingRelayDirect(updated, res, "direct"); changed2 {
+		t.Fatal("expected second mergeRoutingRelayDirect to be idempotent")
+	}
+	// Removal must leave geoip:private rule intact.
+	cleaned, removed := removeRoutingRelayDirect(updated, res)
+	if !removed {
+		t.Fatal("expected removeRoutingRelayDirect to report removed=true")
+	}
+	if len(cleaned["rules"].([]interface{})) != 2 || !routingHasPrivateBlock(cleaned) {
+		t.Fatalf("expected original 2 rules intact after removal, got %+v", cleaned["rules"])
+	}
+}
+
 func TestSourcePortPoolAutoBimodalCooldownAndAcquire(t *testing.T) {
 	var clockMu sync.Mutex
 	fakeNow := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)

@@ -880,6 +880,9 @@ func (g *Guard) restoreActiveSourcePortRelays(ctx context.Context) {
 				}
 			}
 		}
+		if !resource.multiTarget() {
+			_ = g.syncSingleTargetRelayRouting(ctx, resource)
+		}
 	}
 }
 
@@ -1001,6 +1004,7 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 		resource.LocalRelayPort = 0
 		resource.LocalRelayPorts = nil
 	}
+	_ = g.syncSingleTargetRelayRouting(ctx, resource)
 	resource.State = TunnelStateActive
 	resource.CleanupTerminal = ""
 	resource.LastError = ""
@@ -1057,6 +1061,7 @@ func (g *Guard) transitionTunnelForCleanup(ctx context.Context, request TunnelId
 		return resource, false, tunnelErr(http.StatusInternalServerError, "state_persist_failed", "cleanup intent was not durably persisted")
 	}
 	_ = g.removeTunnelLB(ctx, resource)
+	g.removeSingleTargetRelayRouting(ctx, resource)
 	if err := g.removeTunnelInbound(ctx, resource); err != nil {
 		resource.LastError = boundedTunnelError(err)
 		next := time.Now().UTC().Add(retryDelay(1))
@@ -1212,6 +1217,7 @@ func (g *Guard) expireOrCleanupTunnel(ctx context.Context, expected TunnelResour
 		}
 	}
 	_ = g.removeTunnelLB(ctx, resource)
+	g.removeSingleTargetRelayRouting(ctx, resource)
 	if err := g.removeTunnelInbound(ctx, resource); err != nil {
 		resource.Attempts++
 		next := time.Now().UTC().Add(retryDelay(resource.Attempts))
