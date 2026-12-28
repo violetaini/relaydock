@@ -106,6 +106,7 @@ const (
 
 	TunnelECMPSensitivityStandard = "standard"
 	TunnelECMPSensitivityHigh     = "high"
+	TunnelECMPSensitivityUltra    = "ultra"
 )
 
 type TunnelHopMember struct {
@@ -1035,7 +1036,7 @@ func normalizeTemplate(t *TunnelTemplate) error {
 	}
 	if t.State != TunnelStateActive && t.State != TunnelStateDraining && t.State != TunnelStateSuspended ||
 		t.Network != ForwardNetworkTCPUDP || !isForwardingBillingMode(t.BillingMode) ||
-		(t.ECMPSensitivity != TunnelECMPSensitivityStandard && t.ECMPSensitivity != TunnelECMPSensitivityHigh) ||
+		(t.ECMPSensitivity != TunnelECMPSensitivityStandard && t.ECMPSensitivity != TunnelECMPSensitivityHigh && t.ECMPSensitivity != TunnelECMPSensitivityUltra) ||
 		t.TrafficMultiplierMilli <= 0 || t.MaxTotalForwards < 0 || t.PortRangeStart < 1 ||
 		t.PortRangeEnd > 65535 || t.PortRangeStart > t.PortRangeEnd {
 		return ErrForwardingInvalid

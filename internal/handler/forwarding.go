@@ -2816,8 +2816,11 @@ func (h *ForwardingHandler) tunnelSpec(ctx context.Context, f *storage.UserForwa
 		if spMode != storage.ForwardSourcePortECMPOff {
 			sensitivity := storage.TunnelECMPSensitivityStandard
 			if grant, gErr := h.repo.GetUserTunnelGrantByID(ctx, f.GrantID); gErr == nil && grant != nil {
-				if tpl, tErr := h.repo.GetTunnelTemplateByID(ctx, grant.TunnelID); tErr == nil && tpl != nil && tpl.ECMPSensitivity == storage.TunnelECMPSensitivityHigh {
-					sensitivity = storage.TunnelECMPSensitivityHigh
+				if tpl, tErr := h.repo.GetTunnelTemplateByID(ctx, grant.TunnelID); tErr == nil && tpl != nil {
+					switch tpl.ECMPSensitivity {
+					case storage.TunnelECMPSensitivityHigh, storage.TunnelECMPSensitivityUltra:
+						sensitivity = tpl.ECMPSensitivity
+					}
 				}
 			}
 			spec.SourcePortECMP = &expiryguard.SourcePortECMPConfig{

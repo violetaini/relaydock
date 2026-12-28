@@ -23,6 +23,7 @@ const (
 
 	SourcePortECMPSensitivityStandard = "standard"
 	SourcePortECMPSensitivityHigh     = "high"
+	SourcePortECMPSensitivityUltra    = "ultra"
 
 	defaultSourcePortMin          = 61000
 	defaultSourcePortMax          = 65535
@@ -124,6 +125,8 @@ func effectiveSourcePortSensitivity(value string) string {
 		return SourcePortECMPSensitivityStandard
 	case SourcePortECMPSensitivityHigh:
 		return SourcePortECMPSensitivityHigh
+	case SourcePortECMPSensitivityUltra:
+		return SourcePortECMPSensitivityUltra
 	default:
 		return ""
 	}
@@ -225,8 +228,9 @@ func analyzeSourcePortBands(samples []float64, controlSamples []float64) SourceP
 
 // analyzeSourcePortBandsWithSensitivity evaluates whether clean RTT samples
 // split into distinct fast/slow ECMP latency bands:
-//   - standard: g >= max(1.0ms, 0.30 * IQR)  AND  d >= max(2.0ms, 0.05 * median)  AND  g >= 0.28 * d
-//   - high:     g >= max(0.4ms, 0.30 * IQR)  AND  d >= max(0.8ms, 0.03 * median)  AND  g >= 0.28 * d
+//   - standard: g >= max(1.0ms, 0.30 * IQR)   AND  d >= max(2.0ms, 0.05 * median)   AND  g >= 0.28 * d
+//   - high:     g >= max(0.4ms, 0.30 * IQR)   AND  d >= max(0.8ms, 0.03 * median)   AND  g >= 0.28 * d
+//   - ultra:    g >= max(0.15ms, 0.20 * IQR)  AND  d >= max(0.3ms, 0.015 * median)  AND  g >= 0.20 * d
 func analyzeSourcePortBandsWithSensitivity(samples []float64, controlSamples []float64, sensitivity string) SourcePortBandAnalysis {
 	out := SourcePortBandAnalysis{
 		SampleCount: len(samples),
@@ -285,9 +289,15 @@ func analyzeSourcePortBandsWithSensitivity(samples []float64, controlSamples []f
 	delta := rightMed - leftMed
 	minGap := math.Max(1.0, 0.30*iqr)
 	minDelta := math.Max(2.0, 0.05*out.OverallMedianMs)
-	if effectiveSourcePortSensitivity(sensitivity) == SourcePortECMPSensitivityHigh {
+	minGapRatio := 0.28
+	switch effectiveSourcePortSensitivity(sensitivity) {
+	case SourcePortECMPSensitivityHigh:
 		minGap = math.Max(0.4, 0.30*iqr)
 		minDelta = math.Max(0.8, 0.03*out.OverallMedianMs)
+	case SourcePortECMPSensitivityUltra:
+		minGap = math.Max(0.15, 0.20*iqr)
+		minDelta = math.Max(0.3, 0.015*out.OverallMedianMs)
+		minGapRatio = 0.20
 	}
 
 	out.GapMs = round2(bestGap)
@@ -296,7 +306,7 @@ func analyzeSourcePortBandsWithSensitivity(samples []float64, controlSamples []f
 	out.FastSampleCount = bestSplit
 	out.SlowSampleCount = n - bestSplit
 
-	if bestGap >= minGap && delta >= minDelta && bestGap >= 0.28*delta {
+	if bestGap >= minGap && delta >= minDelta && bestGap >= minGapRatio*delta {
 		out.BandDetected = true
 		out.BoundaryMs = round2((sorted[bestSplit-1] + sorted[bestSplit]) / 2.0)
 	}

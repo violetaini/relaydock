@@ -83,6 +83,20 @@ func TestAnalyzeSourcePortBands(t *testing.T) {
 	if resLow.FastSampleCount != 8 || resLow.SlowSampleCount != 8 {
 		t.Fatalf("expected 8/8 split for low-latency test, got %+v", resLow)
 	}
+
+	// 6. Ultra-low-latency tight 0.35ms split (13.3ms vs 13.65ms):
+	//    high ignores it, ultra detects it!
+	ultraSplit := []float64{
+		13.26, 13.27, 13.28, 13.29, 13.30, 13.31, 13.32, 13.33,
+		13.61, 13.62, 13.63, 13.64, 13.65, 13.66, 13.67, 13.68,
+	}
+	if analyzeSourcePortBandsWithSensitivity(ultraSplit, nil, SourcePortECMPSensitivityHigh).BandDetected {
+		t.Fatalf("high sensitivity should ignore 0.35ms split")
+	}
+	resUltra := analyzeSourcePortBandsWithSensitivity(ultraSplit, nil, SourcePortECMPSensitivityUltra)
+	if !resUltra.BandDetected {
+		t.Fatalf("expected ultra sensitivity to detect 0.35ms split, got %+v", resUltra)
+	}
 }
 
 func TestSourcePortPoolAutoBimodalCooldownAndAcquire(t *testing.T) {
