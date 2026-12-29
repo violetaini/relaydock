@@ -1290,6 +1290,7 @@ func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 		"managed_tunnel_v1":               true,
 		"tunnel_lb_v1":                    true,
 		"tunnel_lb_latency_v1":            true,
+		"tunnel_global_route_v1":          true,
 		"relay_health_v1":                 true,
 		"source_port_ecmp_v1":             true,
 		"source_port_ecmp_sensitivity_v1": true,
@@ -1383,6 +1384,17 @@ func (g *Guard) registerTunnelRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("DELETE /v1/tunnels/remove", remove)
 	mux.HandleFunc("DELETE /v1/tunnels/delete", remove)
+	mux.HandleFunc("POST /v1/tunnels/prefer", func(w http.ResponseWriter, r *http.Request) {
+		var request TunnelPreferRequest
+		if !g.openTunnelRequest(w, r, &request) {
+			return
+		}
+		if err := g.PreferTunnelTarget(r.Context(), request); err != nil {
+			writeTunnelAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	})
 	mux.HandleFunc("POST /v1/tunnels/source-port-retest", func(w http.ResponseWriter, r *http.Request) {
 		var request TunnelIdentityRequest
 		if !g.openTunnelRequest(w, r, &request) {

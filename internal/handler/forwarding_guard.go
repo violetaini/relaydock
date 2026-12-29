@@ -27,6 +27,7 @@ type forwardingGuardReadiness struct {
 	full                      bool
 	lb                        bool
 	lbLatency                 bool
+	globalRoute               bool
 	sourcePortECMP            bool
 	sourcePortECMPSensitivity bool
 	selfUpgrade               bool
@@ -57,6 +58,7 @@ type forwardingGuardCapabilities struct {
 	MinListenPort             int      `json:"min_listen_port"`
 	TunnelLBV1                bool     `json:"tunnel_lb_v1"`
 	TunnelLBLatencyV1         bool     `json:"tunnel_lb_latency_v1"`
+	TunnelGlobalRouteV1       bool     `json:"tunnel_global_route_v1"`
 	SourcePortECMP            bool     `json:"source_port_ecmp_v1"`
 	SourcePortECMPSensitivity bool     `json:"source_port_ecmp_sensitivity_v1"`
 	SelfUpgradeV1             bool     `json:"self_upgrade_v1"`
@@ -125,6 +127,7 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 		full:                      full,
 		lb:                        capabilities.TunnelLBV1,
 		lbLatency:                 capabilities.TunnelLBLatencyV1,
+		globalRoute:               capabilities.TunnelGlobalRouteV1,
 		sourcePortECMP:            capabilities.SourcePortECMP,
 		sourcePortECMPSensitivity: capabilities.SourcePortECMPSensitivity,
 		selfUpgrade:               capabilities.SelfUpgradeV1,
@@ -350,6 +353,27 @@ func (d *ForwardingGuardDeployer) TargetHealth(ctx context.Context, serverID int
 		return envelope.Status.TargetHealth, nil
 	}
 	return envelope.TargetHealth, nil
+}
+
+// PreferTarget pushes a fail-safe TTL-bounded preferred target override to a
+// Guard that advertises tunnel_global_route_v1 (for global DAG optimal paths).
+func (d *ForwardingGuardDeployer) PreferTarget(ctx context.Context, serverID int64, resourceID, targetHost string, targetPort, ttlSeconds int) error {
+	if err := d.ensureReady(ctx, serverID, false); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	ready := d.ready[serverID]
+	d.mu.Unlock()
+	if !ready.globalRoute {
+		return fmt.Errorf("%w: server %d guard lacks tunnel_global_route_v1", ErrForwardTunnelCapability, serverID)
+	}
+	_, err := d.managed.callManagedExpiryGuard(ctx, serverID, http.MethodPost, "/v1/tunnels/prefer", map[string]any{
+		"resource_id": resourceID,
+		"target_host": targetHost,
+		"target_port": targetPort,
+		"ttl_seconds": ttlSeconds,
+	})
+	return err
 }
 
 // SourcePortStatus queries live source-port ECMP telemetry from the Guard.

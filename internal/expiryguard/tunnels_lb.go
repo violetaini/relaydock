@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -24,7 +25,11 @@ const (
 	healthFailThreshold       = 2
 	healthOKThreshold         = 2
 	healthFailbackCool        = 5 * time.Second
+	healthLossWindow          = 20
 	defaultLatencyToleranceMs = 15
+	compositeJitterWeight     = 1.5
+	compositeLossWeight       = 80.0
+	defaultPreferTTLSeconds   = 90
 	maxTunnelTargets          = 8
 )
 
@@ -36,12 +41,70 @@ type TunnelTarget struct {
 }
 
 type TunnelTargetHealth struct {
-	Host      string  `json:"host"`
-	Port      int     `json:"port"`
-	Priority  int     `json:"priority"`
-	Healthy   bool    `json:"healthy"`
-	Selected  bool    `json:"selected,omitempty"`
-	LatencyMs float64 `json:"latency_ms,omitempty"`
+	Host         string  `json:"host"`
+	Port         int     `json:"port"`
+	Priority     int     `json:"priority"`
+	Healthy      bool    `json:"healthy"`
+	Selected     bool    `json:"selected,omitempty"`
+	LatencyMs    float64 `json:"latency_ms,omitempty"`
+	JitterMs     float64 `json:"jitter_ms,omitempty"`
+	LossPct      float64 `json:"loss_pct,omitempty"`
+	ScoreCost    float64 `json:"score_cost,omitempty"`
+	QualityIndex int     `json:"quality_index,omitempty"`
+	ECMPFastMs   float64 `json:"ecmp_fast_ms,omitempty"`
+}
+
+type TunnelPreferRequest struct {
+	ResourceID string `json:"resource_id"`
+	TargetHost string `json:"target_host,omitempty"`
+	TargetPort int    `json:"target_port,omitempty"`
+	TTLSeconds int    `json:"ttl_seconds,omitempty"`
+}
+
+// ComputeEdgeCost returns the additive composite edge cost combining effective
+// RTT, jitter, and probe loss percentage (lower is better). Additive semantics
+// ensure exact global shortest-path optimality across multi-hop Layered DAGs.
+func ComputeEdgeCost(rttMs, jitterMs, lossPct float64) float64 {
+	if rttMs < 0 {
+		rttMs = 0
+	}
+	if jitterMs < 0 {
+		jitterMs = 0
+	}
+	if lossPct < 0 {
+		lossPct = 0
+	}
+	return round2(rttMs + compositeJitterWeight*jitterMs + compositeLossWeight*lossPct)
+}
+
+// ComputeCompositeIndex converts aggregate latency + stability metrics into an
+// intuitive 0–100 quality score (higher is better; 55% latency + 45% stability).
+func ComputeCompositeIndex(totalRTTMs, totalJitterMs, totalLossPct float64) int {
+	if totalRTTMs < 0 {
+		totalRTTMs = 0
+	}
+	if totalJitterMs < 0 {
+		totalJitterMs = 0
+	}
+	if totalLossPct < 0 {
+		totalLossPct = 0
+	}
+	latencyScore := 100.0 * math.Exp(-totalRTTMs/350.0)
+	stabilityScore := 100.0 - 2.0*totalJitterMs - 15.0*totalLossPct
+	if stabilityScore < 0 {
+		stabilityScore = 0
+	}
+	if stabilityScore > 100 {
+		stabilityScore = 100
+	}
+	idx := int(math.Round(0.55*latencyScore + 0.45*stabilityScore))
+	if idx < 0 {
+		return 0
+	}
+	if idx > 100 {
+		return 100
+	}
+	return idx
 }
 
 func normalizeTunnelTargets(request TunnelApplyRequest) ([]TunnelTarget, string, error) {
@@ -195,12 +258,74 @@ func burstObservatoryUnion(resources []TunnelResource) map[string]interface{} {
 // --- health state machine (pure, unit-tested) ---
 
 type targetHealthState struct {
-	healthy     bool
-	failStreak  int
-	okStreak    int
-	recoveredAt time.Time // when it last became healthy again
-	everHealthy bool
-	rttMs       float64 // EWMA handshake RTT in ms
+	healthy      bool
+	failStreak   int
+	okStreak     int
+	recoveredAt  time.Time // when it last became healthy again
+	everHealthy  bool
+	rttMs        float64 // EWMA raw handshake RTT in ms
+	jitterMs     float64 // EWMA RTT jitter in ms
+	ecmpFastMs   float64 // ECMP fast-band median RTT when active
+	ecmpJitterMs float64 // ECMP P95-P50 tail jitter floor
+	ring         [healthLossWindow]bool
+	ringLen      int
+	ringPos      int
+}
+
+func (s *targetHealthState) recordProbe(ok bool) {
+	s.ring[s.ringPos] = ok
+	s.ringPos = (s.ringPos + 1) % healthLossWindow
+	if s.ringLen < healthLossWindow {
+		s.ringLen++
+	}
+}
+
+func (s *targetHealthState) lossPct() float64 {
+	if s.ringLen == 0 {
+		return 0
+	}
+	fails := 0
+	for i := 0; i < s.ringLen; i++ {
+		if !s.ring[i] {
+			fails++
+		}
+	}
+	return round2(float64(fails) / float64(s.ringLen) * 100.0)
+}
+
+func (s *targetHealthState) applyECMPMetrics(fastMedianMs, tailJitterMs float64) {
+	if fastMedianMs > 0 {
+		s.ecmpFastMs = round2(fastMedianMs)
+	} else {
+		s.ecmpFastMs = 0
+	}
+	if tailJitterMs > 0 {
+		s.ecmpJitterMs = round2(tailJitterMs)
+	} else {
+		s.ecmpJitterMs = 0
+	}
+}
+
+func (s *targetHealthState) effectiveRTTMs() float64 {
+	if s.ecmpFastMs > 0 && (s.rttMs <= 0 || s.ecmpFastMs < s.rttMs) {
+		return s.ecmpFastMs
+	}
+	return s.rttMs
+}
+
+func (s *targetHealthState) effectiveJitterMs() float64 {
+	if s.ecmpJitterMs > s.jitterMs {
+		return s.ecmpJitterMs
+	}
+	return s.jitterMs
+}
+
+func (s *targetHealthState) compositeCost() float64 {
+	eff := s.effectiveRTTMs()
+	if eff <= 0 {
+		return 0
+	}
+	return ComputeEdgeCost(eff, s.effectiveJitterMs(), s.lossPct())
 }
 
 func (s *targetHealthState) observe(ok bool, now time.Time) (changed bool) {
@@ -208,11 +333,18 @@ func (s *targetHealthState) observe(ok bool, now time.Time) (changed bool) {
 }
 
 func (s *targetHealthState) observeWithRTT(ok bool, rttMs float64, now time.Time) (changed bool) {
+	s.recordProbe(ok)
 	if ok {
 		if rttMs > 0 {
 			if s.rttMs <= 0 {
 				s.rttMs = round2(rttMs)
 			} else {
+				diff := math.Abs(rttMs - s.rttMs)
+				if s.jitterMs <= 0 {
+					s.jitterMs = round2(diff)
+				} else {
+					s.jitterMs = round2(s.jitterMs*0.75 + diff*0.25)
+				}
 				s.rttMs = round2(s.rttMs*0.6 + rttMs*0.4)
 			}
 		}
@@ -255,8 +387,8 @@ func selectTargets(strategy string, states []targetHealthState, current int, now
 // selectTargetsWithTolerance returns indices the balancer selector should contain.
 // failover: highest-priority healthy (respecting failback cooldown).
 // round_robin: all healthy, or all when none healthy.
-// lowest_latency: healthy member with lowest RTT; if current is healthy, switches
-// ONLY when current.rttMs > best.rttMs + toleranceMs (Zero Core URLTest hysteresis).
+// lowest_latency: healthy member with lowest composite latency+stability cost;
+// if current is healthy, switches ONLY when currentCost > bestCost + toleranceMs.
 func selectTargetsWithTolerance(strategy string, states []targetHealthState, current int, toleranceMs int, now time.Time) []int {
 	healthy := []int{}
 	for i, s := range states {
@@ -280,19 +412,19 @@ func selectTargetsWithTolerance(strategy string, states []targetHealthState, cur
 	if strategy == TunnelStrategyLowestLatency {
 		best := healthy[0]
 		for _, idx := range healthy[1:] {
-			candRTT := states[idx].rttMs
-			bestRTT := states[best].rttMs
-			if candRTT > 0 && (bestRTT <= 0 || candRTT < bestRTT) {
+			candCost := states[idx].compositeCost()
+			bestCost := states[best].compositeCost()
+			if candCost > 0 && (bestCost <= 0 || candCost < bestCost) {
 				best = idx
 			}
 		}
 		if current >= 0 && current < len(states) && states[current].healthy {
-			curRTT := states[current].rttMs
-			bestRTT := states[best].rttMs
+			curCost := states[current].compositeCost()
+			bestCost := states[best].compositeCost()
 			if toleranceMs < 0 {
 				toleranceMs = 0
 			}
-			if bestRTT <= 0 || (curRTT > 0 && curRTT <= bestRTT+float64(toleranceMs)) {
+			if bestCost <= 0 || (curCost > 0 && curCost <= bestCost+float64(toleranceMs)) {
 				return []int{current}
 			}
 		}
@@ -311,11 +443,13 @@ func selectTargetsWithTolerance(strategy string, states []targetHealthState, cur
 // --- Guard health checker runtime ---
 
 type tunnelHealthRuntime struct {
-	cancel  context.CancelFunc
-	states  []targetHealthState
-	current int
-	applied []int // selector last successfully pushed to the Agent
-	mu      sync.Mutex
+	cancel      context.CancelFunc
+	states      []targetHealthState
+	current     int
+	applied     []int // selector last successfully pushed to the Agent
+	preferIdx   int   // >= 0 when panel global DAG optimizer sets a TTL-bounded override
+	preferUntil time.Time
+	mu          sync.Mutex
 }
 
 var (
@@ -383,7 +517,7 @@ func (g *Guard) startTunnelHealthSeeded(resource TunnelResource, seed []int) {
 	}
 	g.stopTunnelHealth(resource.ResourceID)
 	ctx, cancel := context.WithCancel(context.Background())
-	rt := &tunnelHealthRuntime{cancel: cancel, states: make([]targetHealthState, len(resource.Targets)), current: 0, applied: normalizeSelection(resource, seed)}
+	rt := &tunnelHealthRuntime{cancel: cancel, states: make([]targetHealthState, len(resource.Targets)), current: 0, applied: normalizeSelection(resource, seed), preferIdx: -1}
 	if len(seed) == 1 {
 		rt.current = seed[0]
 	}
@@ -398,12 +532,33 @@ func (g *Guard) startTunnelHealthSeeded(resource TunnelResource, seed []int) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
+				spStatus := g.sourcePortStatus(resource.ResourceID)
 				rt.mu.Lock()
 				for i, t := range resource.Targets {
 					rttMs, ok := probeTargetRTT(ctx, t)
 					rt.states[i].observeWithRTT(ok, rttMs, now)
+					var fastMs, tailJitter float64
+					if spStatus != nil && i < len(spStatus.Targets) {
+						sp := spStatus.Targets[i]
+						if (sp.EffectiveState == "active_band" || sp.EffectiveState == "active_percentile") && sp.Band.FastMedianMs > 0 {
+							fastMs = sp.Band.FastMedianMs
+						}
+						if sp.Band.OverallP95Ms > sp.Band.OverallMedianMs && sp.Band.OverallMedianMs > 0 {
+							tailJitter = round2((sp.Band.OverallP95Ms - sp.Band.OverallMedianMs) * 0.6)
+						}
+					}
+					rt.states[i].applyECMPMetrics(fastMs, tailJitter)
 				}
-				selected := selectTargets(resource.Strategy, rt.states, rt.current, now)
+				var selected []int
+				if rt.preferIdx >= 0 && rt.preferIdx < len(rt.states) && now.Before(rt.preferUntil) && rt.states[rt.preferIdx].healthy {
+					selected = []int{rt.preferIdx}
+				} else {
+					if rt.preferIdx >= 0 && !now.Before(rt.preferUntil) {
+						rt.preferIdx = -1
+						rt.preferUntil = time.Time{}
+					}
+					selected = selectTargets(resource.Strategy, rt.states, rt.current, now)
+				}
 				if len(selected) == 1 {
 					rt.current = selected[0]
 				}
@@ -422,6 +577,82 @@ func (g *Guard) startTunnelHealthSeeded(resource TunnelResource, seed []int) {
 			}
 		}
 	}()
+}
+
+// PreferTunnelTarget applies a fail-safe, TTL-bounded target preference pushed
+// by the panel's global DAG optimal-path scheduler. If the preferred member
+// fails local health probes or the TTL expires (e.g. panel offline), Guard
+// immediately reverts to autonomous local failover / lowest_latency selection.
+func (g *Guard) PreferTunnelTarget(ctx context.Context, req TunnelPreferRequest) error {
+	req.ResourceID = strings.TrimSpace(req.ResourceID)
+	if !validResourceID(req.ResourceID) {
+		return tunnelErr(http.StatusUnprocessableEntity, "invalid_resource_id", "invalid resource_id")
+	}
+	resource, exists := g.tunnelSnapshot(req.ResourceID)
+	if !exists || resource.State != TunnelStateActive {
+		return tunnelErr(http.StatusNotFound, "not_found", "active tunnel resource not found")
+	}
+	if !resource.multiTarget() {
+		return nil
+	}
+	healthMu.Lock()
+	rt := healthRuntimes[req.ResourceID]
+	healthMu.Unlock()
+	if rt == nil {
+		return nil
+	}
+	host := strings.TrimSpace(req.TargetHost)
+	if host == "" && req.TargetPort == 0 {
+		rt.mu.Lock()
+		rt.preferIdx = -1
+		rt.preferUntil = time.Time{}
+		rt.mu.Unlock()
+		return nil
+	}
+	normHost, err := normalizeTargetHost(host, "target_host")
+	if err != nil {
+		return tunnelErr(http.StatusUnprocessableEntity, "invalid_targets", err.Error())
+	}
+	matchIdx := -1
+	for i, t := range resource.Targets {
+		if strings.EqualFold(t.Host, normHost) && t.Port == req.TargetPort {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx < 0 {
+		return tunnelErr(http.StatusNotFound, "target_not_found", "preferred target not in tunnel targets")
+	}
+	ttl := req.TTLSeconds
+	if ttl <= 0 {
+		ttl = defaultPreferTTLSeconds
+	}
+	if ttl < 15 {
+		ttl = 15
+	}
+	if ttl > 300 {
+		ttl = 300
+	}
+	now := time.Now().UTC()
+	var needPush bool
+	rt.mu.Lock()
+	rt.preferIdx = matchIdx
+	rt.preferUntil = now.Add(time.Duration(ttl) * time.Second)
+	canPush := matchIdx < len(rt.states) && (rt.states[matchIdx].healthy || !rt.states[matchIdx].everHealthy)
+	if canPush {
+		rt.current = matchIdx
+		needPush = !sameSelection([]int{matchIdx}, rt.applied)
+	}
+	rt.mu.Unlock()
+	if needPush {
+		if err := g.applyTunnelLBSelection(ctx, resource, []int{matchIdx}); err != nil {
+			return err
+		}
+		rt.mu.Lock()
+		rt.applied = []int{matchIdx}
+		rt.mu.Unlock()
+	}
+	return nil
 }
 
 func (g *Guard) stopTunnelHealth(resourceID string) {
@@ -445,8 +676,19 @@ func tunnelTargetHealth(resource TunnelResource) []TunnelTargetHealth {
 		if rt != nil {
 			rt.mu.Lock()
 			if i < len(rt.states) {
-				h.Healthy = rt.states[i].healthy
-				h.LatencyMs = rt.states[i].rttMs
+				st := &rt.states[i]
+				h.Healthy = st.healthy
+				effRTT := st.effectiveRTTMs()
+				effJitter := st.effectiveJitterMs()
+				loss := st.lossPct()
+				h.LatencyMs = effRTT
+				h.JitterMs = effJitter
+				h.LossPct = loss
+				h.ECMPFastMs = st.ecmpFastMs
+				if effRTT > 0 {
+					h.ScoreCost = ComputeEdgeCost(effRTT, effJitter, loss)
+					h.QualityIndex = ComputeCompositeIndex(effRTT, effJitter, loss)
+				}
 			}
 			h.Selected = rt.current == i
 			rt.mu.Unlock()

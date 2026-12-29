@@ -34,17 +34,22 @@ type ForwardingHandler struct {
 	reconcileMu     sync.Mutex
 	reconcileCancel context.CancelFunc
 	reconcileWG     sync.WaitGroup
-	dnsTargetCache  map[int64]string
-	dnsHopCache     map[int64]string
-	dnsCacheMu      sync.RWMutex
+	dnsTargetCache    map[int64]string
+	dnsHopCache       map[int64]string
+	dnsCacheMu        sync.RWMutex
+	globalRouteMu     sync.Mutex
+	globalRouteStates map[int64]*forwardGlobalRouteState
+	exitProbeCache    map[string]exitProbeCacheEntry
 }
 
 func NewForwardingHandler(repo *storage.TrafficRepository, deployer ForwardTunnelDeployer) *ForwardingHandler {
 	return &ForwardingHandler{
-		repo:           repo,
-		deployer:       deployer,
-		dnsTargetCache: make(map[int64]string),
-		dnsHopCache:    make(map[int64]string),
+		repo:              repo,
+		deployer:          deployer,
+		dnsTargetCache:    make(map[int64]string),
+		dnsHopCache:       make(map[int64]string),
+		globalRouteStates: make(map[int64]*forwardGlobalRouteState),
+		exitProbeCache:    make(map[string]exitProbeCacheEntry),
 	}
 }
 
@@ -123,16 +128,25 @@ func tunnelLBRequiredServerIDs(hops []storage.TunnelTemplateHop) []int64 {
 }
 
 type ForwardTargetHealth struct {
-	Host      string  `json:"host"`
-	Port      int     `json:"port"`
-	Priority  int     `json:"priority"`
-	Healthy   bool    `json:"healthy"`
-	Selected  bool    `json:"selected,omitempty"`
-	LatencyMs float64 `json:"latency_ms,omitempty"`
+	Host         string  `json:"host"`
+	Port         int     `json:"port"`
+	Priority     int     `json:"priority"`
+	Healthy      bool    `json:"healthy"`
+	Selected     bool    `json:"selected,omitempty"`
+	LatencyMs    float64 `json:"latency_ms,omitempty"`
+	JitterMs     float64 `json:"jitter_ms,omitempty"`
+	LossPct      float64 `json:"loss_pct,omitempty"`
+	ScoreCost    float64 `json:"score_cost,omitempty"`
+	QualityIndex int     `json:"quality_index,omitempty"`
+	ECMPFastMs   float64 `json:"ecmp_fast_ms,omitempty"`
 }
 
 type ForwardTunnelHealthReporter interface {
 	TargetHealth(ctx context.Context, serverID int64, resourceID string) ([]ForwardTargetHealth, error)
+}
+
+type ForwardTunnelPreferDeployer interface {
+	PreferTarget(ctx context.Context, serverID int64, resourceID, targetHost string, targetPort, ttlSeconds int) error
 }
 
 var ErrForwardTunnelPortInUse = errors.New("managed tunnel port is already in use")
@@ -2551,6 +2565,7 @@ func (h *ForwardingHandler) handleForwardMemberHealth(w http.ResponseWriter, r *
 		Error        string                `json:"error,omitempty"`
 	}
 	out := make([]hopHealth, 0, len(f.Hops))
+	healthByRes := make(map[string][]ForwardTargetHealth, len(f.Hops))
 	for _, hop := range f.Hops {
 		item := hopHealth{Position: hop.Position, MemberIndex: hop.MemberIndex, ServerID: hop.ServerID, Strategy: hop.Strategy}
 		health, err := reporter.TargetHealth(r.Context(), hop.ServerID, hop.ResourceID)
@@ -2558,10 +2573,15 @@ func (h *ForwardingHandler) handleForwardMemberHealth(w http.ResponseWriter, r *
 			item.Error = err.Error()
 		} else {
 			item.TargetHealth = health
+			healthByRes[hop.ResourceID] = health
 		}
 		out = append(out, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "hops": out})
+	resp := map[string]any{"success": true, "hops": out}
+	if snap := h.evaluateForwardGlobalRoute(r.Context(), f, healthByRes, false); snap != nil && snap.Enabled {
+		resp["global_route"] = snap
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type forwardSourcePortStatusReporter interface {
@@ -3277,12 +3297,16 @@ func (h *ForwardingHandler) StartReconciler(parent context.Context) {
 		h.reconcileForwards(ctx)
 		ticker := time.NewTicker(forwardingReconcileInterval)
 		defer ticker.Stop()
+		globalTicker := time.NewTicker(forwardingGlobalRouteInterval)
+		defer globalTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				h.reconcileForwards(ctx)
+			case <-globalTicker.C:
+				h.optimizeGlobalRoutes(ctx)
 			}
 		}
 	}()

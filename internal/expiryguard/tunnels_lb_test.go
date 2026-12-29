@@ -252,3 +252,83 @@ func TestRoutingBlocksLoopbackForTag(t *testing.T) {
 		t.Fatalf("expected direct rule before geoip:private to allow loopback, got blocked=%v reason=%q", blocked, reason)
 	}
 }
+
+func TestCompositeEdgeCostAndIndexPrefersStablePathOverLossyFastPath(t *testing.T) {
+	// Clean 155ms path (0% loss, 4ms jitter) vs lossy 105ms path (5% loss, 20ms jitter).
+	cleanCost := ComputeEdgeCost(155, 4, 0)
+	lossyCost := ComputeEdgeCost(105, 20, 5)
+	if !(cleanCost < lossyCost) {
+		t.Fatalf("expected clean path cost (%.2f) < lossy path cost (%.2f)", cleanCost, lossyCost)
+	}
+	cleanIdx := ComputeCompositeIndex(155, 4, 0)
+	lossyIdx := ComputeCompositeIndex(105, 20, 5)
+	if !(cleanIdx > lossyIdx) {
+		t.Fatalf("expected clean composite index (%d) > lossy composite index (%d)", cleanIdx, lossyIdx)
+	}
+	ultraCleanIdx := ComputeCompositeIndex(15, 1, 0)
+	if ultraCleanIdx < 90 || ultraCleanIdx > 100 {
+		t.Fatalf("expected ultra-clean 15ms/0%% path index in [90,100], got %d", ultraCleanIdx)
+	}
+}
+
+func TestECMPFastBandSynergyDrivesLowestLatencySelection(t *testing.T) {
+	now := time.Unix(3000, 0)
+	var a, b targetHealthState
+	// Member A: raw RTT 28ms, ECMP fast-band 12ms.
+	a.observeWithRTT(true, 28, now)
+	a.applyECMPMetrics(12, 0.5)
+	// Member B: flat 20ms, no ECMP band.
+	b.observeWithRTT(true, 20, now)
+	b.applyECMPMetrics(0, 0.5)
+
+	// Even with current=1 (B, 20ms), A's effective ECMP cost (~12.75) beats B (20.75)
+	// by 8ms; with tolerance=5ms it switches to A (0).
+	states := []targetHealthState{a, b}
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 1, 5, now); len(got) != 1 || got[0] != 0 {
+		t.Fatalf("expected ECMP fast-band member 0 (12ms) to beat flat member 1 (20ms), got %v", got)
+	}
+	// If member A starts suffering probe loss (1 failure out of 4 => 25% loss), B wins immediately!
+	a.observeWithRTT(false, 0, now.Add(time.Second))
+	states = []targetHealthState{a, b}
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 0, 15, now.Add(time.Second)); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected lossy member 0 to lose to stable member 1, got %v", got)
+	}
+}
+
+func TestPreferTunnelTargetPushesHotSelection(t *testing.T) {
+	res := lbTestResource("r-prefer", "hop-pref")
+	res.Strategy = TunnelStrategyLowestLatency
+	agent := &recordingAgent{routing: map[string]interface{}{}}
+	guard, _, _ := newTestGuard(t, agent)
+	guard.tunnels[res.ResourceID] = res
+	guard.startTunnelHealthSeeded(res, []int{0})
+	defer guard.stopTunnelHealth(res.ResourceID)
+
+	// Push preference for target 1 (203.0.113.2:39600).
+	if err := guard.PreferTunnelTarget(context.Background(), TunnelPreferRequest{
+		ResourceID: res.ResourceID,
+		TargetHost: res.Targets[1].Host,
+		TargetPort: res.Targets[1].Port,
+		TTLSeconds: 60,
+	}); err != nil {
+		t.Fatalf("PreferTunnelTarget: %v", err)
+	}
+	healthMu.Lock()
+	rt := healthRuntimes[res.ResourceID]
+	healthMu.Unlock()
+	rt.mu.Lock()
+	gotCurrent, gotPrefer := rt.current, rt.preferIdx
+	rt.mu.Unlock()
+	if gotCurrent != 1 || gotPrefer != 1 {
+		t.Fatalf("expected current=1 preferIdx=1, got current=%d prefer=%d", gotCurrent, gotPrefer)
+	}
+	foundHot := false
+	for _, post := range agent.posts {
+		if post["action"] == "set_hot" {
+			foundHot = true
+		}
+	}
+	if !foundHot {
+		t.Fatalf("expected set_hot push on PreferTunnelTarget, posts=%+v", agent.posts)
+	}
+}
