@@ -115,6 +115,7 @@ type TunnelStatus struct {
 	Traffic           *TunnelTraffic        `json:"traffic,omitempty"`
 	TargetHealth      []TunnelTargetHealth  `json:"target_health,omitempty"`
 	SourcePortECMP    *SourcePortECMPStatus `json:"source_port_ecmp,omitempty"`
+	RelayHealth       *TunnelRelayHealth    `json:"relay_health,omitempty"`
 }
 
 type tunnelAPIError struct {
@@ -990,7 +991,15 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 		g.notify()
 		return resource, false, tunnelErr(http.StatusBadGateway, "agent_apply_failed", "Agent did not atomically apply the tunnel inbound")
 	}
+	rollbackInbound := func() {
+		if !exists {
+			_ = g.removeTunnelInbound(ctx, resource)
+		} else if current.State == TunnelStateActive {
+			_ = g.applyTunnelInbound(ctx, current)
+		}
+	}
 	if err := g.applyTunnelLB(ctx, resource); err != nil {
+		rollbackInbound()
 		rollbackRelay()
 		resource.LastError = boundedTunnelError(err)
 		next := now
@@ -1004,7 +1013,16 @@ func (g *Guard) ApplyTunnel(ctx context.Context, request TunnelApplyRequest) (Tu
 		resource.LocalRelayPort = 0
 		resource.LocalRelayPorts = nil
 	}
-	_ = g.syncSingleTargetRelayRouting(ctx, resource)
+	if err := g.syncSingleTargetRelayRouting(ctx, resource); err != nil && !resource.multiTarget() && resource.needsLocalRelay() {
+		rollbackInbound()
+		rollbackRelay()
+		resource.LastError = boundedTunnelError(err)
+		next := now
+		resource.NextAttemptAt = &next
+		_ = g.storeTunnel(resource)
+		g.notify()
+		return resource, false, tunnelErr(http.StatusBadGateway, "agent_routing_failed", "Agent did not allow loopback ECMP relay routing")
+	}
 	resource.State = TunnelStateActive
 	resource.CleanupTerminal = ""
 	resource.LastError = ""
@@ -1164,6 +1182,14 @@ func (g *Guard) TunnelStatus(ctx context.Context, request TunnelIdentityRequest)
 	}
 	if resource.needsLocalRelay() {
 		status.SourcePortECMP = g.sourcePortStatus(resource.ResourceID)
+		rh := g.relayRuntimeHealth(resource.ResourceID)
+		if rh == nil {
+			rh = &TunnelRelayHealth{LoopbackRoutable: true}
+		}
+		routable, warn := g.checkSingleTargetLoopbackRoutable(ctx, resource)
+		rh.LoopbackRoutable = routable
+		rh.RoutingWarning = warn
+		status.RelayHealth = rh
 	}
 	return status, nil
 }
@@ -1261,10 +1287,12 @@ func (g *Guard) tunnelCapabilities(ctx context.Context) map[string]interface{} {
 		"guard_arch":          runtime.GOARCH,
 		"self_upgrade_v1":     true,
 		"min_listen_port":     1,
-		"managed_tunnel_v1":                true,
-		"tunnel_lb_v1":                     true,
-		"source_port_ecmp_v1":              true,
-		"source_port_ecmp_sensitivity_v1":  true,
+		"managed_tunnel_v1":               true,
+		"tunnel_lb_v1":                    true,
+		"tunnel_lb_latency_v1":            true,
+		"relay_health_v1":                 true,
+		"source_port_ecmp_v1":             true,
+		"source_port_ecmp_sensitivity_v1": true,
 		"source_port_ecmp_modes": []string{
 			SourcePortECMPModeOff,
 			SourcePortECMPModeObserve,

@@ -363,6 +363,11 @@ func releaseGlobalSourcePort(port int) {
 	globalSourcePortRegistry.mu.Unlock()
 }
 
+// sourcePortProbeSem bounds total concurrent TCP handshake probes across all
+// pools in the expiry-guard process (Zero Core style 8-probe cap) so many
+// forwards on one server never trigger a SYN burst.
+var sourcePortProbeSem = make(chan struct{}, 8)
+
 // SourcePortProbeFunc dials dstAddr using the requested local TCP source port
 // (0 means ordinary OS ephemeral port for random control probes) and returns
 // handshake RTT.
@@ -773,6 +778,12 @@ func (p *sourcePortPool) runRound(isWarmup bool) {
 	cooldown := time.Duration(cfg.CooldownSec) * time.Second
 
 	doProbe := func(srcPort int) (float64, error) {
+		select {
+		case sourcePortProbeSem <- struct{}{}:
+			defer func() { <-sourcePortProbeSem }()
+		case <-p.ctx.Done():
+			return 0, p.ctx.Err()
+		}
 		if srcPort > 0 && !claimGlobalSourcePort(srcPort) {
 			return 0, errors.New("port busy in process")
 		}

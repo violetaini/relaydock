@@ -62,6 +62,7 @@ type Guard struct {
 	entries             map[string]Schedule
 	tunnels             map[string]TunnelResource
 	relays              map[string]*sourcePortRelaySet
+	sharedPools         *sharedSourcePortPoolRegistry
 	seenNonces          map[string]time.Time
 	wake                chan struct{}
 }
@@ -88,6 +89,7 @@ func New(statePath, secret, agentToken, agentURL string, client *http.Client) (*
 		entries:             make(map[string]Schedule),
 		tunnels:             make(map[string]TunnelResource),
 		relays:              make(map[string]*sourcePortRelaySet),
+		sharedPools:         newSharedSourcePortPoolRegistry(),
 		seenNonces:          make(map[string]time.Time),
 		wake:                make(chan struct{}, 1),
 	}

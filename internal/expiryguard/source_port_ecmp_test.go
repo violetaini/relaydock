@@ -139,6 +139,134 @@ func TestMergeRoutingRelayDirectBeforeGeoIPPrivate(t *testing.T) {
 	}
 }
 
+func TestSharedSourcePortPoolRegistryDeduplicatesAndRefCounts(t *testing.T) {
+	reg := newSharedSourcePortPoolRegistry()
+	cfg, err := normalizeSourcePortECMPConfig(&SourcePortECMPConfig{
+		Mode:          SourcePortECMPModeAuto,
+		WarmupSamples: 16,
+		CooldownSec:   1,
+	})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	probeFn := func(_ context.Context, _ string, _ int) (time.Duration, error) {
+		return 15 * time.Millisecond, nil
+	}
+	k1, p1 := reg.Acquire("t1", "198.51.100.10", 443, cfg, probeFn, 0)
+	k2, p2 := reg.Acquire("t2", "198.51.100.10", 443, cfg, probeFn, 0)
+	if k1 != k2 || p1 != p2 {
+		t.Fatalf("expected identical (host, port, cfg) to share the same pool instance")
+	}
+	k3, p3 := reg.Acquire("t3", "198.51.100.10", 8443, cfg, probeFn, 0)
+	if k3 == k1 || p3 == p1 {
+		t.Fatalf("expected different target port to get an independent pool for 5-tuple accuracy")
+	}
+	// Release one ref of shared pool -> still present in registry.
+	reg.Release(k1, p1)
+	reg.mu.Lock()
+	refAfterOne := reg.pools[k1]
+	reg.mu.Unlock()
+	if refAfterOne == nil || refAfterOne.refs != 1 {
+		t.Fatalf("expected shared pool to remain with refs=1, got %+v", refAfterOne)
+	}
+	reg.Release(k2, p2)
+	reg.Release(k3, p3)
+	reg.mu.Lock()
+	remaining := len(reg.pools)
+	reg.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected all pools released and stopped, remaining=%d", remaining)
+	}
+}
+
+func TestApplyTunnelRollsBackOnLoopbackRoutingFailure(t *testing.T) {
+	var mu sync.Mutex
+	inbounds := map[string]map[string]interface{}{}
+	removedTags := []string{}
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/child/inbounds":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				list := make([]map[string]interface{}, 0, len(inbounds))
+				for _, ib := range inbounds {
+					list = append(list, ib)
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "inbounds": list})
+				return
+			}
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if req["action"] == "add" {
+				ib := req["inbound"].(map[string]interface{})
+				ib["_runtime_status"] = "running"
+				ib["_source"] = "config"
+				inbounds[ib["tag"].(string)] = ib
+			} else if req["action"] == "remove" {
+				tag := req["tag"].(string)
+				delete(inbounds, tag)
+				removedTags = append(removedTags, tag)
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+		case "/api/child/routing":
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"success": true,
+					"routing": map[string]interface{}{
+						"rules": []interface{}{
+							map[string]interface{}{"type": "field", "ip": []interface{}{"geoip:private"}, "outboundTag": "blocked"},
+						},
+					},
+				})
+				return
+			}
+			// Simulate set_hot failure so transactional rollback MUST fire!
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"success":false,"error":"routing set_hot failed"}`))
+		case "/api/child/outbounds":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "outbounds": []interface{}{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer agent.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	guard, err := New(statePath, "secret-key-1234567890", "agent-token", agent.URL, agent.Client())
+	if err != nil {
+		t.Fatalf("New guard: %v", err)
+	}
+	defer guard.Close()
+	guard.SetSourcePortRateDelay(0)
+	guard.SetSourcePortProbe(func(_ context.Context, _ string, _ int) (time.Duration, error) {
+		return 15 * time.Millisecond, nil
+	})
+
+	now := time.Now().UTC()
+	_, _, err = guard.ApplyTunnel(context.Background(), TunnelApplyRequest{
+		ResourceID:     "rd_rollback_ecmp_01",
+		Generation:     1,
+		ListenPort:     24567,
+		TargetIP:       "198.51.100.55",
+		TargetPort:     443,
+		Network:        tunnelNetworkTCPUDP,
+		SourcePortECMP: &SourcePortECMPConfig{Mode: SourcePortECMPModeAuto},
+		HardNotAfter:   now.Add(time.Hour),
+		LeaseUntil:     now.Add(5 * time.Minute),
+	})
+	if err == nil {
+		t.Fatal("expected ApplyTunnel to fail closed when loopback routing set_hot fails")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(inbounds) != 0 || len(removedTags) != 1 {
+		t.Fatalf("expected transactional rollback to remove newly added inbound, inbounds=%d removed=%v", len(inbounds), removedTags)
+	}
+}
+
 func TestSourcePortPoolAutoBimodalCooldownAndAcquire(t *testing.T) {
 	var clockMu sync.Mutex
 	fakeNow := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)

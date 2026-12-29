@@ -22,15 +22,16 @@ const (
 )
 
 type forwardingGuardReadiness struct {
-	checkedAt     time.Time
-	tokenHash     [sha256.Size]byte
-	full           bool
-	lb             bool
+	checkedAt                 time.Time
+	tokenHash                 [sha256.Size]byte
+	full                      bool
+	lb                        bool
+	lbLatency                 bool
 	sourcePortECMP            bool
 	sourcePortECMPSensitivity bool
 	selfUpgrade               bool
-	minListenPort  int
-	guardVersion   string
+	minListenPort             int
+	guardVersion              string
 }
 
 // ForwardingGuardDeployer sends tunnel mutations only through the signed,
@@ -52,9 +53,10 @@ func NewForwardingGuardDeployer(managed *ManagedNodesHandler) *ForwardingGuardDe
 }
 
 type forwardingGuardCapabilities struct {
-	GuardVersion    string   `json:"guard_version"`
-	MinListenPort   int      `json:"min_listen_port"`
+	GuardVersion              string   `json:"guard_version"`
+	MinListenPort             int      `json:"min_listen_port"`
 	TunnelLBV1                bool     `json:"tunnel_lb_v1"`
+	TunnelLBLatencyV1         bool     `json:"tunnel_lb_latency_v1"`
 	SourcePortECMP            bool     `json:"source_port_ecmp_v1"`
 	SourcePortECMPSensitivity bool     `json:"source_port_ecmp_sensitivity_v1"`
 	SelfUpgradeV1             bool     `json:"self_upgrade_v1"`
@@ -118,15 +120,16 @@ func (d *ForwardingGuardDeployer) ensureReady(ctx context.Context, serverID int6
 	full := forwardingGuardHasRequiredCapabilities(capabilities)
 	d.mu.Lock()
 	d.ready[serverID] = forwardingGuardReadiness{
-		checkedAt:     now,
-		tokenHash:     tokenHash,
-		full:           full,
-		lb:             capabilities.TunnelLBV1,
+		checkedAt:                 now,
+		tokenHash:                 tokenHash,
+		full:                      full,
+		lb:                        capabilities.TunnelLBV1,
+		lbLatency:                 capabilities.TunnelLBLatencyV1,
 		sourcePortECMP:            capabilities.SourcePortECMP,
 		sourcePortECMPSensitivity: capabilities.SourcePortECMPSensitivity,
 		selfUpgrade:               capabilities.SelfUpgradeV1,
-		minListenPort:  capabilities.MinListenPort,
-		guardVersion:   strings.TrimSpace(capabilities.GuardVersion),
+		minListenPort:             capabilities.MinListenPort,
+		guardVersion:              strings.TrimSpace(capabilities.GuardVersion),
 	}
 	d.mu.Unlock()
 	if requireFullCapabilities && !full {
@@ -253,6 +256,9 @@ func (d *ForwardingGuardDeployer) ensureLBReady(ctx context.Context, spec Forwar
 	if !ready.lb {
 		return fmt.Errorf("%w: server %d guard lacks tunnel_lb_v1 for hop group", ErrForwardTunnelCapability, spec.ServerID)
 	}
+	if strings.EqualFold(strings.TrimSpace(spec.Strategy), expiryguard.TunnelStrategyLowestLatency) && !ready.lbLatency {
+		return fmt.Errorf("%w: server %d guard lacks tunnel_lb_latency_v1 for lowest_latency strategy", ErrForwardTunnelCapability, spec.ServerID)
+	}
 	return nil
 }
 
@@ -361,6 +367,7 @@ type SourcePortGuardDetail struct {
 	GuardCapable bool
 	SelfUpgrade  bool
 	Status       *expiryguard.SourcePortECMPStatus
+	RelayHealth  *expiryguard.TunnelRelayHealth
 }
 
 // SourcePortStatusDetail queries Guard capabilities and live source-port ECMP
@@ -388,11 +395,13 @@ func (d *ForwardingGuardDeployer) SourcePortStatusDetail(ctx context.Context, se
 		Success  bool `json:"success"`
 		Resource struct {
 			SourcePortECMP *expiryguard.SourcePortECMPStatus `json:"source_port_ecmp"`
+			RelayHealth    *expiryguard.TunnelRelayHealth    `json:"relay_health"`
 		} `json:"resource"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return detail, err
 	}
 	detail.Status = envelope.Resource.SourcePortECMP
+	detail.RelayHealth = envelope.Resource.RelayHealth
 	return detail, nil
 }

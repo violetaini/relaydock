@@ -14,16 +14,18 @@ import (
 )
 
 const (
-	TunnelStrategySingle     = "single"
-	TunnelStrategyFailover   = "failover"
-	TunnelStrategyRoundRobin = "round_robin"
+	TunnelStrategySingle        = "single"
+	TunnelStrategyFailover      = "failover"
+	TunnelStrategyRoundRobin    = "round_robin"
+	TunnelStrategyLowestLatency = "lowest_latency"
 
-	healthProbeInterval = 500 * time.Millisecond
-	healthProbeTimeout  = 800 * time.Millisecond
-	healthFailThreshold = 2
-	healthOKThreshold   = 2
-	healthFailbackCool  = 5 * time.Second
-	maxTunnelTargets    = 8
+	healthProbeInterval       = 500 * time.Millisecond
+	healthProbeTimeout        = 800 * time.Millisecond
+	healthFailThreshold       = 2
+	healthOKThreshold         = 2
+	healthFailbackCool        = 5 * time.Second
+	defaultLatencyToleranceMs = 15
+	maxTunnelTargets          = 8
 )
 
 type TunnelTarget struct {
@@ -34,11 +36,12 @@ type TunnelTarget struct {
 }
 
 type TunnelTargetHealth struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Priority int    `json:"priority"`
-	Healthy  bool   `json:"healthy"`
-	Selected bool   `json:"selected,omitempty"`
+	Host      string  `json:"host"`
+	Port      int     `json:"port"`
+	Priority  int     `json:"priority"`
+	Healthy   bool    `json:"healthy"`
+	Selected  bool    `json:"selected,omitempty"`
+	LatencyMs float64 `json:"latency_ms,omitempty"`
 }
 
 func normalizeTunnelTargets(request TunnelApplyRequest) ([]TunnelTarget, string, error) {
@@ -60,7 +63,7 @@ func normalizeTunnelTargets(request TunnelApplyRequest) ([]TunnelTarget, string,
 		}
 	}
 	switch strategy {
-	case TunnelStrategySingle, TunnelStrategyFailover, TunnelStrategyRoundRobin:
+	case TunnelStrategySingle, TunnelStrategyFailover, TunnelStrategyRoundRobin, TunnelStrategyLowestLatency:
 	default:
 		return nil, "", tunnelErr(http.StatusUnprocessableEntity, "invalid_strategy", "unsupported tunnel strategy")
 	}
@@ -143,9 +146,10 @@ func tunnelLBConfig(resource TunnelResource, selected []int) (outbounds []map[st
 		selector = append(selector, tunnelOutboundTag(resource, i))
 	}
 	strategyType := "roundRobin"
-	if resource.Strategy == TunnelStrategyFailover {
+	if resource.Strategy == TunnelStrategyFailover || resource.Strategy == TunnelStrategyLowestLatency {
 		// Selector is narrowed to the single chosen member by the health
-		// checker, so roundRobin over one tag is exact priority failover.
+		// checker, so roundRobin over one tag is exact priority failover or
+		// lowest-latency selection with tolerance hysteresis.
 		strategyType = "roundRobin"
 	}
 	balancer = map[string]interface{}{
@@ -196,10 +200,22 @@ type targetHealthState struct {
 	okStreak    int
 	recoveredAt time.Time // when it last became healthy again
 	everHealthy bool
+	rttMs       float64 // EWMA handshake RTT in ms
 }
 
 func (s *targetHealthState) observe(ok bool, now time.Time) (changed bool) {
+	return s.observeWithRTT(ok, 0, now)
+}
+
+func (s *targetHealthState) observeWithRTT(ok bool, rttMs float64, now time.Time) (changed bool) {
 	if ok {
+		if rttMs > 0 {
+			if s.rttMs <= 0 {
+				s.rttMs = round2(rttMs)
+			} else {
+				s.rttMs = round2(s.rttMs*0.6 + rttMs*0.4)
+			}
+		}
 		s.okStreak++
 		s.failStreak = 0
 		if !s.healthy && s.okStreak >= healthOKThreshold {
@@ -230,12 +246,18 @@ func (s *targetHealthState) observe(ok bool, now time.Time) (changed bool) {
 	return false
 }
 
-// selectTargets returns indices the balancer selector should contain.
-// failover: highest-priority healthy (respecting failback cooldown: a just
-// recovered higher-priority member does not preempt until cooldown passes,
-// unless current selection is unhealthy). All unhealthy -> primary (fallback).
-// round_robin: all healthy, or all when none healthy.
+// selectTargets returns indices the balancer selector should contain using the
+// default latency hysteresis tolerance (15 ms) for lowest_latency strategy.
 func selectTargets(strategy string, states []targetHealthState, current int, now time.Time) []int {
+	return selectTargetsWithTolerance(strategy, states, current, defaultLatencyToleranceMs, now)
+}
+
+// selectTargetsWithTolerance returns indices the balancer selector should contain.
+// failover: highest-priority healthy (respecting failback cooldown).
+// round_robin: all healthy, or all when none healthy.
+// lowest_latency: healthy member with lowest RTT; if current is healthy, switches
+// ONLY when current.rttMs > best.rttMs + toleranceMs (Zero Core URLTest hysteresis).
+func selectTargetsWithTolerance(strategy string, states []targetHealthState, current int, toleranceMs int, now time.Time) []int {
 	healthy := []int{}
 	for i, s := range states {
 		if s.healthy {
@@ -252,10 +274,31 @@ func selectTargets(strategy string, states []targetHealthState, current int, now
 		}
 		return healthy
 	}
-	// failover
 	if len(healthy) == 0 {
 		return []int{0}
 	}
+	if strategy == TunnelStrategyLowestLatency {
+		best := healthy[0]
+		for _, idx := range healthy[1:] {
+			candRTT := states[idx].rttMs
+			bestRTT := states[best].rttMs
+			if candRTT > 0 && (bestRTT <= 0 || candRTT < bestRTT) {
+				best = idx
+			}
+		}
+		if current >= 0 && current < len(states) && states[current].healthy {
+			curRTT := states[current].rttMs
+			bestRTT := states[best].rttMs
+			if toleranceMs < 0 {
+				toleranceMs = 0
+			}
+			if bestRTT <= 0 || (curRTT > 0 && curRTT <= bestRTT+float64(toleranceMs)) {
+				return []int{current}
+			}
+		}
+		return []int{best}
+	}
+	// failover
 	best := healthy[0]
 	if current >= 0 && current < len(states) && states[current].healthy && best < current {
 		if now.Sub(states[best].recoveredAt) < healthFailbackCool && !states[best].recoveredAt.IsZero() {
@@ -308,14 +351,24 @@ func normalizeSelection(resource TunnelResource, selected []int) []int {
 	return all
 }
 
-func dialTarget(ctx context.Context, t TunnelTarget) bool {
+func probeTargetRTT(ctx context.Context, t TunnelTarget) (float64, bool) {
 	d := net.Dialer{Timeout: healthProbeTimeout}
+	start := time.Now()
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
 	if err != nil {
-		return false
+		return 0, false
 	}
-	conn.Close()
-	return true
+	rttMs := float64(time.Since(start).Microseconds()) / 1000.0
+	if rttMs < 0.01 {
+		rttMs = 0.01
+	}
+	_ = conn.Close()
+	return round2(rttMs), true
+}
+
+func dialTarget(ctx context.Context, t TunnelTarget) bool {
+	_, ok := probeTargetRTT(ctx, t)
+	return ok
 }
 
 func (g *Guard) startTunnelHealth(resource TunnelResource) {
@@ -347,7 +400,8 @@ func (g *Guard) startTunnelHealthSeeded(resource TunnelResource, seed []int) {
 			case now := <-ticker.C:
 				rt.mu.Lock()
 				for i, t := range resource.Targets {
-					rt.states[i].observe(dialTarget(ctx, t), now)
+					rttMs, ok := probeTargetRTT(ctx, t)
+					rt.states[i].observeWithRTT(ok, rttMs, now)
 				}
 				selected := selectTargets(resource.Strategy, rt.states, rt.current, now)
 				if len(selected) == 1 {
@@ -392,6 +446,7 @@ func tunnelTargetHealth(resource TunnelResource) []TunnelTargetHealth {
 			rt.mu.Lock()
 			if i < len(rt.states) {
 				h.Healthy = rt.states[i].healthy
+				h.LatencyMs = rt.states[i].rttMs
 			}
 			h.Selected = rt.current == i
 			rt.mu.Unlock()
@@ -667,6 +722,69 @@ func routingHasPrivateBlock(routing map[string]interface{}) bool {
 	return false
 }
 
+// routingBlocksLoopbackForTag evaluates Xray routing rules in order to report
+// whether a dokodemo-door inbound targeting 127.0.0.1:<local_relay_port> will
+// hit a blackhole/blocked rule (e.g. geoip:private -> blocked) before any
+// matching direct allow rule.
+func routingBlocksLoopbackForTag(routing map[string]interface{}, tag string) (bool, string) {
+	if routing == nil || strings.TrimSpace(tag) == "" {
+		return false, ""
+	}
+	rules, _ := routing["rules"].([]interface{})
+	for _, raw := range rules {
+		rm, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		inboundMatched := true
+		if rawInbounds, exists := rm["inboundTag"]; exists {
+			inboundMatched = false
+			if list, ok := rawInbounds.([]interface{}); ok {
+				for _, item := range list {
+					if s, _ := item.(string); s == tag {
+						inboundMatched = true
+						break
+					}
+				}
+			}
+		}
+		if !inboundMatched {
+			continue
+		}
+		ipMatched := true
+		if rawIPs, exists := rm["ip"]; exists {
+			ipMatched = false
+			if list, ok := rawIPs.([]interface{}); ok {
+				for _, item := range list {
+					s := strings.ToLower(strings.TrimSpace(fmt.Sprint(item)))
+					if s == "127.0.0.1" || s == "127.0.0.1/32" || strings.HasPrefix(s, "127.") || strings.Contains(s, "geoip:private") {
+						ipMatched = true
+						break
+					}
+				}
+			}
+		}
+		if !ipMatched {
+			continue
+		}
+		// Rule matches both tag and 127.0.0.1 (skip domain/protocol-only rules).
+		if _, hasDomain := rm["domain"]; hasDomain {
+			continue
+		}
+		if _, hasProto := rm["protocol"]; hasProto {
+			continue
+		}
+		outbound := strings.ToLower(strings.TrimSpace(fmt.Sprint(rm["outboundTag"])))
+		if outbound == "blocked" || outbound == "block" || outbound == "blackhole" {
+			return true, "入口 Xray 路由拦截了回环中继（geoip:private -> blocked），请升级或重载守卫"
+		}
+		if outbound != "" {
+			return false, ""
+		}
+	}
+	return false, ""
+}
+
 // mergeRoutingRelayDirect ensures a single-target ECMP loopback dokodemo-door
 // inbound (targeting 127.0.0.1:<local_relay_port>) is routed to the direct
 // freedom outbound BEFORE any geoip:private -> blocked rule can reset it.
@@ -772,6 +890,11 @@ func (g *Guard) syncSingleTargetRelayRouting(ctx context.Context, resource Tunne
 	defer lbMu.Unlock()
 	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
 	if err != nil {
+		// Older Agents / minimal test stubs without /api/child/routing do not
+		// expose a routing table to check; skip gracefully only on 404.
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return nil
+		}
 		return err
 	}
 	routing, _ := current["routing"].(map[string]interface{})
@@ -794,6 +917,19 @@ func (g *Guard) syncSingleTargetRelayRouting(ctx context.Context, resource Tunne
 		"routing": routing,
 	})
 	return err
+}
+
+func (g *Guard) checkSingleTargetLoopbackRoutable(ctx context.Context, resource TunnelResource) (bool, string) {
+	if resource.multiTarget() || !resource.needsLocalRelay() || resource.LocalRelayPort <= 0 {
+		return true, ""
+	}
+	current, err := g.agentJSON(ctx, http.MethodGet, "/api/child/routing", nil)
+	if err != nil {
+		return true, ""
+	}
+	routing, _ := current["routing"].(map[string]interface{})
+	blocked, reason := routingBlocksLoopbackForTag(routing, resource.Tag)
+	return !blocked, reason
 }
 
 func (g *Guard) removeSingleTargetRelayRouting(ctx context.Context, resource TunnelResource) {

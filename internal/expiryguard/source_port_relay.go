@@ -10,8 +10,93 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// TunnelRelayHealth reports live local-relay forwarding telemetry and whether
+// Xray's current routing table allows 127.0.0.1 loopback delivery for this tag.
+type TunnelRelayHealth struct {
+	LoopbackRoutable  bool       `json:"loopback_routable"`
+	RoutingWarning    string     `json:"routing_warning,omitempty"`
+	ActiveConnections int        `json:"active_connections"`
+	TotalConnections  int64      `json:"total_connections"`
+	UpstreamErrors    int64      `json:"upstream_errors"`
+	LastTrafficAt     *time.Time `json:"last_traffic_at,omitempty"`
+}
+
+// sharedSourcePortPoolRegistry deduplicates ECMP probe pools across multiple
+// relays targeting the exact same (host, port, normalized config) 5-tuple
+// endpoint so probes aren't duplicated and new forwards reuse warmed pools.
+type sharedSourcePortPoolRegistry struct {
+	mu    sync.Mutex
+	pools map[string]*sharedPoolRef
+}
+
+type sharedPoolRef struct {
+	pool *sourcePortPool
+	refs int
+}
+
+func newSharedSourcePortPoolRegistry() *sharedSourcePortPoolRegistry {
+	return &sharedSourcePortPoolRegistry{pools: make(map[string]*sharedPoolRef)}
+}
+
+func sharedPoolKey(host string, port int, cfg *SourcePortECMPConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d|%s|%s|%d-%d|%d|%d|%d|%d",
+		strings.ToLower(strings.TrimSpace(host)), port,
+		cfg.Mode, effectiveSourcePortSensitivity(cfg.Sensitivity),
+		cfg.PortMin, cfg.PortMax, cfg.PoolGoal, cfg.CooldownSec, cfg.WarmupSamples, cfg.ProbeTimeout,
+	)
+}
+
+func (reg *sharedSourcePortPoolRegistry) Acquire(
+	targetID, host string,
+	port int,
+	cfg *SourcePortECMPConfig,
+	probeFn SourcePortProbeFunc,
+	rateDelay time.Duration,
+) (string, *sourcePortPool) {
+	if reg == nil {
+		return "", newSourcePortPool(targetID, host, port, cfg, probeFn, nil, rateDelay)
+	}
+	key := sharedPoolKey(host, port, cfg)
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if existing, ok := reg.pools[key]; ok {
+		existing.refs++
+		return key, existing.pool
+	}
+	pool := newSourcePortPool(targetID, host, port, cfg, probeFn, nil, rateDelay)
+	reg.pools[key] = &sharedPoolRef{pool: pool, refs: 1}
+	return key, pool
+}
+
+func (reg *sharedSourcePortPoolRegistry) Release(key string, pool *sourcePortPool) {
+	if pool == nil {
+		return
+	}
+	if reg == nil || key == "" {
+		pool.Stop()
+		return
+	}
+	var toStop *sourcePortPool
+	reg.mu.Lock()
+	if entry, ok := reg.pools[key]; ok && entry.pool == pool {
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(reg.pools, key)
+			toStop = entry.pool
+		}
+	}
+	reg.mu.Unlock()
+	if toStop != nil {
+		toStop.Stop()
+	}
+}
 
 const (
 	sourcePortTCPDialTimeout = 8 * time.Second
@@ -43,12 +128,18 @@ type sourcePortRelay struct {
 	targetHost string
 	targetPort int
 	cfg        *SourcePortECMPConfig
+	poolReg    *sharedSourcePortPoolRegistry
+	poolKey    string
 	pool       *sourcePortPool
 	probeFn    SourcePortProbeFunc
 	rateDelay  time.Duration
 
-	connMu      sync.Mutex
-	activeConns map[net.Conn]struct{}
+	connMu          sync.Mutex
+	activeConns     map[net.Conn]struct{}
+	activeSessions  atomic.Int64
+	totalConns      atomic.Int64
+	upstreamErrors  atomic.Int64
+	lastTrafficNano atomic.Int64
 
 	udpMu       sync.Mutex
 	udpSessions map[string]*sourcePortUDPSession
@@ -93,6 +184,7 @@ func newSourcePortRelay(
 	preferredPort int,
 	probeFn SourcePortProbeFunc,
 	rateDelay time.Duration,
+	poolReg *sharedSourcePortPoolRegistry,
 ) (*sourcePortRelay, error) {
 	normalized, err := normalizeSourcePortECMPConfig(cfg)
 	if err != nil || normalized == nil {
@@ -119,12 +211,13 @@ func newSourcePortRelay(
 		targetHost:  host,
 		targetPort:  port,
 		cfg:         cloneSourcePortECMPConfig(normalized),
+		poolReg:     poolReg,
 		probeFn:     probeFn,
 		rateDelay:   rateDelay,
 		activeConns: make(map[net.Conn]struct{}),
 		udpSessions: make(map[string]*sourcePortUDPSession),
 	}
-	r.pool = newSourcePortPool(targetID, host, port, r.cfg, probeFn, nil, rateDelay)
+	r.poolKey, r.pool = poolReg.Acquire(targetID, host, port, r.cfg, probeFn, rateDelay)
 	r.wg.Add(3)
 	go r.acceptTCPLoop()
 	go r.readUDPLoop()
@@ -145,22 +238,27 @@ func (r *sourcePortRelay) UpdateConfig(targetID, host string, port int, cfg *Sou
 	if strings.TrimSpace(targetID) == "" {
 		targetID = "primary"
 	}
-	var toStop *sourcePortPool
+	var oldPool *sourcePortPool
+	var oldKey string
+	var reg *sharedSourcePortPoolRegistry
 	r.mu.Lock()
-	targetChanged := r.targetID != targetID || r.targetHost != host || r.targetPort != port
+	nextKey := sharedPoolKey(host, port, normalized)
+	poolChanged := r.pool == nil || r.targetHost != host || r.targetPort != port || (r.poolReg != nil && nextKey != r.poolKey)
 	r.targetID = targetID
 	r.targetHost = host
 	r.targetPort = port
 	r.cfg = cloneSourcePortECMPConfig(normalized)
-	if targetChanged || r.pool == nil {
-		toStop = r.pool
-		r.pool = newSourcePortPool(targetID, host, port, r.cfg, r.probeFn, nil, r.rateDelay)
+	if poolChanged {
+		oldPool = r.pool
+		oldKey = r.poolKey
+		reg = r.poolReg
+		r.poolKey, r.pool = r.poolReg.Acquire(targetID, host, port, r.cfg, r.probeFn, r.rateDelay)
 	} else {
 		r.pool.UpdateConfig(r.cfg)
 	}
 	r.mu.Unlock()
-	if toStop != nil {
-		toStop.Stop()
+	if oldPool != nil {
+		reg.Release(oldKey, oldPool)
 	}
 	return nil
 }
@@ -168,11 +266,28 @@ func (r *sourcePortRelay) UpdateConfig(targetID, host string, port int, cfg *Sou
 func (r *sourcePortRelay) TargetStatus() (SourcePortTargetStatus, bool) {
 	r.mu.RLock()
 	pool := r.pool
+	tid := r.targetID
 	r.mu.RUnlock()
 	if pool == nil {
 		return SourcePortTargetStatus{}, false
 	}
-	return pool.Status(), true
+	st := pool.Status()
+	st.TargetID = tid
+	return st, true
+}
+
+func (r *sourcePortRelay) RuntimeHealth() TunnelRelayHealth {
+	out := TunnelRelayHealth{
+		LoopbackRoutable:  true,
+		ActiveConnections: int(r.activeSessions.Load()),
+		TotalConnections:  r.totalConns.Load(),
+		UpstreamErrors:    r.upstreamErrors.Load(),
+	}
+	if ts := r.lastTrafficNano.Load(); ts > 0 {
+		t := time.Unix(0, ts).UTC()
+		out.LastTrafficAt = &t
+	}
+	return out
 }
 
 func (r *sourcePortRelay) TriggerRetest() {
@@ -192,10 +307,13 @@ func (r *sourcePortRelay) Stop() {
 
 		r.mu.Lock()
 		pool := r.pool
+		key := r.poolKey
+		reg := r.poolReg
 		r.pool = nil
+		r.poolKey = ""
 		r.mu.Unlock()
 		if pool != nil {
-			pool.Stop()
+			reg.Release(key, pool)
 		}
 
 		r.connMu.Lock()
@@ -243,7 +361,11 @@ func (r *sourcePortRelay) acceptTCPLoop() {
 
 func (r *sourcePortRelay) handleTCP(client net.Conn) {
 	defer r.wg.Done()
+	r.totalConns.Add(1)
+	r.activeSessions.Add(1)
+	r.lastTrafficNano.Store(time.Now().UnixNano())
 	defer func() {
+		r.activeSessions.Add(-1)
 		r.trackConn(client, false)
 		_ = client.Close()
 	}()
@@ -281,6 +403,7 @@ func (r *sourcePortRelay) handleTCP(client net.Conn) {
 		conn, err = ordinaryDialer.DialContext(r.ctx, "tcp", addr)
 	}
 	if err != nil {
+		r.upstreamErrors.Add(1)
 		return
 	}
 	r.trackConn(conn, true)
@@ -324,6 +447,7 @@ func (r *sourcePortRelay) readUDPLoop() {
 		if sess == nil {
 			continue
 		}
+		r.lastTrafficNano.Store(time.Now().UnixNano())
 		_, _ = sess.upstream.Write(buf[:n])
 	}
 }
@@ -424,6 +548,7 @@ type sourcePortRelaySet struct {
 	mu        sync.RWMutex
 	cfg       *SourcePortECMPConfig
 	relays    []*sourcePortRelay
+	poolReg   *sharedSourcePortPoolRegistry
 	probeFn   SourcePortProbeFunc
 	rateDelay time.Duration
 }
@@ -441,6 +566,7 @@ func newSourcePortRelaySet(
 	preferredPorts []int,
 	probeFn SourcePortProbeFunc,
 	rateDelay time.Duration,
+	poolReg *sharedSourcePortPoolRegistry,
 ) (*sourcePortRelaySet, error) {
 	normalized, err := normalizeSourcePortECMPConfig(cfg)
 	if err != nil || normalized == nil {
@@ -458,7 +584,7 @@ func newSourcePortRelaySet(
 		if i < len(preferredPorts) {
 			pref = preferredPorts[i]
 		}
-		r, err := newSourcePortRelay(relayTargetID(i, len(targets)), t.Host, t.Port, normalized, pref, probeFn, rateDelay)
+		r, err := newSourcePortRelay(relayTargetID(i, len(targets)), t.Host, t.Port, normalized, pref, probeFn, rateDelay, poolReg)
 		if err != nil {
 			for _, created := range relays {
 				created.Stop()
@@ -470,6 +596,7 @@ func newSourcePortRelaySet(
 	return &sourcePortRelaySet{
 		cfg:       cloneSourcePortECMPConfig(normalized),
 		relays:    relays,
+		poolReg:   poolReg,
 		probeFn:   probeFn,
 		rateDelay: rateDelay,
 	}, nil
@@ -501,6 +628,7 @@ func (s *sourcePortRelaySet) UpdateConfig(targets []TunnelTarget, cfg *SourcePor
 	existing := s.relays
 	probeFn := s.probeFn
 	rateDelay := s.rateDelay
+	poolReg := s.poolReg
 	s.mu.Unlock()
 
 	next := make([]*sourcePortRelay, len(targets))
@@ -520,7 +648,7 @@ func (s *sourcePortRelaySet) UpdateConfig(targets []TunnelTarget, cfg *SourcePor
 			if i < len(preferredPorts) {
 				pref = preferredPorts[i]
 			}
-			r, err := newSourcePortRelay(tid, t.Host, t.Port, normalized, pref, probeFn, rateDelay)
+			r, err := newSourcePortRelay(tid, t.Host, t.Port, normalized, pref, probeFn, rateDelay, poolReg)
 			if err != nil {
 				for _, c := range created {
 					c.Stop()
@@ -570,6 +698,24 @@ func (s *sourcePortRelaySet) SourcePortStatus() *SourcePortECMPStatus {
 	}
 }
 
+func (s *sourcePortRelaySet) RuntimeHealth() TunnelRelayHealth {
+	s.mu.RLock()
+	relays := append([]*sourcePortRelay(nil), s.relays...)
+	s.mu.RUnlock()
+	out := TunnelRelayHealth{LoopbackRoutable: true}
+	for _, r := range relays {
+		h := r.RuntimeHealth()
+		out.ActiveConnections += h.ActiveConnections
+		out.TotalConnections += h.TotalConnections
+		out.UpstreamErrors += h.UpstreamErrors
+		if h.LastTrafficAt != nil && (out.LastTrafficAt == nil || h.LastTrafficAt.After(*out.LastTrafficAt)) {
+			ts := *h.LastTrafficAt
+			out.LastTrafficAt = &ts
+		}
+	}
+	return out
+}
+
 func (s *sourcePortRelaySet) TriggerRetest() {
 	s.mu.RLock()
 	relays := append([]*sourcePortRelay(nil), s.relays...)
@@ -617,6 +763,7 @@ func (g *Guard) ensureSourcePortRelay(resource TunnelResource, preferredPorts []
 	existing := g.relays[resource.ResourceID]
 	probeFn := g.sourcePortProbeFn
 	rateDelay := g.sourcePortRateDelay
+	poolReg := g.sharedPools
 	g.mu.Unlock()
 
 	if existing != nil {
@@ -625,7 +772,7 @@ func (g *Guard) ensureSourcePortRelay(resource TunnelResource, preferredPorts []
 		}
 		return existing.LocalPorts(), false, nil
 	}
-	set, err := newSourcePortRelaySet(targets, resource.SourcePortECMP, preferredPorts, probeFn, rateDelay)
+	set, err := newSourcePortRelaySet(targets, resource.SourcePortECMP, preferredPorts, probeFn, rateDelay, poolReg)
 	if err != nil {
 		return nil, false, err
 	}
@@ -661,6 +808,17 @@ func (g *Guard) sourcePortStatus(resourceID string) *SourcePortECMPStatus {
 		return nil
 	}
 	return set.SourcePortStatus()
+}
+
+func (g *Guard) relayRuntimeHealth(resourceID string) *TunnelRelayHealth {
+	g.mu.Lock()
+	set := g.relays[resourceID]
+	g.mu.Unlock()
+	if set == nil {
+		return nil
+	}
+	h := set.RuntimeHealth()
+	return &h
 }
 
 func (g *Guard) TriggerSourcePortRetest(resourceID string) error {

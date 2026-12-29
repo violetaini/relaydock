@@ -100,9 +100,10 @@ type TunnelTemplate struct {
 }
 
 const (
-	TunnelStrategySingle     = "single"
-	TunnelStrategyFailover   = "failover"
-	TunnelStrategyRoundRobin = "round_robin"
+	TunnelStrategySingle        = "single"
+	TunnelStrategyFailover      = "failover"
+	TunnelStrategyRoundRobin    = "round_robin"
+	TunnelStrategyLowestLatency = "lowest_latency"
 
 	TunnelECMPSensitivityStandard = "standard"
 	TunnelECMPSensitivityHigh     = "high"
@@ -1061,7 +1062,7 @@ func normalizeTemplate(t *TunnelTemplate) error {
 			if len(members) != 1 {
 				return ErrForwardingInvalid
 			}
-		case TunnelStrategyFailover, TunnelStrategyRoundRobin:
+		case TunnelStrategyFailover, TunnelStrategyRoundRobin, TunnelStrategyLowestLatency:
 		default:
 			return ErrForwardingInvalid
 		}

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 )
@@ -52,5 +54,41 @@ func TestEnsureLBReadyRejectsOldGuard(t *testing.T) {
 	single := ForwardTunnelSpec{ServerID: 7, Strategy: "single", Targets: spec.Targets[:1]}
 	if err := deployer.ensureLBReady(context.Background(), single); err != nil {
 		t.Fatalf("single-target spec rejected: %v", err)
+	}
+}
+
+func TestEnsureLBReadyRejectsLowestLatencyWithoutCapability(t *testing.T) {
+	fixture := newForwardingHandlerFixture(t)
+	srv, err := fixture.repo.GetRemoteServer(context.Background(), fixture.forward.Hops[0].ServerID)
+	if err != nil || srv == nil {
+		t.Fatalf("GetRemoteServer: %v", err)
+	}
+	tokenHash := sha256.Sum256([]byte(srv.Token))
+	managed := &ManagedNodesHandler{repo: fixture.repo}
+
+	deployerOld := &ForwardingGuardDeployer{
+		managed: managed,
+		ready: map[int64]forwardingGuardReadiness{
+			srv.ID: {checkedAt: time.Now().UTC(), tokenHash: tokenHash, full: true, lb: true, lbLatency: false},
+		},
+		now: time.Now,
+	}
+	spec := ForwardTunnelSpec{ServerID: srv.ID, Strategy: "lowest_latency", Targets: []ForwardTunnelTarget{
+		{Host: "203.0.113.2", Port: 39600}, {Host: "203.0.113.3", Port: 39600},
+	}}
+	err = deployerOld.ensureLBReady(context.Background(), spec)
+	if !errors.Is(err, ErrForwardTunnelCapability) {
+		t.Fatalf("expected ErrForwardTunnelCapability without tunnel_lb_latency_v1, got %v", err)
+	}
+
+	deployerReady := &ForwardingGuardDeployer{
+		managed: managed,
+		ready: map[int64]forwardingGuardReadiness{
+			srv.ID: {checkedAt: time.Now().UTC(), tokenHash: tokenHash, full: true, lb: true, lbLatency: true},
+		},
+		now: time.Now,
+	}
+	if err := deployerReady.ensureLBReady(context.Background(), spec); err != nil {
+		t.Fatalf("lowest_latency spec rejected despite tunnel_lb_latency_v1: %v", err)
 	}
 }

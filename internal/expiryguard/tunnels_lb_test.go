@@ -201,3 +201,54 @@ func TestRestoreSeedsFromLiveSelector(t *testing.T) {
 		t.Fatal("sameSelection broken")
 	}
 }
+
+func TestSelectTargetsLowestLatencyHysteresis(t *testing.T) {
+	now := time.Unix(2000, 0)
+	states := []targetHealthState{
+		{healthy: true, rttMs: 42.0},
+		{healthy: true, rttMs: 14.0},
+		{healthy: true, rttMs: 28.0},
+	}
+	// Initial choice from current=0 (42ms) vs best=1 (14ms): 42 > 14+15 -> switches to 1!
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 0, 15, now); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected lowest latency switch to 1, got %v", got)
+	}
+	// Hysteresis: current=1 (20ms), member 0 improves to 10ms -> 20 <= 10+15 -> stays on 1 (no flap!).
+	states[0].rttMs = 10.0
+	states[1].rttMs = 20.0
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 1, 15, now); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected hysteresis to keep current=1, got %v", got)
+	}
+	// Member 0 improves further to 4ms -> 20 > 4+15 -> switches to 0!
+	states[0].rttMs = 4.0
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 1, 15, now); len(got) != 1 || got[0] != 0 {
+		t.Fatalf("expected switch to 0 beyond tolerance, got %v", got)
+	}
+	// If current=0 becomes unhealthy, immediately switch to lowest healthy (1 at 20ms vs 2 at 28ms).
+	states[0].healthy = false
+	if got := selectTargetsWithTolerance(TunnelStrategyLowestLatency, states, 0, 15, now); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected immediate failover to 1 when current unhealthy, got %v", got)
+	}
+}
+
+func TestRoutingBlocksLoopbackForTag(t *testing.T) {
+	tag := "rd-tun-deadbeef"
+	blockedRouting := map[string]interface{}{
+		"rules": []interface{}{
+			map[string]interface{}{"type": "field", "inboundTag": []interface{}{"api"}, "outboundTag": "api"},
+			map[string]interface{}{"type": "field", "ip": []interface{}{"geoip:private"}, "outboundTag": "blocked"},
+		},
+	}
+	if blocked, _ := routingBlocksLoopbackForTag(blockedRouting, tag); !blocked {
+		t.Fatal("expected geoip:private -> blocked to report loopback blocked")
+	}
+	allowedRouting := map[string]interface{}{
+		"rules": []interface{}{
+			map[string]interface{}{"type": "field", "inboundTag": []interface{}{tag}, "ip": []interface{}{"127.0.0.1/32"}, "outboundTag": "direct"},
+			map[string]interface{}{"type": "field", "ip": []interface{}{"geoip:private"}, "outboundTag": "blocked"},
+		},
+	}
+	if blocked, reason := routingBlocksLoopbackForTag(allowedRouting, tag); blocked {
+		t.Fatalf("expected direct rule before geoip:private to allow loopback, got blocked=%v reason=%q", blocked, reason)
+	}
+}

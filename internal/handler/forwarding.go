@@ -123,11 +123,12 @@ func tunnelLBRequiredServerIDs(hops []storage.TunnelTemplateHop) []int64 {
 }
 
 type ForwardTargetHealth struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Priority int    `json:"priority"`
-	Healthy  bool   `json:"healthy"`
-	Selected bool   `json:"selected,omitempty"`
+	Host      string  `json:"host"`
+	Port      int     `json:"port"`
+	Priority  int     `json:"priority"`
+	Healthy   bool    `json:"healthy"`
+	Selected  bool    `json:"selected,omitempty"`
+	LatencyMs float64 `json:"latency_ms,omitempty"`
 }
 
 type ForwardTunnelHealthReporter interface {
@@ -2164,6 +2165,27 @@ func (h *ForwardingHandler) handleForwardProbe(w http.ResponseWriter, r *http.Re
 			} else {
 				entrySeg.Status = "healthy"
 			}
+			// End-to-end loopback routing self-check (prevents false-positive
+			// "healthy" when Xray geoip:private -> blocked resets ECMP traffic).
+			if detailReporter, ok := h.deployer.(forwardSourcePortDetailReporter); ok && entry.ServerID > 0 {
+				for _, hop := range f.Hops {
+					if hop.Position == 0 && hop.ServerID == entry.ServerID && hop.ResourceID != "" {
+						if detail, dErr := detailReporter.SourcePortStatusDetail(ctx, hop.ServerID, hop.ResourceID); dErr == nil && detail != nil && detail.RelayHealth != nil && !detail.RelayHealth.LoopbackRoutable {
+							entrySeg.Success = false
+							entrySeg.Status = "error"
+							entrySeg.Error = detail.RelayHealth.RoutingWarning
+							if entrySeg.Error == "" {
+								entrySeg.Error = "入口 Xray 路由拦截了回环中继（geoip:private -> blocked）"
+							}
+							if !hasError {
+								hasError = true
+								firstErrMsg = entrySeg.Error
+							}
+						}
+						break
+					}
+				}
+			}
 		}
 		segments = append(segments, entrySeg)
 	}
@@ -2557,12 +2579,14 @@ type forwardSourcePortTargetView struct {
 }
 
 type forwardSourcePortEntryDiag struct {
-	ServerID     int64  `json:"server_id"`
-	ServerName   string `json:"server_name"`
-	GuardVersion string `json:"guard_version,omitempty"`
-	GuardCapable bool   `json:"guard_capable"`
-	Status       string `json:"status"` // active, guard_upgrade_required, legacy_reapply_required, error
-	Message      string `json:"message,omitempty"`
+	ServerID     int64                          `json:"server_id"`
+	ServerName   string                         `json:"server_name"`
+	AgentOnline  bool                           `json:"agent_online"`
+	GuardVersion string                         `json:"guard_version,omitempty"`
+	GuardCapable bool                           `json:"guard_capable"`
+	Status       string                         `json:"status"` // active, guard_upgrade_required, legacy_reapply_required, routing_blocked, error
+	Message      string                         `json:"message,omitempty"`
+	RelayHealth  *expiryguard.TunnelRelayHealth `json:"relay_health,omitempty"`
 }
 
 func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter, r *http.Request, f *storage.UserForwardRule, admin bool) {
@@ -2612,16 +2636,20 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 
 	for _, entryHop := range entryHops {
 		entryName := strings.TrimSpace(entryHop.ServerName)
-		if entryName == "" {
-			if srv, err := h.repo.GetRemoteServer(r.Context(), entryHop.ServerID); err == nil && srv != nil {
+		agentOnline := false
+		if srv, err := h.repo.GetRemoteServer(r.Context(), entryHop.ServerID); err == nil && srv != nil {
+			if entryName == "" {
 				entryName = strings.TrimSpace(srv.Name)
 			}
+			st := strings.ToLower(strings.TrimSpace(srv.Status))
+			agentOnline = st == "online" || st == "connected"
 		}
 		if entryName == "" {
 			entryName = fmt.Sprintf("入口 #%d", entryHop.ServerID)
 		}
 
 		var status *expiryguard.SourcePortECMPStatus
+		var relayHealth *expiryguard.TunnelRelayHealth
 		guardCapable := true
 		guardSelfUpgrade := false
 		guardVersion := ""
@@ -2634,6 +2662,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 				guardSelfUpgrade = detail.SelfUpgrade
 				guardVersion = detail.GuardVersion
 				status = detail.Status
+				relayHealth = detail.RelayHealth
 			}
 		} else {
 			status, queryErr = basicReporter.SourcePortStatus(r.Context(), entryHop.ServerID, entryHop.ResourceID)
@@ -2643,6 +2672,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 			diag := forwardSourcePortEntryDiag{
 				ServerID:     entryHop.ServerID,
 				ServerName:   entryName,
+				AgentOnline:  agentOnline,
 				GuardVersion: guardVersion,
 				GuardCapable: guardCapable,
 				Status:       "error",
@@ -2668,6 +2698,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 			diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
 				ServerID:     entryHop.ServerID,
 				ServerName:   entryName,
+				AgentOnline:  agentOnline,
 				GuardVersion: guardVersion,
 				GuardCapable: false,
 				Status:       "guard_upgrade_required",
@@ -2679,6 +2710,7 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 			diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
 				ServerID:     entryHop.ServerID,
 				ServerName:   entryName,
+				AgentOnline:  agentOnline,
 				GuardVersion: guardVersion,
 				GuardCapable: true,
 				Status:       "legacy_reapply_required",
@@ -2696,12 +2728,21 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 		if status.Mode != "" {
 			reportedMode = status.Mode
 		}
+		diagStatus := "active"
+		diagMsg := ""
+		if relayHealth != nil && !relayHealth.LoopbackRoutable {
+			diagStatus = "routing_blocked"
+			diagMsg = relayHealth.RoutingWarning
+		}
 		diagnostics = append(diagnostics, forwardSourcePortEntryDiag{
 			ServerID:     entryHop.ServerID,
 			ServerName:   entryName,
+			AgentOnline:  agentOnline,
 			GuardVersion: guardVersion,
 			GuardCapable: true,
-			Status:       "active",
+			Status:       diagStatus,
+			Message:      diagMsg,
+			RelayHealth:  relayHealth,
 		})
 		for idx, t := range status.Targets {
 			nextName := ""
@@ -2724,6 +2765,8 @@ func (h *ForwardingHandler) handleForwardSourcePortStatus(w http.ResponseWriter,
 					}
 				} else if strat == storage.TunnelStrategyRoundRobin {
 					label += fmt.Sprintf("（负载 %d）", idx+1)
+				} else if strat == storage.TunnelStrategyLowestLatency {
+					label += fmt.Sprintf("（延迟优选 %d）", idx+1)
 				}
 			}
 			item := t

@@ -142,3 +142,63 @@ func TestSourcePortECMPForwardingDefaultAndSanitization(t *testing.T) {
 		t.Fatalf("expected LB/failover hop group to include SourcePortECMP=auto and 2 targets, got sp=%+v targets=%d", specLB.SourcePortECMP, len(specLB.Targets))
 	}
 }
+
+type stubSourcePortDetailDeployer struct {
+	stubSourcePortDeployer
+	detail *SourcePortGuardDetail
+}
+
+func (s *stubSourcePortDetailDeployer) SourcePortStatusDetail(context.Context, int64, string) (*SourcePortGuardDetail, error) {
+	return s.detail, nil
+}
+
+func TestSourcePortStatusReportsRoutingBlockedAndRelayHealth(t *testing.T) {
+	fixture := newForwardingHandlerFixture(t)
+	fwd := fixture.forward
+	deployer := &stubSourcePortDetailDeployer{
+		detail: &SourcePortGuardDetail{
+			GuardVersion: "v0.6.242",
+			GuardCapable: true,
+			Status: &expiryguard.SourcePortECMPStatus{
+				Mode:    "auto",
+				PortMin: 61000,
+				PortMax: 65535,
+				Targets: []expiryguard.SourcePortTargetStatus{
+					{TargetID: "primary", Mode: "auto", EffectiveState: "passthrough_flat"},
+				},
+			},
+			RelayHealth: &expiryguard.TunnelRelayHealth{
+				LoopbackRoutable:  false,
+				RoutingWarning:    "geoip:private -> blocked 拦截了回环中继",
+				ActiveConnections: 2,
+				TotalConnections:  19,
+				UpstreamErrors:    1,
+			},
+		},
+	}
+	h := NewForwardingHandler(fixture.repo, deployer)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/forwards/"+fwd.PublicID+"/source-port-status", nil)
+	req.SetPathValue("id", fwd.PublicID)
+	req.SetPathValue("action", "source-port-status")
+	rec := httptest.NewRecorder()
+	h.handleForwardItem(rec, req, "", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Diagnostics []forwardSourcePortEntryDiag `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(payload.Diagnostics) != 1 {
+		t.Fatalf("expected 1 diagnostic entry, got %d", len(payload.Diagnostics))
+	}
+	d := payload.Diagnostics[0]
+	if d.Status != "routing_blocked" {
+		t.Fatalf("expected status=routing_blocked, got %q", d.Status)
+	}
+	if d.RelayHealth == nil || d.RelayHealth.LoopbackRoutable || d.RelayHealth.ActiveConnections != 2 || d.RelayHealth.TotalConnections != 19 {
+		t.Fatalf("unexpected relay_health: %+v", d.RelayHealth)
+	}
+}
