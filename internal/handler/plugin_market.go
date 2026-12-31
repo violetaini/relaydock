@@ -50,6 +50,7 @@ const (
 	webSSHArchiveV206     = "f6ae217c8cbbd47a443bf36e43a32c41cb02245719fde79a41fa4d7b553d4631"
 	webSSHArchiveV207     = "3377ab0ee1e0dc8233985ae213edbf89297eb2eade29ccea0a851f80c0e48700"
 	webSSHArchiveV208     = "ffa807fc5d6d76332a91110b8eacca1c07633e573a596e5ec9a309db505c04d2"
+	webSSHArchiveV209     = "361d2bc8a7d73837a48ff50da28d3c6350dfc9b906daaab707465eef97df14fb"
 )
 
 var pluginName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
@@ -179,6 +180,8 @@ func NewPluginMarket(repo *storage.TrafficRepository, webSSH *WebSSHHandler) *Pl
 				return webSSHArchiveV207
 			case "2.0.8":
 				return webSSHArchiveV208
+			case "2.0.9":
+				return webSSHArchiveV209
 			}
 		}
 		return ""
