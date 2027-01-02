@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>500 · 服务端处理异常 — RelayDock</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1417;
+      --bg-grid: rgba(255, 255, 255, 0.032);
+      --card: rgba(21, 27, 30, 0.78);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --card-highlight: rgba(255, 255, 255, 0.06);
+      --text: #eef3f1;
+      --text-soft: #9aa9a5;
+      --text-faint: #6c7c78;
+      --pill-bg: rgba(255, 255, 255, 0.045);
+      --pill-border: rgba(255, 255, 255, 0.08);
+      --btn-sec-bg: rgba(255, 255, 255, 0.06);
+      --btn-sec-hover: rgba(255, 255, 255, 0.11);
+      --shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
+      --tone: #f87171;
+      --tone-2: #ef936f;
+      --tone-soft: rgba(248, 113, 113, 0.14);
+      --tone-border: rgba(248, 113, 113, 0.34);
+      --tone-glow: rgba(248, 113, 113, 0.17);
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #eef2f6;
+        --bg-grid: rgba(15, 23, 42, 0.045);
+        --card: rgba(255, 255, 255, 0.84);
+        --card-border: rgba(15, 23, 42, 0.09);
+        --card-highlight: rgba(255, 255, 255, 0.9);
+        --text: #18222f;
+        --text-soft: #4b5c70;
+        --text-faint: #6f8096;
+        --pill-bg: rgba(15, 23, 42, 0.035);
+        --pill-border: rgba(15, 23, 42, 0.08);
+        --btn-sec-bg: rgba(15, 23, 42, 0.05);
+        --btn-sec-hover: rgba(15, 23, 42, 0.09);
+        --shadow: 0 22px 60px rgba(15, 23, 42, 0.11);
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      position: relative;
+      display: grid;
+      place-items: center;
+      min-height: 100svh;
+      padding: 24px 18px;
+      overflow-x: hidden;
+    }
+    /* Subtle dot-grid + ambient tone aura */
+    .bg-mesh {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        radial-gradient(620px circle at 50% 40%, var(--tone-glow), transparent 68%),
+        radial-gradient(var(--bg-grid) 1px, transparent 1px);
+      background-size: 100% 100%, 26px 26px;
+      z-index: 0;
+    }
+    .bg-rings {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: min(760px, 118vw);
+      height: min(760px, 118vw);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.42;
+    }
+    .bg-rings circle {
+      fill: none;
+      stroke: var(--card-border);
+      stroke-width: 1;
+    }
+    .bg-rings .ring-dash {
+      stroke-dasharray: 5 9;
+      animation: orbit 46s linear infinite;
+      transform-origin: center;
+    }
+    @keyframes orbit {
+      to { transform: rotate(360deg); }
+    }
+    .card {
+      position: relative;
+      z-index: 1;
+      width: min(540px, 100%);
+      padding: 36px 34px 28px;
+      border-radius: 22px;
+      border: 1px solid var(--card-border);
+      background: var(--card);
+      backdrop-filter: blur(22px) saturate(1.25);
+      -webkit-backdrop-filter: blur(22px) saturate(1.25);
+      box-shadow: var(--shadow), inset 0 1px 0 var(--card-highlight);
+      text-align: center;
+    }
+    .card::before {
+      content: "";
+      position: absolute;
+      left: 28px;
+      right: 28px;
+      top: 0;
+      height: 2px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, var(--tone), var(--tone-2), transparent);
+      opacity: 0.85;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--tone-border);
+      background: var(--tone-soft);
+      color: var(--tone);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--tone);
+      box-shadow: 0 0 10px var(--tone);
+      animation: pulse 2.2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.6; transform: scale(0.9); }
+      50% { opacity: 1; transform: scale(1.2); }
+    }
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 22px 0 14px;
+    }
+    .code {
+      margin: 0;
+      width: 100%;
+      text-align: center;
+      font-size: clamp(64px, 14vw, 88px);
+      font-weight: 800;
+      line-height: 0.96;
+      letter-spacing: -0.04em;
+      font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+      background: linear-gradient(135deg, var(--text) 20%, var(--tone) 82%, var(--tone-2) 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    h1 {
+      margin: 6px 0 10px;
+      font-size: clamp(20px, 4.2vw, 24px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .desc {
+      margin: 0 auto 22px;
+      max-width: 420px;
+      color: var(--text-soft);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    .meta {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 24px;
+    }
+    .meta-item {
+      padding: 10px 8px;
+      border-radius: 12px;
+      border: 1px solid var(--pill-border);
+      background: var(--pill-bg);
+      text-align: center;
+    }
+    .meta-item small {
+      display: block;
+      font-size: 10.5px;
+      color: var(--text-faint);
+      margin-bottom: 4px;
+      letter-spacing: 0.04em;
+    }
+    .meta-item strong {
+      display: block;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 40px;
+      padding: 0 20px;
+      border-radius: 11px;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.15s ease, filter 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary {
+      border: 1px solid var(--tone-border);
+      background: linear-gradient(135deg, var(--tone), var(--tone-2));
+      color: #0e1312;
+      box-shadow: 0 8px 22px var(--tone-glow);
+    }
+    .btn-primary:hover { filter: brightness(1.06); }
+    .btn-secondary {
+      border: 1px solid var(--pill-border);
+      background: var(--btn-sec-bg);
+      color: var(--text);
+    }
+    .btn-secondary:hover {
+      background: var(--btn-sec-hover);
+      border-color: var(--card-border);
+    }
+    .foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--pill-border);
+      font-size: 11.5px;
+      color: var(--text-faint);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      color: var(--text-soft);
+      letter-spacing: 0.01em;
+    }
+    .brand-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      object-fit: cover;
+      display: block;
+      flex-shrink: 0;
+      border: 1px solid var(--card-border);
+    }
+    @media (max-width: 520px) {
+      .card { padding: 30px 20px 22px; border-radius: 18px; }
+      .meta { grid-template-columns: 1fr; gap: 6px; }
+      .meta-item { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; }
+      .meta-item small { margin: 0; }
+      .actions { flex-direction: column; width: 100%; }
+      .btn { width: 100%; }
+      .foot { flex-direction: column; gap: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-mesh" aria-hidden="true"></div>
+  <svg class="bg-rings" viewBox="0 0 600 600" aria-hidden="true">
+    <circle cx="300" cy="300" r="190" />
+    <circle class="ring-dash" cx="300" cy="300" r="245" />
+    <circle cx="300" cy="300" r="292" />
+  </svg>
+
+  <main class="card" role="main">
+    <div class="badge"><span class="badge-dot"></span>INTERNAL FAULT · 500</div>
+    <div class="hero">
+      <p class="code">500</p>
+    </div>
+    <h1>服务端处理异常</h1>
+    <p class="desc">控制端在执行当前请求时遇到了未预期的内部错误。通常与临时状态冲突或后端异常有关，可稍后重试。</p>
+    <div class="meta" aria-label="状态信息">
+      <div class="meta-item"><small>状态代码</small><strong>HTTP 500</strong></div>
+      <div class="meta-item"><small>通道状态</small><strong>内部错误</strong></div>
+      <div class="meta-item"><small>建议操作</small><strong>刷新或查看日志</strong></div>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" href="">重新加载</a>
+      <a class="btn btn-secondary" href="/">返回首页</a>
+    </div>
+    <footer class="foot">
+      <span class="brand">
+        <img class="brand-icon" src="data:image/png;base64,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" alt="RelayDock" width="22" height="22" />
+        RelayDock
+      </span>
+      <span>如持续出现，请检查面板服务日志</span>
+    </footer>
+  </main>
+</body>
+</html>

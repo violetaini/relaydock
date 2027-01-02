@@ -267,6 +267,16 @@ func (h *CertificateHandler) backfillCertificateIssuerIfMissing(ctx context.Cont
 	}
 }
 
+func effectiveCertificateStatus(cert *storage.Certificate) string {
+	if cert == nil {
+		return ""
+	}
+	if cert.Status == storage.CertStatusValid && cert.ExpiryDate != nil && !cert.ExpiryDate.After(time.Now()) {
+		return storage.CertStatusExpired
+	}
+	return cert.Status
+}
+
 func certificateToResponse(cert *storage.Certificate) CertificateResponse {
 	provider := cert.Provider
 	if (provider == "" || strings.EqualFold(provider, "manual")) && cert.CertPEM != "" {
@@ -281,7 +291,7 @@ func certificateToResponse(cert *storage.Certificate) CertificateResponse {
 		Provider:       provider,
 		CertPath:       cert.CertPath,
 		KeyPath:        cert.KeyPath,
-		Status:         cert.Status,
+		Status:         effectiveCertificateStatus(cert),
 		DNSNames:       certificateDNSNames(cert.CertPEM),
 		AutoRenew:      cert.AutoRenew,
 		ChallengeMode:  cert.ChallengeMode,
